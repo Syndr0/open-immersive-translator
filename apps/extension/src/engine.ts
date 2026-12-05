@@ -143,9 +143,21 @@ export class PageTranslator {
       if (!this.enabled || task.generation !== this.generation || this.scans.get(root) !== task) return;
       const started = performance.now();
       let visited = 0;
+      // Layout is read once per step, after this step's DOM writes, not once per paragraph.
+      const fresh: Paragraph[] = [];
+      const measure = () => {
+        const height = this.document.defaultView?.innerHeight ?? 800;
+        const boxes = this.intersections ? fresh.map(record => record.host.getBoundingClientRect()) : [];
+        fresh.forEach((record, index) => {
+          if (this.intersections) record.visible = boxes[index]!.top < height + 1200 && boxes[index]!.bottom >= -1200;
+          if (this.pausedError) this.failParagraph(record, this.pausedError);
+        });
+        fresh.length = 0;
+      };
       while (true) {
         const item = task.iterator.next();
         if (item.done) {
+          measure();
           this.scans.delete(root);
           // A concurrent, smaller dirty-root scan may have discovered a new source.
           // Recheck absent owners before removing their current record.
@@ -165,16 +177,15 @@ export class PageTranslator {
             const previous = this.records.get(host);
             if (previous?.source.signature !== source.signature) {
               previous?.wrapper?.remove();
-              const box = host.getBoundingClientRect();
-              const record: Paragraph = { id: `p${this.nextId++}`, host, source, status: 'queued',
-                visible: !this.intersections || (box.top < (this.document.defaultView?.innerHeight ?? 800) + 1200 && box.bottom >= -1200) };
+              const record: Paragraph = { id: `p${this.nextId++}`, host, source, status: 'queued', visible: true };
               this.records.set(host, record); this.intersections?.observe(host);
-              if (this.pausedError) this.failParagraph(record, this.pausedError);
+              fresh.push(record);
             }
           }
         }
         if (++visited >= 24 || performance.now() - started >= 8) break;
       }
+      measure();
       this.schedule(); this.report();
       task.timer = setTimeout(step, 0);
     };

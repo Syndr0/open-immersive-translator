@@ -9,9 +9,10 @@ const port = Number(process.env.PORT || 8787);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be between 1 and 65535');
 const server = app.listen(port, '127.0.0.1', () => console.log(`Open Immersive Translator: http://127.0.0.1:${port}`));
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => {
-  close();
-  server.close(() => process.exit(0));
+  // Stop accepting requests, let in-flight ones and pending writes finish, then exit.
+  const stopped = new Promise<void>(resolve => server.close(() => resolve()));
   // Polling clients hold keep-alive sockets; do not let them block shutdown.
   server.closeIdleConnections();
   setTimeout(() => process.exit(0), 5_000).unref();
+  void Promise.all([stopped, close()]).catch(error => console.error(error)).finally(() => process.exit(0));
 });

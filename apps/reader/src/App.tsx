@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, Check, Columns2, Copy, FileText, Globe2, Languages, LoaderCircle,
-  Menu, MessageSquareText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, X,
+  AlertCircle, ArrowDownToLine, Check, Columns2, FileText, Globe2, Languages, LoaderCircle,
+  Menu, MessageSquareText, Plus, Printer, RefreshCw, Trash2, Upload, X,
 } from 'lucide-react';
 import {
-  type DocumentBlock, type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
+  type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
   type TranslationJob, MAX_UPLOAD_BYTES, isAborted, jsonOptions, readRecentIds,
   request, wait, writeRecentIds,
 } from './api';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
-import { buildAgentPrompt, type AgentPromptKind } from './agent-prompts';
 import { readReaderLink } from './reader-links';
-import { RichText, MathBlock } from './math';
-import { ProviderSettings, SERVICE_NAMES } from './provider-settings';
-import { isPendingFormula, isTranslatable, parseTable } from '@oit/core/document';
+import { type Panel, ReaderPanel, preloadSettings } from './reader-panel';
+import { type Mode, ReadingBlock } from './reading-block';
+import { SERVICE_NAMES } from './service-names';
+import { isPendingFormula, isTranslatable } from '@oit/core/document';
 
 const LANGUAGES = [
   ['zh-Hans', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'],
   ['ko', '한국어'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'],
   ['pt', 'Português'], ['it', 'Italiano'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
 ] as const;
-type Mode = 'bilingual' | 'translated' | 'source';
-type Panel = 'settings' | 'extension' | 'document-agent' | null;
 
 const languageName = (value: string) => LANGUAGES.find(([code]) => code === value)?.[1] ?? value;
 const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running'].includes(job.status);
@@ -43,12 +41,11 @@ function ReaderApp() {
   const [error, setError] = useState<UiMessage>(initialLink.invalid ? { key: 'invalidDocumentLink' } : '');
   const [notice, setNotice] = useState<UiMessage>('');
   const [dragging, setDragging] = useState(false);
-  const [panel, setPanel] = useState<Panel>(null);
+  const [panel, setPanel] = useState<Panel | null>(null);
   const [original, setOriginal] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [exporting, setExporting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const dialog = useRef<HTMLElement>(null);
   const epoch = useRef(0);
   const actionController = useRef<AbortController | null>(null);
   const activeJob = useRef<string | null>(null);
@@ -107,26 +104,14 @@ function ReaderApp() {
   }, [document?.id, target]);
 
   useEffect(() => {
+    const idle = window.requestIdleCallback?.(preloadSettings, { timeout: 3000 }) ?? window.setTimeout(preloadSettings, 1500);
+    return () => { if (window.cancelIdleCallback) window.cancelIdleCallback(idle); else window.clearTimeout(idle); };
+  }, []);
+
+  useEffect(() => {
     globalThis.document.title = document ? `${document.name} · ${t('appName')}` : t('appName');
   }, [document, t]);
 
-  // Modal: focus moves in, Tab stays inside, Escape closes, focus returns to the opener.
-  useEffect(() => {
-    if (!panel) return;
-    const opener = globalThis.document.activeElement as HTMLElement | null;
-    dialog.current?.focus();
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setPanel(null); return; }
-      if (event.key !== 'Tab' || !dialog.current) return;
-      const focusable = [...dialog.current.querySelectorAll<HTMLElement>('button, a[href], summary, textarea, select, input')].filter((element) => !element.hasAttribute('disabled') && element.offsetParent !== null);
-      if (!focusable.length) return;
-      const first = focusable[0], last = focusable[focusable.length - 1];
-      if (event.shiftKey && (globalThis.document.activeElement === first || globalThis.document.activeElement === dialog.current)) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && globalThis.document.activeElement === last) { event.preventDefault(); first.focus(); }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => { window.removeEventListener('keydown', handleKey); opener?.focus?.(); };
-  }, [panel]);
 
   function remember(next: ReadingDocument) {
     setLibrary((previous) => previous.some((item) => item.id === next.id) ? previous : [summarize(next), ...previous]);
@@ -260,15 +245,19 @@ function ReaderApp() {
     }
   }
 
-  async function saveUnit(blockId: string, text: string) {
-    if (!document) return;
-    const id = document.id;
+  // Stable across renders so memoized blocks skip unrelated updates; reads the
+  // current document and language through a ref.
+  const latest = useRef({ document, target });
+  latest.current = { document, target };
+  const saveUnit = useCallback(async (blockId: string, text: string) => {
+    const { document: current, target: language } = latest.current;
+    if (!current) return;
     const generation = epoch.current;
-    await request(`/api/documents/${encodeURIComponent(id)}/blocks/${encodeURIComponent(blockId)}`, {
-      ...jsonOptions({ text, targetLanguage: target }), method: 'PATCH',
+    await request(`/api/documents/${encodeURIComponent(current.id)}/blocks/${encodeURIComponent(blockId)}`, {
+      ...jsonOptions({ text, targetLanguage: language }), method: 'PATCH',
     });
     if (generation === epoch.current) setUnits((previous) => ({ ...previous, [blockId]: text }));
-  }
+  }, []);
 
   async function download(format: 'html' | 'md') {
     if (!document) return;
@@ -391,7 +380,7 @@ function ReaderApp() {
                 {original && <div className="original-preview"><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
                 <article className={`paper mode-${mode}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{document.name}</h1><p>{languageName(target)}</p></div>
-                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} onSave={(text) => saveUnit(block.id, text)} />)}
+                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} onSave={saveUnit} />)}
                 </article>
               </div>
             </section>
@@ -399,138 +388,9 @@ function ReaderApp() {
         </div>
       </main>
 
-      {panel && <div className="modal-backdrop" onClick={() => setPanel(null)}>
-        <section ref={dialog} tabIndex={-1} className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-heading" onClick={(event) => event.stopPropagation()}>
-          <div className="modal-heading">
-            <h2 id="settings-heading">{t(panel === 'settings' ? 'ownProvider' : panel === 'extension' ? 'translateWeb' : 'agentDocumentTitle')}</h2>
-            <button className="icon-button" aria-label={t('closeDialog')} onClick={() => setPanel(null)}><X size={19} /></button>
-          </div>
-          {panel === 'settings' ? <>
-            <ProviderSettings language={target} onChanged={() => void refreshHealth()} />
-            <AgentPromptCard kind="provider" />
-          </> : panel === 'extension' ? <>
-            <AgentPromptCard kind="website" />
-            <details className="manual-setup"><summary>{t('manualSetup')}</summary><ol className="setup-steps">
-              <li><strong>{t('buildExtension')}</strong><code>npm run build --workspace @oit/extension</code></li>
-              <li><strong>{t('loadChrome')}</strong><p>{t('loadChromeFirst')} <code>chrome://extensions</code>{t('loadChromeSecond')} <code>apps/extension/dist</code>{t('loadChromeLast')}</p></li>
-              <li><strong>{t('chooseAndTranslate')}</strong><p>{t('extensionUse')}</p></li>
-            </ol></details>
-            <p className="settings-footnote">{t('extensionPrivacy')}</p>
-          </> : <>
-            {document && <p className="agent-document-context">{t('agentExistingDocument', { name: document.name, language: languageName(target) })}</p>}
-            <ol className="setup-steps agent-document-steps">
-              <li><strong>{t(document ? 'agentDocumentStep1Existing' : 'agentDocumentStep1')}</strong></li>
-              <li><strong>{t('agentDocumentStep2')}</strong></li>
-              <li><strong>{t('agentDocumentStep3')}</strong></li>
-            </ol>
-            <AgentPromptCard kind="document" document={document} targetLanguage={document ? target : undefined} />
-          </>}
-        </section>
-      </div>}
+      {panel && <ReaderPanel panel={panel} document={document} target={target} languageName={languageName(target)} onClose={() => setPanel(null)} onProviderChanged={() => void refreshHealth()} />}
     </div>
   );
-}
-
-function AgentPromptCard({ kind, document, targetLanguage }: {
-  kind: AgentPromptKind; document?: ReadingDocument | null; targetLanguage?: string;
-}) {
-  const { locale, t } = useI18n();
-  const prompt = buildAgentPrompt({ kind, locale, documentId: document?.id, documentName: document?.name, targetLanguage });
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'fallback'>('idle');
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const promptField = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => { setCopyState('idle'); }, [prompt]);
-  useEffect(() => {
-    if (copyState !== 'fallback' || !previewOpen) return;
-    const frame = requestAnimationFrame(() => {
-      promptField.current?.focus();
-      promptField.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [copyState, previewOpen]);
-
-  async function copyPrompt() {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(prompt);
-      setCopyState('copied');
-    } catch {
-      setPreviewOpen(true);
-      setCopyState('fallback');
-    }
-  }
-
-  return <section className="agent-assist" data-agent-prompt={kind}>
-    {kind !== 'document' && <h3>{t('letAgentSetup')}</h3>}
-    <button className="button primary agent-copy-button" onClick={() => void copyPrompt()}>{copyState === 'copied' ? <Check size={16} /> : <Copy size={16} />}{t('copyForAgent')}</button>
-    {copyState !== 'idle' && <p className={`agent-copy-status ${copyState}`} role="status" aria-live="polite">{t(copyState === 'copied' ? 'promptCopied' : 'promptCopyFallback')}</p>}
-    <details className="agent-prompt-preview" open={previewOpen} onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
-      <summary>{t('previewAgentRequest')}</summary>
-      <textarea ref={promptField} aria-label={t('agentRequestLabel')} value={prompt} readOnly rows={9} spellCheck={false} />
-    </details>
-  </section>;
-}
-
-function ReadingBlock({ block, documentId, translation, mode, language, index, editable, onSave }: {
-  block: DocumentBlock; documentId: string; translation?: string; mode: Mode; language: string; index: number;
-  editable: boolean; onSave: (text: string) => Promise<void>;
-}) {
-  const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(translation ?? '');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<UiMessage>('');
-  useEffect(() => { setDraft(translation ?? ''); setEditing(false); setError(''); }, [translation, language]);
-  const translatable = isTranslatable(block);
-  const translated = translatable && typeof translation === 'string';
-  const canEdit = editable && translated;
-  // A bilingual table carries both languages in each cell instead of two tables.
-  const merged = block.type === 'table' && mode === 'bilingual' && translated && !editing;
-  // URLs, names and numbers come back unchanged; repeating them adds nothing.
-  const unchanged = translated && !editing && translation!.trim() === block.text.trim();
-  const showSource = !merged && (mode !== 'translated' || !translated);
-  const content = (text: string, other?: string) => <BlockContent block={block} text={text} documentId={documentId} translation={other} />;
-
-  async function save() {
-    setSaving(true); setError('');
-    try { await onSave(draft); setEditing(false); }
-    catch (caught) { setError(uiError(caught)); }
-    finally { setSaving(false); }
-  }
-
-  const body = <>
-    {showSource && <div className="source-content">{content(block.text)}{mode === 'translated' && translatable && !translated && <span className="untranslated-note">{t('sourceUntranslated')}</span>}</div>}
-    {mode !== 'source' && translated && !(unchanged && mode === 'bilingual') ? <div className="translated-content" lang={language} dir={['ar', 'he', 'fa', 'ur'].includes(language) ? 'rtl' : 'auto'}>
-      {editing ? <><div className="edit-area"><textarea aria-label={t('editBlock', { number: index + 1 })} value={draft} onChange={(event) => setDraft(event.target.value)} rows={Math.min(14, Math.max(3, Math.ceil(draft.length / 75)))} autoFocus /><div className="edit-actions"><button className="button ghost" onClick={() => { setEditing(false); setDraft(translation!); setError(''); }} disabled={saving}>{t('cancel')}</button><button className="button primary" onClick={() => void save()} disabled={saving || !draft.trim()}>{saving && <LoaderCircle size={14} className="spin" />}{t('saveEdit')}</button></div>{error && <p className="edit-error" role="alert">{showMessage(error, t)}</p>}</div><div className="saved-print">{content(translation!)}</div></> : <>{merged ? content(block.text, translation) : content(translation!)}{canEdit && <button className="edit-block-button" aria-label={t('editBlock', { number: index + 1 })} onClick={() => { setDraft(translation!); setEditing(true); }}><Pencil size={14} /></button>}</>}
-    </div> : null}
-  </>;
-
-  return <section className={`reading-block block-${block.type} ${translated ? 'has-translation' : ''}`} data-block-id={block.id}>
-    {block.type === 'list' ? <><span className="list-marker" aria-hidden="true">{block.marker ?? '•'}</span><div className="list-body">{body}</div></> : body}
-  </section>;
-}
-
-function BlockContent({ block, text, documentId, translation }: { block: DocumentBlock; text: string; documentId: string; translation?: string }) {
-  if (block.type === 'code') return <pre><code>{text}</code></pre>;
-  if (block.type === 'formula') return text.trim() ? <MathBlock latex={text} />
-    : block.asset ? <img className="formula-image" src={`/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(block.asset)}`} alt={block.hint ?? ''} loading="lazy" /> : null;
-  if (block.type === 'figure') return block.asset ? <img className="figure-image" src={`/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(block.asset)}`} alt="" loading="lazy" /> : null;
-  if (block.type === 'heading') {
-    const level = Math.min(6, Math.max(2, block.level ?? 2));
-    const Heading = level === 2 ? 'h2' : level === 3 ? 'h3' : 'h4';
-    return <Heading><RichText text={text} /></Heading>;
-  }
-  if (block.type === 'table') {
-    const rows = parseTable(text);
-    const other = translation === undefined ? undefined : parseTable(translation);
-    const cell = (value: string, r: number, c: number) => {
-      const translated = other?.[r]?.[c];
-      return <><RichText text={value} />{translated && translated !== value && <span className="cell-translation"><RichText text={translated} /></span>}</>;
-    };
-    if (rows.length) return <div className="table-scroll"><table><thead><tr>{rows[0].map((value, c) => <th key={c}>{cell(value, 0, c)}</th>)}</tr></thead><tbody>{rows.slice(1).map((row, r) => <tr key={r}>{row.map((value, c) => <td key={c}>{cell(value, r + 1, c)}</td>)}</tr>)}</tbody></table></div>;
-  }
-  return <p><RichText text={text} /></p>;
 }
 
 function App() {

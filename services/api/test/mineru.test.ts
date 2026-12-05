@@ -135,3 +135,31 @@ test('MinerU is only reached on this computer', async () => {
   await assert.rejects(new MineruService({ PARSER: 'mineru', MINERU_URL: 'http://127.0.0.1:9' }, '/').parse('x.pdf', Buffer.from('%PDF')));
   await assert.rejects(new MineruService({ PARSER: 'mineru', MINERU_COMMAND: '/nonexistent/mineru-kit', MINERU_PORT: '9' }, '/').parse('x.pdf', Buffer.from('%PDF')), /Cannot start MinerU/);
 });
+
+test('a MinerU server that crashes is started again on the next import', async () => {
+  const { MineruService } = await import('../src/mineru.ts');
+  const { writeFile, readFile, chmod } = await import('node:fs/promises');
+  const directory = await mkdtemp(`${tmpdir()}/oit-mineru-restart-`);
+  const command = `${directory}/fake-mineru.mjs`;
+  // Stands in for mineru-kit: logs each start; the first server dies on its first task.
+  await writeFile(command, `#!/usr/bin/env node
+import { createServer } from 'node:http';
+import { appendFileSync, readFileSync } from 'node:fs';
+appendFileSync('starts.log', 'start\\n');
+const first = readFileSync('starts.log', 'utf8').trim().split('\\n').length === 1;
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+createServer((request, response) => {
+  if (request.url === '/v1/health') { response.end('{}'); return; }
+  if (first) process.exit(1);
+  response.statusCode = 404; response.end();
+}).listen(port, '127.0.0.1');
+`);
+  await chmod(command, 0o755);
+  const probe = createServer(); await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = (probe.address() as AddressInfo).port; await new Promise<void>(resolve => probe.close(() => resolve()));
+  const service = new MineruService({ PARSER: 'mineru', MINERU_COMMAND: command, MINERU_PORT: String(port) }, '/', directory);
+  try {
+    await assert.rejects(service.parse('x.pdf', Buffer.from('%PDF')), /MinerU returned HTTP 404/);
+    assert.equal((await readFile(`${directory}/starts.log`, 'utf8')).trim().split('\n').length, 2);
+  } finally { service.close(); await rm(directory, { recursive: true, force: true }); }
+});

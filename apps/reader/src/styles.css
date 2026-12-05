@@ -151,7 +151,12 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .original-preview iframe { position: sticky; top: 69px; width: 100%; height: calc(100vh - 85px); border: 1px solid var(--border); border-radius: 12px; background: var(--bg-subtle); }
 .paper { width: 100%; min-width: 0; max-width: 760px; margin: 0 auto; padding: 32px 48px 96px; }
 .with-original .paper { width: 50%; padding: 24px 40px 96px 24px; }
-.reading-block { position: relative; margin-bottom: 24px; overflow-wrap: anywhere; }
+/* Offscreen blocks skip layout and paint until they near the viewport, so a
+   5,000-block paper scrolls like a short one. Unlike windowing, every block stays
+   in the DOM for find-in-page, screen readers and print. `auto` remembers each
+   block's real height once it has rendered. The right padding (cancelled by the
+   margin) keeps the edit button inside the block, since skipped content clips. */
+.reading-block { position: relative; margin-bottom: 24px; margin-right: -44px; padding-right: 44px; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
 .reading-block p { margin: 0; font-size: 17px; line-height: 1.7; white-space: pre-line; }
 .reading-block h2, .reading-block h3, .reading-block h4 { margin: 0; line-height: 1.35; }
 .reading-block h2 { font-size: 23px; font-weight: 800; letter-spacing: -.01em; }
@@ -185,7 +190,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .cell-translation { display: block; margin-top: 4px; padding: 2px 6px; border-radius: 6px; background: var(--bg-subtle); color: var(--text); font-size: 13px; }
 .reading-block pre { margin: 0; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-subtle); font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
 .untranslated-note { display: inline-block; margin-top: 6px; color: var(--text-secondary); font-size: 13px; }
-.edit-block-button { position: absolute; top: -4px; right: -42px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); opacity: 0; transition: opacity .15s, background-color .15s; }
+.edit-block-button { position: absolute; top: 0; right: -42px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); opacity: 0; transition: opacity .15s, background-color .15s; }
 .reading-block:hover .edit-block-button, .edit-block-button:focus-visible { opacity: 1; }
 .edit-block-button:hover { background: var(--bg-hover); color: var(--text); }
 .edit-area textarea { display: block; width: 100%; padding: 12px; resize: vertical; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg); font-size: 16px; line-height: 1.6; }
@@ -266,6 +271,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .dropzone { padding: 56px 16px; }
   .document-toolbar { align-items: flex-start; }
   .paper, .with-original .paper { padding: 24px 16px 64px; }
+  .reading-block { margin-right: 0; padding-right: 0; }
   .reading-block p { font-size: 16px; }
   .edit-block-button { position: static; margin-top: 4px; opacity: 1; }
   .settings-modal { padding: 0 20px 24px; }
@@ -283,7 +289,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .print-title { display: block; margin-bottom: 9mm; padding-bottom: 8mm; border-bottom: 1px solid #ccc; }
   .print-title h1 { margin: 0 0 3mm; font-size: 20pt; overflow-wrap: anywhere; }
   .print-title p { font-size: 8pt; color: #555; }
-  .reading-block { margin-bottom: 6mm; break-inside: auto; }
+  .reading-block { margin-bottom: 6mm; margin-right: 0; padding-right: 0; break-inside: auto; content-visibility: visible; }
   .reading-block.block-heading { margin-top: 6mm; break-after: avoid; }
   .reading-block h2 { font-size: 16pt; }
   .reading-block h3 { font-size: 13pt; }

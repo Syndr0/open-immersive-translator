@@ -8,6 +8,7 @@ import type { SourceDocument, DocumentBlock, BlockType } from '@oit/core';
 import { layoutBlocks, type PdfPage } from './pdf-text.ts';
 import type { MineruService } from './mineru.ts';
 import { ASSET_NAME, type DocumentAsset } from './store.ts';
+import { ClientError } from './errors.ts';
 
 export interface ParsedDocument extends SourceDocument { assets: DocumentAsset[] }
 const BLOCK_TYPES: BlockType[] = ['heading', 'paragraph', 'list', 'caption', 'reference', 'footnote', 'table', 'code', 'formula', 'figure'];
@@ -18,18 +19,18 @@ const supported = ['.pdf', '.txt', '.md', '.markdown', '.html', '.htm', '.docx']
 /** Bound declared ZIP expansion before handing DOCX data to the parser. */
 export function validateDocxArchive(input: Buffer): void {
   const end = input.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-  if (end < 0 || end + 22 > input.length || end + 22 + input.readUInt16LE(end + 20) !== input.length) throw new Error('DOCX has an invalid ZIP directory');
+  if (end < 0 || end + 22 > input.length || end + 22 + input.readUInt16LE(end + 20) !== input.length) throw new ClientError('DOCX has an invalid ZIP directory', 422);
   const count = input.readUInt16LE(end + 10);
   let offset = input.readUInt32LE(end + 16), expanded = 0;
-  if (count > 2000 || count === 0 || offset === 0xffffffff || input.readUInt16LE(end + 4) !== 0) throw new Error('DOCX ZIP exceeds supported archive limits');
+  if (count > 2000 || count === 0 || offset === 0xffffffff || input.readUInt16LE(end + 4) !== 0) throw new ClientError('DOCX ZIP exceeds supported archive limits', 422);
   for (let entry = 0; entry < count; entry++) {
-    if (offset + 46 > end || input.readUInt32LE(offset) !== 0x02014b50) throw new Error('DOCX has an invalid ZIP entry');
+    if (offset + 46 > end || input.readUInt32LE(offset) !== 0x02014b50) throw new ClientError('DOCX has an invalid ZIP entry', 422);
     const size = input.readUInt32LE(offset + 24);
     expanded += size;
-    if (size > 30 * 1024 * 1024 || expanded > 100 * 1024 * 1024 || (input.readUInt16LE(offset + 8) & 1)) throw new Error('DOCX is encrypted or exceeds the expanded-size limit');
+    if (size > 30 * 1024 * 1024 || expanded > 100 * 1024 * 1024 || (input.readUInt16LE(offset + 8) & 1)) throw new ClientError('DOCX is encrypted or exceeds the expanded-size limit', 422);
     offset += 46 + input.readUInt16LE(offset + 28) + input.readUInt16LE(offset + 30) + input.readUInt16LE(offset + 32);
   }
-  if (offset > end) throw new Error('DOCX has an invalid ZIP directory size');
+  if (offset > end) throw new ClientError('DOCX has an invalid ZIP directory size', 422);
 }
 
 export function markdownBlocks(markdown: string): Omit<DocumentBlock, 'id'>[] {
@@ -68,15 +69,15 @@ export function htmlToText(input: string): string {
 
 export async function parseDocument(name: string, input: Buffer, env: NodeJS.ProcessEnv = process.env, services: { mineru?: MineruService } = {}): Promise<ParsedDocument> {
   const extension = extname(name).toLowerCase();
-  if (!supported.includes(extension)) throw new Error('Supported formats: PDF, TXT, Markdown, HTML and DOCX');
-  if (!input.length) throw new Error('Document is empty');
-  if (input.length > 25 * 1024 * 1024) throw new Error('Document exceeds 25 MB limit');
+  if (!supported.includes(extension)) throw new ClientError('Supported formats: PDF, TXT, Markdown, HTML and DOCX', 415);
+  if (!input.length) throw new ClientError('Document is empty');
+  if (input.length > 25 * 1024 * 1024) throw new ClientError('Document exceeds 25 MB limit', 413);
   let raw: Omit<DocumentBlock, 'id'>[] = [];
   let assets: DocumentAsset[] = [];
   const warnings: string[] = [];
   let pageCount: number | undefined;
   let parser = 'basic';
-  if (extension === '.pdf' && !input.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw new Error('File does not contain a PDF header');
+  if (extension === '.pdf' && !input.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw new ClientError('File does not contain a PDF header', 422);
   // Layout parsers from the configured one down; one that fails hands over with a note.
   const engines = extension !== '.pdf' ? [] : env.PARSER === 'mineru' ? ['mineru', ...(env.DOCLING_PYTHON ? ['docling'] : [])] : env.PARSER === 'docling' ? ['docling'] : [];
   for (const engine of engines) {
@@ -93,9 +94,9 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
     if (parser === 'basic') {
       const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
       const task = getDocument({ data: new Uint8Array(input), useSystemFonts: true, verbosity: 0 });
-      const pdf = await task.promise;
+      const pdf = await task.promise.catch(() => { throw new ClientError('This PDF could not be opened. It may be damaged or password-protected.', 422); });
       pageCount = pdf.numPages;
-      if (pageCount > 300) { await task.destroy(); throw new Error('PDF exceeds 300-page limit'); }
+      if (pageCount > 300) { await task.destroy(); throw new ClientError('PDF exceeds 300-page limit', 422); }
       try {
         const pages: PdfPage[] = [];
         for (let number = 1; number <= pdf.numPages; number++) {
@@ -111,19 +112,21 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
   } else if (extension === '.docx') {
     validateDocxArchive(input);
     const mammoth = await import('mammoth');
-    const result = await mammoth.extractRawText({ buffer: input });
+    const result = await mammoth.extractRawText({ buffer: input }).catch(() => { throw new ClientError('This DOCX could not be read', 422); });
     raw = markdownBlocks(result.value);
     warnings.push('DOCX text is reflowed. Images, run styling, headers and original-layout DOCX export are not preserved.');
     warnings.push(...result.messages.map(message => message.message));
   } else {
-    let text = new TextDecoder('utf-8', { fatal: true }).decode(input).replace(/^\uFEFF/, '');
+    let text: string;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(input).replace(/^\uFEFF/, ''); }
+    catch { throw new ClientError('Text files must be UTF-8', 422); }
     if (extension === '.html' || extension === '.htm') {
       text = htmlToText(text); warnings.push('HTML is imported as text. Scripts, styles, images and original page layout are discarded.');
     }
     raw = markdownBlocks(text);
   }
-  if (!raw.some(block => block.text.trim())) throw new Error('No readable text found. For scanned PDFs, enable the optional Docling OCR adapter.');
-  if (raw.length > 5000) throw new Error('Document exceeds 5000-block limit');
+  if (!raw.some(block => block.text.trim())) throw new ClientError('No readable text found. For scanned PDFs, enable the optional Docling OCR adapter.', 422);
+  if (raw.length > 5000) throw new ClientError('Document exceeds 5000-block limit', 422);
   const sourceHash = hash(input);
   return {
     id: randomUUID(), name, format: extension.slice(1), sourceHash, pageCount,

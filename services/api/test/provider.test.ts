@@ -118,3 +118,79 @@ test('local Ollama stays one request at a time; batch size and parallelism can b
   assert.deepEqual([tuned.batch, tuned.concurrency], [{ maxSegments: 100, maxCharacters: 60000 }, 1]);
   assert.equal(new TranslationBroker(tuned)['concurrency'], 1);
 });
+
+/** Answers with the scripted statuses in order, then translates; records each batch size. */
+async function flakyService(statuses: Array<number | { status: number; retryAfter?: string }>) {
+  const sizes: number[] = [];
+  const times: number[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request) body += String(part);
+    const { segments } = JSON.parse(JSON.parse(body).messages[1].content) as { segments: Array<{ id: string; text: string }> };
+    sizes.push(segments.length); times.push(Date.now());
+    const next = statuses.shift();
+    if (next !== undefined) {
+      const { status, retryAfter } = typeof next === 'number' ? { status: next, retryAfter: undefined } : next;
+      if (retryAfter) response.setHeader('Retry-After', retryAfter);
+      response.statusCode = status; response.end('{"error":"secret upstream detail"}'); return;
+    }
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ segments: segments.map(segment => ({ id: segment.id, text: `T:${segment.text}` })) }) } }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { server, sizes, times, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
+}
+const close = (server: ReturnType<typeof createServer>) => new Promise<void>(resolve => server.close(() => resolve()));
+
+test('rate limits and server errors are retried whole with backoff, never split', async () => {
+  const service = await flakyService([429, 503, 500]);
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, TRANSLATION_RETRY_BASE_MS: '5' });
+    const output = await provider.translate(paragraphs(10), 'auto', 'fr', new AbortController().signal);
+    assert.equal(output.length, 10);
+    assert.deepEqual(service.sizes, [10, 10, 10, 10]);
+  } finally { await close(service.server); }
+});
+
+test('a provider that keeps failing gives up after the retry budget, without splitting or leaking the body', async () => {
+  const service = await flakyService(Array(20).fill(503));
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, TRANSLATION_RETRY_BASE_MS: '1', TRANSLATION_RETRIES: '2' });
+    await assert.rejects(provider.translate(paragraphs(8), 'auto', 'fr', new AbortController().signal), (error: Error) => /HTTP 503/.test(error.message) && !/secret/.test(error.message));
+    assert.deepEqual(service.sizes, [8, 8, 8]);
+  } finally { await close(service.server); }
+});
+
+test('Retry-After is honoured and auth errors fail at once', async () => {
+  const service = await flakyService([{ status: 429, retryAfter: '0.2' }, 401]);
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, TRANSLATION_RETRY_BASE_MS: '1' });
+    await assert.rejects(provider.translate(paragraphs(3), 'auto', 'fr', new AbortController().signal), /HTTP 401/);
+    assert.deepEqual(service.sizes, [3, 3]);
+    assert.ok(service.times[1]! - service.times[0]! >= 180, 'waited for Retry-After');
+  } finally { await close(service.server); }
+});
+
+test('a stop during a backoff wait ends the request at once', async () => {
+  const service = await flakyService(Array(5).fill({ status: 429, retryAfter: '30' }));
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error('stopped')), 100);
+    const started = Date.now();
+    await assert.rejects(provider.translate(paragraphs(2), 'auto', 'fr', controller.signal), /stopped/);
+    assert.ok(Date.now() - started < 2000);
+  } finally { await close(service.server); }
+});
+
+test('backoff doubles with jitter and Retry-After reads seconds or a date', async () => {
+  const { backoff, retryAfter } = await import('../src/provider.ts');
+  assert.deepEqual([0, 1, 2, 3].map(attempt => backoff(attempt, 1000, () => 0)), [500, 1000, 2000, 4000]);
+  assert.deepEqual([0, 1, 2, 3].map(attempt => backoff(attempt, 1000, () => 1)), [1000, 2000, 4000, 8000]);
+  assert.equal(backoff(20, 1000, () => 1), 30_000);
+  assert.equal(retryAfter('3'), 3000);
+  assert.equal(retryAfter('600'), 60_000);
+  assert.equal(retryAfter(new Date(Date.UTC(2026, 0, 1, 0, 0, 5)).toUTCString(), Date.UTC(2026, 0, 1)), 5000);
+  assert.equal(retryAfter('soon'), undefined);
+  assert.equal(retryAfter(null), undefined);
+});
