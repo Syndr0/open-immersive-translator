@@ -6,7 +6,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, documentContext, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, documentContext, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { ClientError } from './errors.ts';
 import { Store, assetMimeType } from './store.ts';
 import { parseDocument } from './parser.ts';
 import { MineruService } from './mineru.ts';
@@ -83,7 +84,8 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   };
   const candidateProvider = (input: unknown) => {
     const settings = mergeProviderSettings(providerSettings(), providerInput.parse(input));
-    return { settings, provider: providerFromEnv(settingsToEnv(settings, env)) };
+    try { return { settings, provider: providerFromEnv(settingsToEnv(settings, env)) }; }
+    catch (error) { throw new ClientError(error instanceof Error ? error.message : 'Invalid provider settings'); }
   };
   app.get('/api/settings', (_request, response) => response.json(settingsView()));
   app.put('/api/settings/provider', appOnly, async (request, response) => {
@@ -118,8 +120,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.post('/api/translate', async (request, response) => {
     const input = requestSchema.parse(request.body);
     if (input.segments.reduce((sum, segment) => sum + segment.text.length, 0) > 200_000) { response.status(400).json({ error: 'Request exceeds 200000 characters' }); return; }
-    const result = await broker.translate(input);
-    await store.flushCache(); response.json(result);
+    response.json(await broker.translate(input));
   });
   // Short start/status requests survive MV3 worker suspension and slow local models.
   app.post('/api/translation-jobs', (request, response) => {
@@ -138,8 +139,6 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         job.result = snapshot;
         job.completed = snapshot.results.length + snapshot.errors.length;
       });
-      controller.signal.throwIfAborted();
-      await store.flushCache();
       controller.signal.throwIfAborted();
       job.result = result;
       job.completed = input.segments.length;
@@ -199,47 +198,55 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     activeTranslations.set(translationKey, controller);
-    // Each job owns its result overlay. Late/cancelled jobs cannot mutate a saved translation.
-    const initial = { ...(record.translations[input.targetLanguage]?.units || {}) };
     response.status(202).json({ jobId: job.id });
     const jobBroker = broker, jobProvider = provider;
     void (async () => {
       job.status = 'running';
-      const units = { ...initial };
       const failures: string[] = [];
       // Enough blocks per step for every parallel request to carry a full batch.
       const batchSize = Math.max(1, Math.min(160, (jobProvider.batch?.maxSegments ?? 8) * (jobProvider.concurrency ?? 2)));
+      // Saves blocks whose every segment has arrived, as each provider request
+      // finishes, so progress moves steadily and a stop keeps what was done. A newer
+      // job, an edit or agent translations for this language take precedence.
+      const commit = async (units: Record<string, string>) => {
+        if (!Object.keys(units).length || generations.get(translationKey) !== generation) return;
+        if (!(await store.saveUnits(record.document.id, input.targetLanguage, units))) throw new Error('Document was deleted');
+      };
       for (let offset = 0; offset < blocks.length; offset += batchSize) {
         controller.signal.throwIfAborted();
-        const batch = blocks.slice(offset, offset + batchSize);
+        const batch = blocks.slice(offset, offset + batchSize).map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
+        const settled = new Set<string>();
+        let saving: Promise<void> = Promise.resolve();
+        const collect = (snapshot: TranslationResponse) => {
+          const segments = new Map(snapshot.results.map(item => [item.id, item.text]));
+          const errors = new Set(snapshot.errors.map(item => item.id));
+          const units: Record<string, string> = {};
+          for (const { block, ids } of batch) {
+            if (settled.has(block.id) || !ids.every(id => segments.has(id) || errors.has(id))) continue;
+            settled.add(block.id);
+            const text = assembleTranslation(block, segments);
+            if (text !== undefined) units[block.id] = text;
+          }
+          job.completed = offset + settled.size;
+          // Saves run one after another, so an older batch never lands after a newer one.
+          saving = saving.then(() => commit(units));
+          return saving;
+        };
         // Tables are sent cell by cell; every other block is one segment.
-        const result = await jobBroker.translate({ ...input, context, segments: batch.flatMap(translationSegments) }, controller.signal);
+        let result: TranslationResponse;
+        try {
+          result = await jobBroker.translate({ ...input, context, segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
+            if (job.status === 'running') void collect(snapshot).catch(() => {});
+          });
+        } finally { await saving.catch(() => {}); }
         controller.signal.throwIfAborted();
         if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer edits were preserved');
-        const segments = new Map(result.results.map(item => [item.id, item.text]));
-        let saved = 0, failed = 0;
-        for (const block of batch) {
-          const text = assembleTranslation(block, segments);
-          if (text === undefined) failed++;
-          else { units[block.id] = text; saved++; }
-        }
+        await collect(result);
         failures.push(...result.errors.map(item => item.message));
-        // Commit each successful batch so progress, partial failures and cancellation
-        // keep already completed work. Reload to preserve other languages/edits.
-        if (saved) {
-          const current = await store.load(record.document.id);
-          if (!current) throw new Error('Document was deleted');
-          controller.signal.throwIfAborted();
-          if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running');
-          current.translations[input.targetLanguage] = { targetLanguage: input.targetLanguage, units: { ...units } };
-          current.latestLanguage = input.targetLanguage;
-          await store.save(current);
-        }
-        job.completed += saved + failed;
+        job.completed = Math.min(blocks.length, offset + batch.length);
       }
       controller.signal.throwIfAborted();
       if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer edits were preserved');
-      await store.flushCache();
       if (failures.length) throw new Error(`${failures.length} segments could not be translated. Completed translations were saved. ${failures[0]}`);
       job.status = 'completed';
     })().catch(error => {
@@ -274,19 +281,15 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       }
       if (!segment.text.trim()) { response.status(400).json({ error: 'Translations must not be blank' }); return; }
       seen.add(segment.id);
-      validated[segment.id] = restore(segment.text, protect(block.text));
+      try { validated[segment.id] = restore(segment.text, protect(block.text)); }
+      catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'Translation does not match its block' }); return; }
     }
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
     generations.set(translationKey, (generations.get(translationKey) || 0) + 1);
     activeTranslations.get(translationKey)?.abort(new Error('Agent translations saved; pending job cancelled to preserve edits'));
-    // Reload after validation to merge translations saved for other languages.
+    // Only these blocks are written; other blocks and languages stay as they are.
+    if (!(await store.saveUnits(record.document.id, input.targetLanguage, validated))) { response.status(404).json({ error: 'Document not found' }); return; }
     const current = (await store.load(record.document.id))!;
-    current.translations[input.targetLanguage] = {
-      targetLanguage: input.targetLanguage,
-      units: { ...(current.translations[input.targetLanguage]?.units || {}), ...validated },
-    };
-    current.latestLanguage = input.targetLanguage;
-    await store.save(current);
     const translatable = current.document.blocks.filter(isTranslatable);
     const translated = translatable.filter(block => current.translations[input.targetLanguage]!.units[block.id] !== undefined).length;
     response.json({ documentId: current.document.id, targetLanguage: input.targetLanguage, method: 'agent', saved: seen.size, translated, total: translatable.length, complete: translated === translatable.length });
@@ -317,25 +320,22 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       } catch (error) { problems.push(`${id}: ${error instanceof Error ? error.message.replace(/^KaTeX parse error: /, '').slice(0, 300) : 'invalid LaTeX'}`); }
     }
     if (problems.length) { response.status(400).json({ error: `No formulas were saved. Fix these and resubmit the batch: ${problems.join('; ')}` }); return; }
-    // Reload so a concurrent translation or edit of other blocks is kept.
-    const current = (await store.load(record.document.id))!;
+    // Changed in one transaction, so a concurrent translation or edit of other blocks is kept.
     const latexById = new Map(input.formulas.map(({ id, latex }) => [id, latex]));
-    current.document.blocks = current.document.blocks.map(block => latexById.has(block.id) ? { ...block, text: latexById.get(block.id)! } : block);
-    await store.save(current);
-    const formulas = current.document.blocks.filter(block => block.type === 'formula');
-    response.json({ documentId: current.document.id, saved: latexById.size, pending: formulas.filter(isPendingFormula).length, total: formulas.length });
+    const updated = await store.updateDocument(record.document.id, document => ({ ...document, blocks: document.blocks.map(block => latexById.has(block.id) ? { ...block, text: latexById.get(block.id)! } : block) }));
+    if (!updated) { response.status(404).json({ error: 'Document not found' }); return; }
+    const formulas = updated.blocks.filter(block => block.type === 'formula');
+    response.json({ documentId: updated.id, saved: latexById.size, pending: formulas.filter(isPendingFormula).length, total: formulas.length });
   });
   app.patch('/api/documents/:id/blocks/:blockId', async (request, response) => {
     const input = z.object({ text: z.string().max(100_000), targetLanguage: language }).parse(request.body);
     const record = await store.load(request.params.id);
     if (!record || !record.document.blocks.some(block => block.id === request.params.blockId)) { response.status(404).json({ error: 'Document block not found' }); return; }
-    const translation = record.translations[input.targetLanguage] || { targetLanguage: input.targetLanguage, units: {} };
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
     generations.set(translationKey, (generations.get(translationKey) || 0) + 1);
     activeTranslations.get(translationKey)?.abort(new Error('Translation edited; pending job cancelled to preserve your edit'));
-    translation.units[request.params.blockId] = input.text;
-    record.translations[input.targetLanguage] = translation; record.latestLanguage = input.targetLanguage;
-    await store.save(record); response.json({ ok: true, translations: translation });
+    if (!(await store.saveUnits(record.document.id, input.targetLanguage, { [request.params.blockId]: input.text }))) { response.status(404).json({ error: 'Document block not found' }); return; }
+    response.json({ ok: true, translations: (await store.load(record.document.id))!.translations[input.targetLanguage] });
   });
   app.get('/api/documents/:id/export', async (request, response) => {
     const record = await store.load(request.params.id);
@@ -363,11 +363,28 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     app.use(express.static(reader));
     app.get('/{*path}', (_request, response) => response.sendFile(resolve(reader, 'index.html')));
   }
-  app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
+  // Client mistakes get a 4xx and their message. Everything else is a server fault:
+  // logged as one structured line with a reference the user can quote, answered
+  // with a plain 500 so internal details (paths, provider replies) stay out of the UI.
+  app.use((error: unknown, request: express.Request, response: express.Response, _next: express.NextFunction) => {
     if (error instanceof z.ZodError) { response.status(400).json({ error: 'Invalid request', details: error.issues.map(issue => ({ path: issue.path, message: issue.message })) }); return; }
-    const status = (error as { status?: number }).status;
-    if (status && status >= 500) console.error(error);
-    response.status(status && status >= 400 && status < 600 ? status : 400).json({ error: error instanceof Error ? error.message : 'Request failed' });
+    // ClientError, and the 4xx errors Express's body parsers and CORS raise.
+    const status = Number((error as { status?: unknown }).status);
+    if (error instanceof ClientError || (status >= 400 && status < 500 && (error as { expose?: boolean }).expose !== false)) {
+      response.status(status >= 400 && status < 500 ? status : 400).json({ error: error instanceof Error ? error.message : 'Bad request' });
+      return;
+    }
+    const reference = randomUUID();
+    const failure = error instanceof Error ? error : new Error(String(error));
+    console.error(JSON.stringify({ level: 'error', time: new Date().toISOString(), reference, method: request.method, route: request.route?.path ?? request.path, status: 500, error: failure.name, message: failure.message, stack: failure.stack }));
+    if (response.headersSent) { response.end(); return; }
+    response.status(500).json({ error: 'Something went wrong on the local server. Details are in its log.', reference });
   });
-  return { app, store, get broker() { return broker; }, jobs, close: () => { for (const controller of controllers.values()) controller.abort(new Error('Server shutting down')); mineru.close(); } };
+  // Stops running jobs, then waits for pending writes before closing the database.
+  const close = async () => {
+    for (const controller of controllers.values()) controller.abort(new Error('Server shutting down'));
+    mineru.close();
+    await store.close();
+  };
+  return { app, store, get broker() { return broker; }, jobs, close };
 }

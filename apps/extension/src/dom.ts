@@ -40,12 +40,30 @@ function isBlock(element: Element): boolean {
   return !!style && ['block', 'list-item', 'table-cell', 'flex', 'grid'].includes(style.display);
 }
 
-/** Detect intentionally hidden source, without excluding ordinary below-fold prose. */
-export function hidden(element: Element): boolean {
+/**
+ * Detect intentionally hidden source, without excluding ordinary below-fold prose.
+ * A scan passes one cache for its pass, so siblings share their ancestors' style reads
+ * instead of each text node walking the whole ancestor chain again.
+ */
+export function hidden(element: Element, cache?: Map<Element, boolean>): boolean {
+  const walked: Element[] = [];
+  let result = false;
   for (let current: Element | null = element; current; current = current.parentElement) {
+    const known = cache?.get(current);
+    if (known !== undefined) { result = known; break; }
+    walked.push(current);
+    if (hiddenSelf(current)) { result = true; break; }
+  }
+  // Everything below a hidden element is hidden; below a visible chain, visible.
+  if (cache) for (const element of walked) cache.set(element, result);
+  return result;
+}
+
+function hiddenSelf(current: Element): boolean {
+  {
     if (current.hasAttribute('hidden') || current.getAttribute('aria-hidden')?.trim().toLowerCase() === 'true') return true;
     const style = current.ownerDocument.defaultView?.getComputedStyle(current);
-    if (!style) continue;
+    if (!style) return false;
     if (style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility) || style.opacity === '0' || style.getPropertyValue('content-visibility') === 'hidden') return true;
     const positioned = ['absolute', 'fixed'].includes(style.position);
     const clip = style.clip.trim().toLowerCase();
@@ -91,14 +109,16 @@ export function* paragraphCandidates(root: Element): Generator<Element | null> {
   if (!scanRoot || !inDocumentBody(scanRoot)) return;
   const walker = document.createTreeWalker(scanRoot, 4);
   const seen = new Set<Element>();
+  // Valid for one slice of the scan: the page may restyle while the scan yields.
+  let styles = new Map<Element, boolean>();
   let visits = 0;
   let node: Node | null;
   while ((node = walker.nextNode())) {
-    if (++visits % 128 === 0) yield null;
+    if (++visits % 128 === 0) { yield null; styles = new Map(); }
     const parent = node.parentElement;
-    if (!parent || !node.textContent?.trim() || excluded(parent) || parent.closest(PROTECTED) || hidden(parent)) continue;
+    if (!parent || !node.textContent?.trim() || excluded(parent) || parent.closest(PROTECTED) || hidden(parent, styles)) continue;
     const owner = paragraphOwner(node);
-    if (!owner || seen.has(owner) || excluded(owner) || hidden(owner)) continue;
+    if (!owner || seen.has(owner) || excluded(owner) || hidden(owner, styles)) continue;
     seen.add(owner);
     yield owner;
   }
@@ -117,11 +137,12 @@ export function serializeParagraph(host: Element): Serialization {
   let sourceText = '';
   const templates = new Map<number, Element>();
   const protectedNodes = new Map<number, Element>();
+  const styles = new Map<Element, boolean>();
   const visit = (node: Node): string => {
     if (node.nodeType === 3) { sourceText += node.textContent ?? ''; return node.textContent ?? ''; }
     if (node.nodeType !== 1) return '';
     const element = node as Element;
-    if (excluded(element) || hidden(element) || (element !== host && isBlock(element))) return '';
+    if (excluded(element) || hidden(element, styles) || (element !== host && isBlock(element))) return '';
     if (element.matches(PROTECTED)) {
       const id = next++;
       protectedNodes.set(id, element);

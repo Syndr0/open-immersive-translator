@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Check, LoaderCircle } from 'lucide-react';
 import { type Health, jsonOptions, request } from './api';
 import { type TranslationKey, type UiMessage, showMessage, uiError, useI18n } from './i18n';
+import { SERVICE_NAMES } from './service-names';
 
 const KINDS = ['google-free', 'google', 'ollama', 'compatible', 'codex'] as const;
 type Kind = typeof KINDS[number];
@@ -17,10 +18,6 @@ interface SettingsResponse {
 }
 type TestResult = { ok: true; text: string } | { ok: false; error: string };
 
-export const SERVICE_NAMES: Record<string, TranslationKey> = {
-  'google-free': 'googleFreeTranslation', google: 'googleTranslation', ollama: 'localTranslation',
-  compatible: 'compatibleTranslation', codex: 'codexTranslation', demo: 'demoProvider',
-};
 const HINTS: Record<Kind, TranslationKey> = {
   'google-free': 'hintGoogleFree', google: 'hintGoogle', ollama: 'hintOllama', compatible: 'hintCompatible', codex: 'hintCodex',
 };

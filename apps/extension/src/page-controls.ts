@@ -398,14 +398,26 @@ export function createPageControls(document: Document, actions: PageControlActio
     if ((event as KeyboardEvent).key === 'Escape' && expanded) { setExpanded(false); quietFocus = true; main.focus(); quietFocus = false; }
   });
 
+  // Watch only the two levels the button lives at: <html>'s children (a replaced or
+  // late <body>) and <body>'s children (the button removed, or a copy added). A
+  // subtree observer would run on every DOM change of busy sites like YouTube or Gmail.
   const Observer = view.MutationObserver;
+  let watchedBody: HTMLElement | null | undefined;
+  const watch = () => {
+    if (!observer || watchedBody === document.body) return;
+    observer.disconnect();
+    observer.observe(document.documentElement, { childList: true });
+    watchedBody = document.body;
+    if (watchedBody) observer.observe(watchedBody, { childList: true });
+  };
   const observer = Observer ? new Observer(records => {
     if (!active) return;
     const replacement = !document.body || host.parentElement !== document.body;
     const duplicate = records.some(record => [...record.addedNodes].some(node => node.nodeType === 1 && (node as Element).matches(SELECTOR) && node !== host));
     if (replacement || duplicate) attach();
+    watch();
   }) : undefined;
-  observer?.observe(document, { childList: true, subtree: true });
+  watch();
 
   const controls: PageControls = {
     update(next) {

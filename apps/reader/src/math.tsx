@@ -4,14 +4,27 @@ import 'katex/dist/katex.min.css';
 import { splitMath } from '@oit/core/document';
 
 // KaTeX escapes its input and runs without `trust`, so its markup is safe to mount.
-const render = (latex: string, displayMode: boolean) => katex.renderToString(latex, { displayMode, throwOnError: false, output: 'htmlAndMathml' });
+// Rendering is the slow part of a paper, and the same formulas come back on every
+// poll, edit and mode switch, so recent output is kept (oldest entry dropped first).
+const CACHE_SIZE = 2000;
+const cache = new Map<string, string>();
+export function render(latex: string, displayMode: boolean): string {
+  const key = (displayMode ? 'D' : 'I') + latex;
+  const hit = cache.get(key);
+  if (hit !== undefined) { cache.delete(key); cache.set(key, hit); return hit; }
+  const html = katex.renderToString(latex, { displayMode, throwOnError: false, output: 'htmlAndMathml' });
+  cache.set(key, html);
+  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
+  return html;
+}
 
 /** Prose with `$…$` / `$$…$$` formulas rendered in place. */
 export function RichText({ text }: { text: string }) {
-  const parts = useMemo(() => splitMath(text), [text]);
+  const parts = useMemo(() => splitMath(text).map(part => part.kind === 'text' ? part : { ...part, html: render(part.value, part.display) }), [text]);
   if (parts.length === 1 && parts[0]!.kind === 'text') return <>{text}</>;
-  return <>{parts.map((part, index) => part.kind === 'text' ? part.value
-    : <span key={index} className={part.display ? 'math-display' : 'math-inline'} dangerouslySetInnerHTML={{ __html: render(part.value, part.display) }} />)}</>;
+  return <>{parts.map((part, index) => 'html' in part
+    ? <span key={index} className={part.display ? 'math-display' : 'math-inline'} dangerouslySetInnerHTML={{ __html: part.html }} />
+    : part.value)}</>;
 }
 
 export function MathBlock({ latex }: { latex: string }) {

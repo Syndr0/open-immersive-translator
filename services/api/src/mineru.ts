@@ -197,6 +197,9 @@ export class MineruService {
       const child = spawn(command, ['api-server', '--host', '127.0.0.1', '--port', String(port), '--tier', this.env.MINERU_TIER || 'standard', '--preload-models',
         '--retention-seconds', '600', '--upload-dir', join(this.workDirectory, 'uploads')], { cwd: this.workDirectory, stdio: ['ignore', 'ignore', 'pipe'], shell: false });
       this.child = child;
+      // A crash after start-up (out of memory, killed) must not leave a dead address
+      // cached: the next import starts a fresh server.
+      child.once('exit', () => { if (this.child === child) { this.child = undefined; this.ready = undefined; } });
       let stderr = '';
       child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-2000); });
       const exited = new Promise<never>((_resolve, reject) => {
@@ -226,10 +229,21 @@ export class MineruService {
   }
 
   async parse(name: string, input: Buffer, signal: AbortSignal = AbortSignal.timeout(1_200_000)) {
-    const origin = await this.origin();
     const json = { 'Content-Type': 'application/json' };
-    const created = await (await this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard' }) }, signal)).json() as Task;
+    const create = (origin: string) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard' }) }, signal);
+    let origin = await this.origin();
+    let response: Response;
+    try { response = await create(origin); }
+    catch (error) {
+      // A server found already running may have stopped since; start or find it again once.
+      if (!(error instanceof TypeError) || this.env.MINERU_URL?.trim() || signal.aborted) throw error;
+      if (this.child) { this.child.kill(); this.child = undefined; }
+      this.ready = undefined;
+      origin = await this.origin();
+      response = await create(origin);
+    }
+    const created = await response.json() as Task;
     const upload = created.files[0]?.upload?.url;
     // The upload link must stay on the same local service.
     if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
@@ -252,5 +266,5 @@ export class MineruService {
     return readMineruArchive(archive);
   }
 
-  close() { this.child?.kill(); this.child = undefined; this.ready = undefined; }
+  close() { const child = this.child; this.child = undefined; this.ready = undefined; child?.kill(); }
 }

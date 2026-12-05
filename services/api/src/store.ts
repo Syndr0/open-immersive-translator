@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { DocumentTranslation, SourceDocument, TranslationCache } from '@oit/core';
 
 export const ASSET_NAME = /^[a-z0-9-]{1,64}\.(?:png|jpg)$/;
@@ -22,79 +22,200 @@ export interface DocumentRecord {
   latestLanguage?: string;
 }
 
+const ID = /^[0-9a-f-]{36}$/;
+const CACHE_LIMIT = 50_000;
+
+/**
+ * Documents, translations and the translation cache live in one SQLite database
+ * (WAL mode); source files and figures stay on disk beside it.
+ *
+ * - Every `load` returns a freshly parsed record, so a caller that edits one never
+ *   changes what another request or job sees.
+ * - Translations are stored one row per block, so saving a batch writes that batch
+ *   only, and the document list reads summary columns without parsing any blocks.
+ * - Nothing is held in memory beyond SQLite's own page cache.
+ */
 export class Store implements TranslationCache {
-  private documents = new Map<string, DocumentRecord>();
-  private cache = new Map<string, string>();
-  private pending: Promise<void> = Promise.resolve();
-  // A job that loaded a record before deletion must not write it back afterwards.
-  private deleted = new Set<string>();
+  private db!: DatabaseSync;
+  private statements!: ReturnType<Store['prepare']>;
+  private cacheWrites = 0;
+  // File writes (sources and figures) still in flight; shutdown waits for them.
+  private writes = new Set<Promise<unknown>>();
   constructor(readonly directory: string) {}
+
   async initialize() {
-    await mkdir(join(this.directory, 'documents'), { recursive: true });
     await mkdir(join(this.directory, 'assets'), { recursive: true });
     await mkdir(join(this.directory, 'sources'), { recursive: true });
-    try {
-      const entries: [string, string][] = JSON.parse(await readFile(join(this.directory, 'cache.json'), 'utf8'));
-      this.cache = new Map(entries.slice(-10_000));
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Cannot read translation cache'); }
+    this.db = new DatabaseSync(join(this.directory, 'library.sqlite'));
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, format TEXT NOT NULL, page_count INTEGER,
+        block_count INTEGER NOT NULL, created_at TEXT NOT NULL, latest_language TEXT, body TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS documents_created ON documents (created_at DESC);
+      CREATE TABLE IF NOT EXISTS units (
+        document_id TEXT NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+        language TEXT NOT NULL, block_id TEXT NOT NULL, text TEXT NOT NULL,
+        PRIMARY KEY (document_id, language, block_id)
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+    this.statements = this.prepare();
+    await this.importJsonFiles();
   }
-  get(key: string) { return this.cache.get(key); }
+
+  private prepare() {
+    const db = this.db;
+    return {
+      cacheGet: db.prepare('SELECT value FROM cache WHERE key = ?'),
+      // Replacing moves the row to the end, so the oldest-written entries go first.
+      cacheSet: db.prepare('INSERT OR REPLACE INTO cache (key, value) VALUES (?, ?)'),
+      cacheTrim: db.prepare(`DELETE FROM cache WHERE rowid IN (SELECT rowid FROM cache ORDER BY rowid LIMIT max(0, (SELECT count(*) FROM cache) - ${CACHE_LIMIT}))`),
+      insert: db.prepare('INSERT INTO documents (id, name, format, page_count, block_count, created_at, latest_language, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+      update: db.prepare('UPDATE documents SET name = ?, format = ?, page_count = ?, block_count = ?, body = ? WHERE id = ?'),
+      latest: db.prepare('UPDATE documents SET latest_language = ? WHERE id = ?'),
+      document: db.prepare('SELECT body, latest_language FROM documents WHERE id = ?'),
+      exists: db.prepare('SELECT 1 FROM documents WHERE id = ?'),
+      units: db.prepare('SELECT language, block_id, text FROM units WHERE document_id = ?'),
+      unit: db.prepare('INSERT OR REPLACE INTO units (document_id, language, block_id, text) VALUES (?, ?, ?, ?)'),
+      clearUnits: db.prepare('DELETE FROM units WHERE document_id = ?'),
+      list: db.prepare('SELECT id, name, format, page_count, block_count, created_at FROM documents ORDER BY created_at DESC'),
+      remove: db.prepare('DELETE FROM documents WHERE id = ?'),
+    } satisfies Record<string, StatementSync>;
+  }
+
+  private transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = work(); this.db.exec('COMMIT'); return result; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  get(key: string) { return (this.statements.cacheGet.get(key) as { value: string } | undefined)?.value; }
   set(key: string, value: string) {
-    this.cache.delete(key); this.cache.set(key, value);
-    if (this.cache.size > 10_000) this.cache.delete(this.cache.keys().next().value!);
+    this.statements.cacheSet.run(key, value);
+    if (++this.cacheWrites % 500 === 0) this.statements.cacheTrim.run();
   }
-  async flushCache() { await this.atomic('cache.json', [...this.cache]); }
+
   async create(document: SourceDocument, source: Buffer, assets: DocumentAsset[] = []) {
-    const record: DocumentRecord = { document, translations: {} };
-    await writeFile(this.sourcePath(document.id), source, { flag: 'wx' });
-    if (assets.length) {
-      await mkdir(this.assetDirectory(document.id));
-      for (const asset of assets) await writeFile(this.assetPath(document.id, asset.name)!, asset.bytes, { flag: 'wx' });
+    await this.track((async () => {
+      await writeFile(this.sourcePath(document.id), source, { flag: 'wx' });
+      if (assets.length) {
+        await mkdir(this.assetDirectory(document.id));
+        for (const asset of assets) await writeFile(this.assetPath(document.id, asset.name)!, asset.bytes, { flag: 'wx' });
+      }
+    })());
+    this.statements.insert.run(document.id, document.name, document.format, document.pageCount ?? null, document.blocks.length, document.createdAt, null, JSON.stringify(document));
+    return { document, translations: {} } satisfies DocumentRecord;
+  }
+
+  async load(id: string): Promise<DocumentRecord | undefined> {
+    if (!ID.test(id)) return undefined;
+    const row = this.statements.document.get(id) as { body: string; latest_language: string | null } | undefined;
+    if (!row) return undefined;
+    const translations: Record<string, DocumentTranslation> = {};
+    for (const unit of this.statements.units.all(id) as Array<{ language: string; block_id: string; text: string }>) {
+      (translations[unit.language] ??= { targetLanguage: unit.language, units: {} }).units[unit.block_id] = unit.text;
     }
-    await this.save(record);
-    return record;
+    return { document: JSON.parse(row.body) as SourceDocument, translations, ...(row.latest_language ? { latestLanguage: row.latest_language } : {}) };
   }
-  async load(id: string) {
-    if (!/^[0-9a-f-]{36}$/.test(id)) return undefined;
-    const cached = this.documents.get(id);
-    if (cached) return cached;
-    try {
-      const record = JSON.parse(await readFile(join(this.directory, 'documents', `${id}.json`), 'utf8')) as DocumentRecord;
-      this.documents.set(id, record); return record;
-    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
-  }
+
   async list(): Promise<DocumentSummary[]> {
-    const ids = (await readdir(join(this.directory, 'documents'))).filter(name => /^[0-9a-f-]{36}\.json$/.test(name)).map(name => name.slice(0, -5));
-    const records = await Promise.all(ids.map(id => this.load(id).catch(() => undefined)));
-    return records.filter((record): record is DocumentRecord => !!record)
-      .map(({ document }) => ({ id: document.id, name: document.name, format: document.format, pageCount: document.pageCount, blockCount: document.blocks.length, createdAt: document.createdAt }))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return (this.statements.list.all() as Array<{ id: string; name: string; format: string; page_count: number | null; block_count: number; created_at: string }>)
+      .map(row => ({ id: row.id, name: row.name, format: row.format, ...(row.page_count === null ? {} : { pageCount: row.page_count }), blockCount: row.block_count, createdAt: row.created_at }));
   }
+
   async delete(id: string) {
-    if (!(await this.load(id))) return false;
-    this.deleted.add(id); this.documents.delete(id);
-    await this.pending.catch(() => {});
-    await rm(join(this.directory, 'documents', `${id}.json`), { force: true });
+    if (!ID.test(id) || !this.statements.remove.run(id).changes) return false;
+    await Promise.all([...this.writes].map(write => write.catch(() => {})));
     await rm(this.sourcePath(id), { force: true });
     await rm(this.assetDirectory(id), { recursive: true, force: true });
     return true;
   }
-  async save(record: DocumentRecord) {
-    if (this.deleted.has(record.document.id)) return;
-    this.documents.set(record.document.id, record);
-    await this.atomic(join('documents', `${record.document.id}.json`), record);
+
+  /**
+   * Saves translations for some blocks and leaves every other block as it was.
+   * Returns false when the document was deleted meanwhile.
+   */
+  async saveUnits(id: string, language: string, units: Record<string, string>): Promise<boolean> {
+    return this.transaction(() => {
+      if (!this.statements.exists.get(id)) return false;
+      for (const [blockId, text] of Object.entries(units)) this.statements.unit.run(id, language, blockId, text);
+      this.statements.latest.run(language, id);
+      return true;
+    });
   }
+
+  /** Changes a document's blocks atomically; a deleted document is left deleted. */
+  async updateDocument(id: string, change: (document: SourceDocument) => SourceDocument): Promise<SourceDocument | undefined> {
+    return this.transaction(() => {
+      const row = this.statements.document.get(id) as { body: string } | undefined;
+      if (!row) return undefined;
+      const next = change(JSON.parse(row.body) as SourceDocument);
+      this.statements.update.run(next.name, next.format, next.pageCount ?? null, next.blocks.length, JSON.stringify(next), id);
+      return next;
+    });
+  }
+
+  /** Replaces a whole record (document and every translation). A deleted document stays deleted. */
+  async save(record: DocumentRecord) {
+    const { document } = record;
+    this.transaction(() => {
+      if (!this.statements.update.run(document.name, document.format, document.pageCount ?? null, document.blocks.length, JSON.stringify(document), document.id).changes) return;
+      this.statements.clearUnits.run(document.id);
+      for (const translation of Object.values(record.translations)) {
+        for (const [blockId, text] of Object.entries(translation.units)) this.statements.unit.run(document.id, translation.targetLanguage, blockId, text);
+      }
+      this.statements.latest.run(record.latestLanguage ?? null, document.id);
+    });
+  }
+
   sourcePath(id: string) { return join(this.directory, 'sources', `${id}.bin`); }
   private assetDirectory(id: string) { return join(this.directory, 'assets', id); }
   /** Asset names are generated by the parser; anything else is rejected. */
   assetPath(id: string, name: string) { return ASSET_NAME.test(name) ? join(this.assetDirectory(id), name) : undefined; }
-  private async atomic(relative: string, data: unknown) {
-    const serialized = JSON.stringify(data);
-    const operation = this.pending.catch(() => {}).then(async () => {
-      const path = join(this.directory, relative), temporary = `${path}.${randomUUID()}.tmp`;
-      await writeFile(temporary, serialized, 'utf8');
-      await rename(temporary, path);
+
+  /** Waits for file writes in flight, then closes the database. */
+  async close() {
+    await Promise.all([...this.writes].map(write => write.catch(() => {})));
+    if (this.db?.isOpen) this.db.close();
+  }
+
+  private async track<T>(write: Promise<T>): Promise<T> {
+    this.writes.add(write);
+    try { return await write; } finally { this.writes.delete(write); }
+  }
+
+  /** Earlier versions kept one JSON file per document and a cache.json; both are imported once and moved aside. */
+  private async importJsonFiles() {
+    const folder = join(this.directory, 'documents');
+    let names: string[] = [];
+    try { names = (await readdir(folder)).filter(name => /^[0-9a-f-]{36}\.json$/.test(name)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const records: DocumentRecord[] = [];
+    for (const name of names) {
+      try { records.push(JSON.parse(await readFile(join(folder, name), 'utf8')) as DocumentRecord); }
+      catch { /* An unreadable file stays in the moved-aside folder. */ }
+    }
+    let cache: [string, string][] = [];
+    const cacheFile = join(this.directory, 'cache.json');
+    try { cache = JSON.parse(await readFile(cacheFile, 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') cache = []; }
+    if (!records.length && !cache.length) return;
+    this.transaction(() => {
+      for (const { document, translations, latestLanguage } of records) {
+        if (this.statements.exists.get(document.id)) continue;
+        this.statements.insert.run(document.id, document.name, document.format, document.pageCount ?? null, document.blocks.length, document.createdAt, latestLanguage ?? null, JSON.stringify(document));
+        for (const translation of Object.values(translations ?? {})) {
+          for (const [blockId, text] of Object.entries(translation.units)) this.statements.unit.run(document.id, translation.targetLanguage, blockId, text);
+        }
+      }
+      for (const entry of cache.slice(-CACHE_LIMIT)) if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string') this.statements.cacheSet.run(entry[0], entry[1]);
     });
-    this.pending = operation; await operation;
+    if (names.length) await rename(folder, `${folder}-imported-${Date.now()}`);
+    if (cache.length) await rename(cacheFile, `${cacheFile}.imported`);
   }
 }
