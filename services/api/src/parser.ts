@@ -6,11 +6,15 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { SourceDocument, DocumentBlock, BlockType } from '@oit/core';
 import { layoutBlocks, type PdfPage } from './pdf-text.ts';
-import type { MineruService } from './mineru.ts';
+import { joinMineruOutputs, mineruBlocks, type MineruOutput, type MineruService } from './mineru.ts';
 import { ASSET_NAME, type DocumentAsset } from './store.ts';
 import { ClientError } from './errors.ts';
 
-export interface ParsedDocument extends SourceDocument { assets: DocumentAsset[] }
+export interface ParsedDocument extends SourceDocument {
+  assets: DocumentAsset[];
+  /** Set when the result can be reused for another upload of the same file. */
+  parserKey?: string;
+}
 const BLOCK_TYPES: BlockType[] = ['heading', 'paragraph', 'list', 'caption', 'reference', 'footnote', 'table', 'code', 'formula', 'figure'];
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -67,46 +71,135 @@ export function htmlToText(input: string): string {
     });
 }
 
-export async function parseDocument(name: string, input: Buffer, env: NodeJS.ProcessEnv = process.env, services: { mineru?: MineruService } = {}): Promise<ParsedDocument> {
+/** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
+const PARSER_VERSION = 'parser-v2';
+export const sourceHash = (input: Buffer) => hash(input);
+
+/**
+ * The parser and settings a file would be read with. Two uploads of the same file
+ * with the same key produce the same blocks, so the second can reuse the first.
+ */
+export function parserKey(name: string, env: NodeJS.ProcessEnv = process.env): string {
+  const extension = extname(name).toLowerCase();
+  if (extension !== '.pdf') return `basic:${PARSER_VERSION}`;
+  if (env.PARSER === 'mineru') return `mineru:${env.MINERU_TIER || 'standard'}:${PARSER_VERSION}`;
+  if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}`;
+  return `basic:${PARSER_VERSION}`;
+}
+
+export interface ParseOptions {
+  mineru?: MineruService;
+  /** Called with the pages read so far while a long PDF is read in parts. */
+  onProgress?: (partial: ParsedDocument) => Promise<void> | void;
+  signal?: AbortSignal;
+}
+
+type RawBlock = Omit<DocumentBlock, 'id'>;
+const MAX_PAGES = 300;
+
+async function loadPdf(input: Buffer) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(input), useSystemFonts: true, verbosity: 0 });
+  const pdf = await task.promise.catch(() => { throw new ClientError('This PDF could not be opened. It may be damaged or password-protected.', 422); });
+  if (pdf.numPages > MAX_PAGES) { await task.destroy(); throw new ClientError(`PDF exceeds ${MAX_PAGES}-page limit`, 422); }
+  return { pdf, close: () => task.destroy() };
+}
+
+/** Text-layer extraction, from `fromPage` (1-based) to the end. */
+async function pdfTextBlocks(input: Buffer, fromPage = 1): Promise<{ blocks: RawBlock[]; pageCount: number }> {
+  const { pdf, close } = await loadPdf(input);
+  try {
+    const pages: PdfPage[] = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const { width, height } = page.getViewport({ scale: 1 });
+      // Earlier pages stay empty, so page numbers still count from the first page.
+      pages.push({ width, height, items: number < fromPage ? [] : (await page.getTextContent()).items.filter(item => 'str' in item) });
+    }
+    return { blocks: layoutBlocks(pages), pageCount: pdf.numPages };
+  } finally { await close(); }
+}
+
+/**
+ * MinerU reads the first pages on their own, then the rest a few pages at a time.
+ * Its time grows with the amount of math, so a long paper took minutes before
+ * anything showed; now the first pages arrive in seconds and the rest follow.
+ */
+async function mineruInParts(name: string, input: Buffer, mineru: MineruService, env: NodeJS.ProcessEnv, signal: AbortSignal | undefined,
+  onPages: (parsed: ReturnType<typeof mineruBlocks>, pages: number, total: number) => Promise<void>): Promise<ReturnType<typeof mineruBlocks> & { stoppedAt?: number; error?: unknown }> {
+  const { pdf, close } = await loadPdf(input);
+  const total = pdf.numPages;
+  await close();
+  const first = Math.max(1, Number(env.MINERU_FIRST_PAGES) || 2);
+  const size = Math.max(1, Number(env.MINERU_CHUNK_PAGES) || 4);
+  const ranges: Array<[number, number]> = [];
+  for (let start = 1; start <= total; start = ranges.at(-1)![1] + 1) ranges.push([start, Math.min(total, start + (start === 1 ? first : size) - 1)]);
+  const outputs: MineruOutput[] = [];
+  for (const [start, end] of ranges) {
+    signal?.throwIfAborted();
+    try { outputs.push(await mineru.read(name, input, ranges.length === 1 ? '' : `${start}-${end}`, signal)); }
+    catch (error) {
+      // The first part failing means MinerU cannot read this file; later ones keep what was read.
+      if (start === 1 || signal?.aborted) throw error;
+      const joined = joinMineruOutputs(outputs);
+      return { ...mineruBlocks(joined.result, joined.files), pageCount: total, stoppedAt: start, error };
+    }
+    if (end < total) {
+      const joined = joinMineruOutputs(outputs);
+      await onPages(mineruBlocks(joined.result, joined.files), end, total);
+    }
+  }
+  const joined = joinMineruOutputs(outputs);
+  return { ...mineruBlocks(joined.result, joined.files), pageCount: total };
+}
+
+export async function parseDocument(name: string, input: Buffer, env: NodeJS.ProcessEnv = process.env, options: ParseOptions = {}): Promise<ParsedDocument> {
   const extension = extname(name).toLowerCase();
   if (!supported.includes(extension)) throw new ClientError('Supported formats: PDF, TXT, Markdown, HTML and DOCX', 415);
   if (!input.length) throw new ClientError('Document is empty');
   if (input.length > 25 * 1024 * 1024) throw new ClientError('Document exceeds 25 MB limit', 413);
-  let raw: Omit<DocumentBlock, 'id'>[] = [];
+  if (extension === '.pdf' && !input.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw new ClientError('File does not contain a PDF header', 422);
+  const id = randomUUID(), createdAt = new Date().toISOString(), digest = hash(input);
+  let raw: RawBlock[] = [];
   let assets: DocumentAsset[] = [];
   const warnings: string[] = [];
   let pageCount: number | undefined;
   let parser = 'basic';
-  if (extension === '.pdf' && !input.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw new ClientError('File does not contain a PDF header', 422);
+  const assemble = (blocks: RawBlock[], engine: string): ParsedDocument => ({
+    id, name, format: extension.slice(1), sourceHash: digest, pageCount,
+    blocks: blocks.map((block, index) => ({ ...block, id: hash(`${digest}:${PARSER_VERSION}:${engine}:${index}`).slice(0, 24) })),
+    warnings: [...warnings], createdAt, assets,
+  });
   // Layout parsers from the configured one down; one that fails hands over with a note.
   const engines = extension !== '.pdf' ? [] : env.PARSER === 'mineru' ? ['mineru', ...(env.DOCLING_PYTHON ? ['docling'] : [])] : env.PARSER === 'docling' ? ['docling'] : [];
   for (const engine of engines) {
     try {
-      if (engine === 'mineru' && !services.mineru) throw new Error('the MinerU service is not available');
-      const result = engine === 'mineru' ? await services.mineru!.parse(name, input) : await docling(input, env);
-      raw = result.blocks; pageCount = result.pageCount; assets = result.assets; parser = engine;
+      if (engine === 'mineru') {
+        if (!options.mineru) throw new Error('the MinerU service is not available');
+        const result = await mineruInParts(name, input, options.mineru, env, options.signal, async (partial, pages, total) => {
+          pageCount = total; assets = partial.assets;
+          await options.onProgress?.({ ...assemble(partial.blocks, 'mineru'), parsing: { pages, total } });
+        });
+        raw = result.blocks; pageCount = result.pageCount; assets = result.assets; parser = engine;
+        if (result.stoppedAt) {
+          // Pages MinerU could not finish come from the text layer instead.
+          raw = [...raw, ...(await pdfTextBlocks(input, result.stoppedAt)).blocks];
+          warnings.push(`MinerU stopped at page ${result.stoppedAt} (${result.error instanceof Error ? result.error.message : 'unknown error'}), so pages ${result.stoppedAt}–${result.pageCount} were read from the text layer without formulas.`);
+        }
+      } else {
+        const result = await docling(input, env);
+        raw = result.blocks; pageCount = result.pageCount; assets = result.assets; parser = engine;
+      }
       break;
     } catch (error) {
+      if (error instanceof ClientError || options.signal?.aborted) throw error;
       warnings.push(`${engine === 'mineru' ? 'MinerU' : 'Docling'} could not read this PDF (${error instanceof Error ? error.message : 'unknown error'}), so a simpler parser was used.`);
     }
   }
   if (extension === '.pdf') {
     if (parser === 'basic') {
-      const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-      const task = getDocument({ data: new Uint8Array(input), useSystemFonts: true, verbosity: 0 });
-      const pdf = await task.promise.catch(() => { throw new ClientError('This PDF could not be opened. It may be damaged or password-protected.', 422); });
-      pageCount = pdf.numPages;
-      if (pageCount > 300) { await task.destroy(); throw new ClientError('PDF exceeds 300-page limit', 422); }
-      try {
-        const pages: PdfPage[] = [];
-        for (let number = 1; number <= pdf.numPages; number++) {
-          const page = await pdf.getPage(number);
-          const { width, height } = page.getViewport({ scale: 1 });
-          const content = await page.getTextContent();
-          pages.push({ width, height, items: content.items.filter(item => 'str' in item) });
-        }
-        raw = layoutBlocks(pages);
-      } finally { await task.destroy(); }
+      const result = await pdfTextBlocks(input);
+      raw = result.blocks; pageCount = result.pageCount;
       warnings.push('Built-in PDF extraction reads the text layer only: figures, formulas and table grids need the MinerU or Docling parser.');
     }
   } else if (extension === '.docx') {
@@ -127,12 +220,11 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
   }
   if (!raw.some(block => block.text.trim())) throw new ClientError('No readable text found. For scanned PDFs, enable the optional Docling OCR adapter.', 422);
   if (raw.length > 5000) throw new ClientError('Document exceeds 5000-block limit', 422);
-  const sourceHash = hash(input);
-  return {
-    id: randomUUID(), name, format: extension.slice(1), sourceHash, pageCount,
-    blocks: raw.map((block, index) => ({ ...block, id: hash(`${sourceHash}:parser-v2:${parser}:${index}`).slice(0, 24) })),
-    warnings, createdAt: new Date().toISOString(), assets,
-  };
+  // Reusable only when the configured parser did the whole job; a fallback is not cached.
+  const used = parser === 'mineru' ? `mineru:${env.MINERU_TIER || 'standard'}:${PARSER_VERSION}`
+    : parser === 'docling' ? `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}` : `basic:${PARSER_VERSION}`;
+  const complete = used === parserKey(name, env) && !warnings.some(warning => warning.startsWith('MinerU stopped'));
+  return { ...assemble(raw, parser), ...(complete ? { parserKey: used } : {}) };
 }
 
 async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks: Omit<DocumentBlock, 'id'>[]; pageCount?: number; assets: DocumentAsset[] }> {

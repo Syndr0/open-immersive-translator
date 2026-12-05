@@ -108,12 +108,13 @@ test('imports use a running MinerU service and fall back with a note when it fai
   const api = await createApp({ dataDir, provider: fixture, env: { PARSER: 'mineru', MINERU_URL: `http://127.0.0.1:${(mineru.address() as AddressInfo).port}` } });
   const server = api.app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const pdf = textPdf('Fallback text survives a parser failure.');
-  const upload = () => fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'lecture.pdf' }, body: new Uint8Array(pdf) }).then(r => r.json());
+  const pdf = textPdf('First upload, read by MinerU.');
+  const upload = (file = pdf) => fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'lecture.pdf' }, body: new Uint8Array(file) }).then(r => r.json());
   try {
     const { document } = await upload();
     assert.deepEqual(uploads, [pdf.length]);
-    assert.equal(document.pageCount, 2);
+    // The page count is the file's own (one page), not what the parser reports.
+    assert.equal(document.pageCount, 1);
     assert.deepEqual(document.warnings, []);
     assert.equal(document.blocks.length, 18);
     const formula = document.blocks.find((block: { type: string }) => block.type === 'formula');
@@ -122,8 +123,15 @@ test('imports use a running MinerU service and fall back with a note when it fai
     assert.equal(image.headers.get('content-type'), 'image/jpeg');
     assert.deepEqual(new Uint8Array(await image.arrayBuffer()), jpeg);
 
+    // The same file again is not read a second time.
+    const again = (await upload()).document;
+    assert.deepEqual(uploads, [pdf.length]);
+    assert.notEqual(again.id, document.id);
+    assert.deepEqual(again.blocks, document.blocks);
+    assert.deepEqual(new Uint8Array(await (await fetch(`${base}/api/documents/${again.id}/assets/${formula.asset}`)).arrayBuffer()), jpeg);
+
     fail = true;
-    const fallback = (await upload()).document;
+    const fallback = (await upload(textPdf('Fallback text survives a parser failure.'))).document;
     assert.deepEqual(fallback.blocks.map((block: { text: string }) => block.text), ['Fallback text survives a parser failure.']);
     assert.match(fallback.warnings[0], /^MinerU could not read this PDF \(MinerU could not read this PDF: model crashed\), so a simpler parser was used\.$/);
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await new Promise<void>(resolve => mineru.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }

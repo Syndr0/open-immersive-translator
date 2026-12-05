@@ -103,6 +103,27 @@ function ReaderApp() {
     window.history.replaceState(window.history.state, '', url);
   }, [document?.id, target]);
 
+  // A long PDF arrives a few pages at a time: poll until every page is in. Blocks
+  // that did not change keep their objects, so memoized blocks do not re-render.
+  const [pollRetry, setPollRetry] = useState(0);
+  useEffect(() => {
+    if (!document?.parsing) return;
+    const id = document.id;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const { document: next } = await request<DocumentResponse>(documentPath(id, target), { signal: controller.signal });
+        setDocument(current => {
+          if (current?.id !== id) return current;
+          const previous = new Map(current.blocks.map(block => [block.id, block]));
+          return { ...next, blocks: next.blocks.map(block => { const old = previous.get(block.id); return old && JSON.stringify(old) === JSON.stringify(block) ? old : block; }) };
+        });
+        if (!next.parsing) setLibrary(items => items.map(item => item.id === id ? summarize(next) : item));
+      } catch (caught) { if (!isAborted(caught)) setPollRetry(count => count + 1); }
+    }, 1500);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [document, target, pollRetry]);
+
   useEffect(() => {
     const idle = window.requestIdleCallback?.(preloadSettings, { timeout: 3000 }) ?? window.setTimeout(preloadSettings, 1500);
     return () => { if (window.cancelIdleCallback) window.cancelIdleCallback(idle); else window.clearTimeout(idle); };
@@ -356,7 +377,7 @@ function ReaderApp() {
                 </div>
                 {running
                   ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                  : <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
+                  : <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0 || !!document.parsing} title={document.parsing ? t('translateWhenRead') : undefined}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
               </div>
               <div className="translation-toolbar">
                 <div className="language-group">
@@ -374,7 +395,8 @@ function ReaderApp() {
                 </div>
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
-              {pendingFormulas > 0 && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span><button className="text-button" onClick={() => setPanel('document-agent')}>{t('convertFormulas')}</button></div>}
+              {document.parsing && <div className="formula-note reading-note" role="status"><span><LoaderCircle className="spin" size={14} aria-hidden="true" />{t('readingPages', { pages: document.parsing.pages, total: document.parsing.total })}</span></div>}
+              {pendingFormulas > 0 && !document.parsing && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span><button className="text-button" onClick={() => setPanel('document-agent')}>{t('convertFormulas')}</button></div>}
               {document.warnings.length > 0 && <details className="document-warnings"><summary>{t('documentNotes', { count: document.warnings.length })}</summary><ul>{document.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
               <div className={`reading-layout ${original ? 'with-original' : ''}`}>
                 {original && <div className="original-preview"><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}

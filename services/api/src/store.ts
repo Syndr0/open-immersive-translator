@@ -64,7 +64,14 @@ export class Store implements TranslationCache {
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    // Added after the first SQLite release: which file a document came from, and the
+    // parser that read it, so a second upload of the same file reuses the result.
+    const columns = new Set((this.db.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>).map(column => column.name));
+    if (!columns.has('source_hash')) this.db.exec('ALTER TABLE documents ADD COLUMN source_hash TEXT');
+    if (!columns.has('parser_key')) this.db.exec('ALTER TABLE documents ADD COLUMN parser_key TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS documents_source ON documents (source_hash, parser_key)');
     this.statements = this.prepare();
+    this.finishInterrupted();
     await this.importJsonFiles();
   }
 
@@ -75,7 +82,10 @@ export class Store implements TranslationCache {
       // Replacing moves the row to the end, so the oldest-written entries go first.
       cacheSet: db.prepare('INSERT OR REPLACE INTO cache (key, value) VALUES (?, ?)'),
       cacheTrim: db.prepare(`DELETE FROM cache WHERE rowid IN (SELECT rowid FROM cache ORDER BY rowid LIMIT max(0, (SELECT count(*) FROM cache) - ${CACHE_LIMIT}))`),
-      insert: db.prepare('INSERT INTO documents (id, name, format, page_count, block_count, created_at, latest_language, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+      insert: db.prepare('INSERT INTO documents (id, name, format, page_count, block_count, created_at, latest_language, body, source_hash, parser_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+      parsed: db.prepare('SELECT id FROM documents WHERE source_hash = ? AND parser_key = ? ORDER BY created_at DESC LIMIT 1'),
+      parserKey: db.prepare('UPDATE documents SET parser_key = ? WHERE id = ?'),
+      interrupted: db.prepare("SELECT id FROM documents WHERE json_extract(body, '$.parsing') IS NOT NULL"),
       update: db.prepare('UPDATE documents SET name = ?, format = ?, page_count = ?, block_count = ?, body = ? WHERE id = ?'),
       latest: db.prepare('UPDATE documents SET latest_language = ? WHERE id = ?'),
       document: db.prepare('SELECT body, latest_language FROM documents WHERE id = ?'),
@@ -100,7 +110,8 @@ export class Store implements TranslationCache {
     if (++this.cacheWrites % 500 === 0) this.statements.cacheTrim.run();
   }
 
-  async create(document: SourceDocument, source: Buffer, assets: DocumentAsset[] = []) {
+  /** `parserKey` marks a complete parse that later uploads of the same file may reuse. */
+  async create(document: SourceDocument, source: Buffer, assets: DocumentAsset[] = [], parserKey?: string) {
     await this.track((async () => {
       await writeFile(this.sourcePath(document.id), source, { flag: 'wx' });
       if (assets.length) {
@@ -108,8 +119,49 @@ export class Store implements TranslationCache {
         for (const asset of assets) await writeFile(this.assetPath(document.id, asset.name)!, asset.bytes, { flag: 'wx' });
       }
     })());
-    this.statements.insert.run(document.id, document.name, document.format, document.pageCount ?? null, document.blocks.length, document.createdAt, null, JSON.stringify(document));
+    this.statements.insert.run(document.id, document.name, document.format, document.pageCount ?? null, document.blocks.length, document.createdAt, null, JSON.stringify(document), document.sourceHash, parserKey ?? null);
     return { document, translations: {} } satisfies DocumentRecord;
+  }
+
+  /** The newest document read from the same file by the same parser, with its figures and formula images. */
+  async findParsed(sourceHash: string, parserKey: string): Promise<{ document: SourceDocument; assets: DocumentAsset[] } | undefined> {
+    const row = this.statements.parsed.get(sourceHash, parserKey) as { id: string } | undefined;
+    const record = row && await this.load(row.id);
+    if (!record) return undefined;
+    const names = new Set(record.document.blocks.flatMap(block => block.asset ? [block.asset] : []));
+    try {
+      const assets = await Promise.all([...names].map(async name => ({ name, bytes: await readFile(this.assetPath(record.document.id, name)!) })));
+      return { document: record.document, assets };
+    } catch { return undefined; }
+  }
+
+  /**
+   * Replaces the blocks of a document that is still being read, adding new images.
+   * Returns false when the document was deleted meanwhile.
+   */
+  async updateParse(document: SourceDocument, assets: DocumentAsset[], parserKey?: string): Promise<boolean> {
+    if (!this.statements.exists.get(document.id)) return false;
+    await this.track((async () => {
+      await mkdir(this.assetDirectory(document.id), { recursive: true });
+      for (const asset of assets) {
+        await writeFile(this.assetPath(document.id, asset.name)!, asset.bytes, { flag: 'wx' }).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; });
+      }
+    })());
+    const changed = this.statements.update.run(document.name, document.format, document.pageCount ?? null, document.blocks.length, JSON.stringify(document), document.id).changes > 0;
+    // Deleted while the images were being written: remove what was just added.
+    if (!changed) { await rm(this.assetDirectory(document.id), { recursive: true, force: true }); return false; }
+    if (parserKey) this.statements.parserKey.run(parserKey, document.id);
+    return true;
+  }
+
+  /** A restart stops any PDF still being read; what was read stays, with a note. */
+  private finishInterrupted() {
+    for (const { id } of this.statements.interrupted.all() as Array<{ id: string }>) {
+      const row = this.statements.document.get(id) as { body: string };
+      const { parsing, ...document } = JSON.parse(row.body) as SourceDocument;
+      document.warnings = [...document.warnings, `Reading stopped at page ${parsing!.pages} of ${parsing!.total} when the server restarted. Import the file again to read the rest.`];
+      this.statements.update.run(document.name, document.format, document.pageCount ?? null, document.blocks.length, JSON.stringify(document), id);
+    }
   }
 
   async load(id: string): Promise<DocumentRecord | undefined> {
@@ -208,7 +260,7 @@ export class Store implements TranslationCache {
     this.transaction(() => {
       for (const { document, translations, latestLanguage } of records) {
         if (this.statements.exists.get(document.id)) continue;
-        this.statements.insert.run(document.id, document.name, document.format, document.pageCount ?? null, document.blocks.length, document.createdAt, latestLanguage ?? null, JSON.stringify(document));
+        this.statements.insert.run(document.id, document.name, document.format, document.pageCount ?? null, document.blocks.length, document.createdAt, latestLanguage ?? null, JSON.stringify(document), document.sourceHash ?? null, null);
         for (const translation of Object.values(translations ?? {})) {
           for (const [blockId, text] of Object.entries(translation.units)) this.statements.unit.run(document.id, translation.targetLanguage, blockId, text);
         }

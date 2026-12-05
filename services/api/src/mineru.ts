@@ -154,12 +154,29 @@ export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Ar
   return { blocks: blocks.filter(block => block.text.trim() || block.asset), assets, pageCount: result.metadata?.document?.page_count ?? result.pages.length };
 }
 
-/** Reads MinerU's result archive: structured blocks plus the images they reference. */
-export function readMineruArchive(zip: Uint8Array) {
+/** MinerU's structured pages and the images they reference, before conversion to blocks. */
+export interface MineruOutput { result: MineruResult; files: Record<string, Uint8Array> }
+
+export function unpackMineruArchive(zip: Uint8Array): MineruOutput {
   const files = unzipSync(zip, { filter: file => file.name === 'structured_content.json' || (/^images\/[^/]+\.(?:png|jpe?g)$/i.test(file.name) && file.originalSize < 20_000_000) });
   const structured = files['structured_content.json'];
   if (!structured) throw new Error('MinerU returned no structured content');
-  return mineruBlocks(JSON.parse(strFromU8(structured)) as MineruResult, files);
+  delete files['structured_content.json'];
+  return { result: JSON.parse(strFromU8(structured)) as MineruResult, files };
+}
+
+/** Joins the outputs of page ranges read separately. Page numbers and image names are absolute, so they never collide. */
+export function joinMineruOutputs(outputs: MineruOutput[]): MineruOutput {
+  return {
+    result: { pages: outputs.flatMap(output => output.result.pages).sort((a, b) => a.page_idx - b.page_idx), metadata: outputs.find(output => output.result.metadata)?.result.metadata },
+    files: Object.assign({}, ...outputs.map(output => output.files)),
+  };
+}
+
+/** Reads MinerU's result archive: structured blocks plus the images they reference. */
+export function readMineruArchive(zip: Uint8Array) {
+  const { result, files } = unpackMineruArchive(zip);
+  return mineruBlocks(result, files);
 }
 
 interface TaskFile { status: string; result_url?: string | null; error?: { message?: string } | null; upload?: { url: string } | null }
@@ -229,9 +246,15 @@ export class MineruService {
   }
 
   async parse(name: string, input: Buffer, signal: AbortSignal = AbortSignal.timeout(1_200_000)) {
+    const { result, files } = await this.read(name, input, '', signal);
+    return mineruBlocks(result, files);
+  }
+
+  /** Reads some pages (`pageRange` such as `3-6`, 1-based; empty for all) and returns MinerU's raw output. */
+  async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000)): Promise<MineruOutput> {
     const json = { 'Content-Type': 'application/json' };
     const create = (origin: string) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard' }) }, signal);
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard', ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
     let origin = await this.origin();
     let response: Response;
     try { response = await create(origin); }
@@ -250,8 +273,9 @@ export class MineruService {
     await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, signal);
     let task = created;
     try {
+      // A loopback status check is cheap; checking often matters when a PDF is read in several parts.
       while (!['completed', 'failed', 'canceled'].includes(task.status)) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await new Promise(resolve => setTimeout(resolve, 250));
         signal.throwIfAborted();
         task = await (await this.call(origin, `/v1/tasks/${encodeURIComponent(created.task_id)}`, {}, signal)).json() as Task;
       }
@@ -263,7 +287,7 @@ export class MineruService {
     if (task.status !== 'completed' || !file?.result_url) throw new Error(`MinerU could not read this PDF${file?.error?.message || task.error?.message ? `: ${(file?.error?.message || task.error?.message)!.slice(0, 300)}` : ''}`);
     if (new URL(file.result_url).origin !== origin) throw new Error('MinerU returned an unexpected result address');
     const archive = new Uint8Array(await (await this.call(origin, new URL(file.result_url).pathname, {}, signal)).arrayBuffer());
-    return readMineruArchive(archive);
+    return unpackMineruArchive(archive);
   }
 
   close() { const child = this.child; this.child = undefined; this.ready = undefined; child?.kill(); }

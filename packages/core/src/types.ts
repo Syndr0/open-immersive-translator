@@ -41,6 +41,8 @@ export interface SourceDocument {
   blocks: DocumentBlock[];
   warnings: string[];
   createdAt: string;
+  /** Present while a long PDF is still being read: pages read so far of the total. */
+  parsing?: { pages: number; total: number };
 }
 export interface DocumentTranslation {
   targetLanguage: string;
