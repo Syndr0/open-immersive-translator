@@ -177,3 +177,18 @@ test('unknown failures answer 500 with a reference and log one structured line; 
     assert.equal(logged.length, 1, 'client mistakes are not logged as server faults');
   } finally { await stop(); }
 });
+
+test('a PDF still being read when the server stops keeps its pages and says where reading stopped', async () => {
+  const directory = await mkdtemp(`${tmpdir()}/oit-store-test-`);
+  try {
+    const store = new Store(directory); await store.initialize();
+    await store.create({ ...sample(ID_A), parsing: { pages: 2, total: 9 } }, Buffer.from('x'));
+    assert.equal(await store.findParsed('hash', 'mineru:standard:parser-v2'), undefined, 'a partial read is never reused');
+    await store.close();
+    const reopened = new Store(directory); await reopened.initialize();
+    const { document } = (await reopened.load(ID_A))!;
+    assert.equal(document.parsing, undefined);
+    assert.match(document.warnings.at(-1)!, /stopped at page 2 of 9/);
+    await reopened.close();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

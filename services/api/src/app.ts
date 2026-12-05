@@ -8,8 +8,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { MemoryCache, TranslationBroker, assembleTranslation, documentContext, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
+import type { SourceDocument } from '@oit/core';
+import type { ParsedDocument } from './parser.ts';
 import { Store, assetMimeType } from './store.ts';
-import { parseDocument } from './parser.ts';
+import { parseDocument, parserKey, sourceHash } from './parser.ts';
 import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
@@ -50,6 +52,9 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   const controllers = new Map<string, AbortController>();
   const generations = new Map<string, number>();
   const activeTranslations = new Map<string, AbortController>();
+  // PDFs still being read in the background, by document, so a delete or shutdown stops them.
+  const parsing = new Map<string, AbortController>();
+  const parsingDocuments = new Set<AbortController>();
   const app = express();
   app.disable('x-powered-by');
   app.use((request, response, next) => {
@@ -153,9 +158,44 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     let name: string;
     try { name = decodeURIComponent(request.get('X-File-Name') || 'document.txt').split(/[\\/]/).pop()!.replace(/[\x00-\x1f]/g, '').slice(0, 200); }
     catch { response.status(400).json({ error: 'Invalid filename encoding' }); return; }
-    const { assets, ...document } = await parseDocument(name, request.body, env, { mineru });
-    await store.create(document, request.body, assets);
-    response.status(201).json({ document });
+    const input = request.body;
+    // The same file read by the same parser gives the same blocks: reuse them,
+    // including formulas an agent has repaired since.
+    const key = parserKey(name, env);
+    const cached = await store.findParsed(sourceHash(input), key);
+    if (cached) {
+      const document: SourceDocument = { ...cached.document, id: randomUUID(), name, createdAt: new Date().toISOString() };
+      await store.create(document, input, cached.assets, key);
+      response.status(201).json({ document });
+      return;
+    }
+    // A long PDF is answered after its first pages; the rest are added while the reader shows them.
+    const controller = new AbortController();
+    parsingDocuments.add(controller);
+    let created: string | undefined;
+    const onProgress = async ({ assets, parserKey: _key, ...document }: ParsedDocument) => {
+      if (!created) {
+        await store.create(document, input, assets);
+        created = document.id;
+        parsing.set(document.id, controller);
+        response.status(201).json({ document });
+      } else if (!(await store.updateParse(document, assets))) controller.abort(new Error('Document deleted'));
+    };
+    try {
+      const { assets, parserKey: complete, ...document } = await parseDocument(name, input, env, { mineru, onProgress, signal: controller.signal });
+      if (!created) { await store.create(document, input, assets, complete); response.status(201).json({ document }); }
+      else await store.updateParse(document, assets, complete);
+    } catch (error) {
+      if (!created) throw error;
+      // The reader already has the first pages; keep them and say where reading stopped.
+      if (!controller.signal.aborted) {
+        console.error(JSON.stringify({ level: 'error', time: new Date().toISOString(), route: '/api/documents', document: created, message: error instanceof Error ? error.message : String(error) }));
+        await store.updateDocument(created, ({ parsing: progress, ...document }) => ({ ...document, warnings: [...document.warnings, `Reading stopped at page ${progress?.pages ?? '?'}: ${error instanceof Error ? error.message : 'unknown error'}`] }));
+      }
+    } finally {
+      parsingDocuments.delete(controller);
+      if (created) parsing.delete(created);
+    }
   });
   app.get('/api/documents', async (_request, response) => { response.json({ documents: await store.list() }); });
   app.get('/api/documents/:id', async (request, response) => {
@@ -167,6 +207,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.delete('/api/documents/:id', async (request, response) => {
     const id = request.params.id;
     for (const [key, controller] of activeTranslations) if (key.startsWith(`${id}:`)) controller.abort(new Error('Document deleted'));
+    parsing.get(id)?.abort(new Error('Document deleted'));
     if (!(await store.delete(id))) { response.status(404).json({ error: 'Document not found' }); return; }
     response.status(204).end();
   });
@@ -188,6 +229,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const input = translationSchema.parse(request.body);
+    if (record.document.parsing) throw new ClientError('This document is still being read. Translate it once every page is in.', 409);
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
     activeTranslations.get(translationKey)?.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
@@ -306,6 +348,8 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const input = z.object({ formulas: z.array(z.object({ id: z.string().min(1).max(200), latex: z.string().trim().min(1).max(5000) }).strict()).min(1).max(100) }).strict().parse(request.body);
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
+    // New pages replace the block list; a repair made now could be overwritten.
+    if (record.document.parsing) throw new ClientError('This document is still being read. Save formulas once every page is in.', 409);
     const blocks = new Map(record.document.blocks.map(block => [block.id, block]));
     const seen = new Set<string>();
     const problems: string[] = [];
@@ -383,6 +427,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   // Stops running jobs, then waits for pending writes before closing the database.
   const close = async () => {
     for (const controller of controllers.values()) controller.abort(new Error('Server shutting down'));
+    for (const controller of parsingDocuments) controller.abort(new Error('Server shutting down'));
     mineru.close();
     await store.close();
   };

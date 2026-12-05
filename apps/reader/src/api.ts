@@ -11,6 +11,8 @@ export interface ReadingDocument {
   blocks: DocumentBlock[];
   warnings: string[];
   createdAt: string;
+  /** Present while a long PDF is still being read. */
+  parsing?: { pages: number; total: number };
 }
 
 export interface DocumentSummary {
