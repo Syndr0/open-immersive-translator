@@ -11,7 +11,9 @@ test('import, translate, edit, persist and export a bilingual document', async (
     name: 'reading-notes.md', mimeType: 'text/markdown',
     buffer: Buffer.from('# Reading across languages\n\nA paragraph about open scientific tools and reproducible research.\n\nKeep the formula $E=mc^2$ and `code()` intact.\n\n```js\nconst untouched = 42;\n```\n'),
   });
-  await expect(page.getByRole('heading', { name: 'reading-notes.md' })).toBeVisible();
+  // The open document's name replaces "Documents" as the page heading, and is not repeated below.
+  await expect(page.getByRole('heading', { name: 'reading-notes.md', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'reading-notes.md' })).toHaveCount(1);
   await page.getByRole('button', { name: 'Translate document', exact: true }).click();
   await expect(page.getByText('Translation complete. You can edit any translated paragraph before exporting.')).toBeVisible();
   // A finished translation leaves nothing for the Translate button to do.

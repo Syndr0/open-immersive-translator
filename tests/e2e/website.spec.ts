@@ -267,8 +267,8 @@ test('the page button reveals details on hover, drags to the other edge and hide
   const main = launcher.locator('[data-action="main"]');
   await expect(main).toHaveAccessibleName('Translate this page');
   const box = (await main.boundingBox())!;
-  // Edge-attached and compact: a 40px-tall tab, flush with the right edge.
-  expect(box.width).toBe(46); expect(box.height).toBe(40);
+  // Edge-attached and compact: a 38px-tall tab with a 4px rim around a 30px circle, flush with the right edge.
+  expect(box.width).toBe(44); expect(box.height).toBe(38);
   expect(box.x + box.width).toBe(1000);
   await expect(launcher.locator('.panel')).toBeHidden();
   await main.hover();
@@ -287,7 +287,7 @@ test('the page button reveals details on hover, drags to the other edge and hide
   await page.mouse.up();
   const moved = (await main.boundingBox())!;
   expect(moved.x).toBe(0);
-  expect(moved.y).toBe(180);
+  expect(moved.y).toBe(181);
   await expect(launcher.locator('.rail')).toHaveClass(/left/);
   await page.waitForTimeout(150);
   expect(starts).toBe(0);
@@ -302,7 +302,7 @@ test('the page button reveals details on hover, drags to the other edge and hide
   await expect(launcher.locator('.panel')).toBeVisible();
   await expect(launcher.locator('.panel')).toHaveText('');
   const panel = (await launcher.locator('.panel').boundingBox())!;
-  expect(panel.x).toBeGreaterThan(46);
+  expect(panel.x).toBeGreaterThan(44);
 
   // Hide asks where, then removes the button from the page.
   await launcher.getByRole('button', { name: 'Hide button' }).click();
@@ -333,4 +333,28 @@ test('keyboard focus opens the panel and Escape closes it', async ({ page }) => 
   await page.keyboard.press('Escape');
   await expect(launcher.locator('.panel')).toBeHidden();
   await expect(launcher.getByRole('button', { name: 'Translate this page', exact: true })).toBeFocused();
+});
+
+test('the page button takes its light or dark look from the page behind it, not the system', async ({ page }) => {
+  await page.route('**/launcher-tone-page', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="en"><body style="margin:0;background:#111;color:#eee"><main><p>A dark site.</p></main></body></html>' }));
+  await installChromeTransport(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/launcher-tone-page');
+  await installBuiltTranslator(page);
+  const launcher = page.locator('[data-oit-launcher]');
+  await expect(launcher).toHaveAttribute('data-tone', 'dark');
+  const tab = launcher.locator('[data-action="main"]');
+  const circle = launcher.locator('.icon');
+  // The tab is a translucent grey layer the page shows through; the circle keeps its colours.
+  await expect(tab).toHaveCSS('background-color', 'rgba(170, 170, 170, 0.18)');
+  await expect(circle).toHaveCSS('background-color', 'rgb(15, 20, 25)');
+  // The site switching itself to light is followed, whatever the system says.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.evaluate(() => { document.body.style.background = '#fff'; });
+  await expect(launcher).toHaveAttribute('data-tone', 'light');
+  await expect(circle).toHaveCSS('background-color', 'rgb(15, 20, 25)');
+  // The circle rests translucent and turns solid under the pointer.
+  await expect(circle).toHaveCSS('opacity', '0.55');
+  await tab.hover();
+  await expect(circle).toHaveCSS('opacity', '1');
 });
