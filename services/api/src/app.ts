@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { MemoryCache, TranslationBroker, assembleTranslation, documentContext, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
@@ -27,6 +28,8 @@ const translationSchema = z.object({ targetLanguage: language, sourceLanguage: l
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const version = (JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
 const MAX_JOBS = 1000;
+/** How often a translation waiting for more pages of a PDF checks for them. */
+const PAGE_WAIT_MS = 500;
 
 export async function createApp(options: { dataDir?: string; provider?: Provider; env?: NodeJS.ProcessEnv } = {}) {
   const env = options.env || process.env;
@@ -229,19 +232,17 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const input = translationSchema.parse(request.body);
-    if (record.document.parsing) throw new ClientError('This document is still being read. Translate it once every page is in.', 409);
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
     activeTranslations.get(translationKey)?.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
     generations.set(translationKey, generation);
-    const blocks = record.document.blocks.filter(isTranslatable);
-    const context = documentContext(record.document.blocks, record.document.name);
-    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: blocks.length };
+    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length };
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     activeTranslations.set(translationKey, controller);
     response.status(202).json({ jobId: job.id });
     const jobBroker = broker, jobProvider = provider;
+    const changed = () => { if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer edits were preserved'); };
     void (async () => {
       job.status = 'running';
       const failures: string[] = [];
@@ -254,41 +255,61 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         if (!Object.keys(units).length || generations.get(translationKey) !== generation) return;
         if (!(await store.saveUnits(record.document.id, input.targetLanguage, units))) throw new Error('Document was deleted');
       };
-      for (let offset = 0; offset < blocks.length; offset += batchSize) {
+      // A PDF still being read is translated as its pages arrive. Each block is sent
+      // with the text it has; one whose text grew since (a paragraph continued on the
+      // next page) is sent again.
+      const sent = new Map<string, string>();
+      let document = record.document, done = 0;
+      for (;;) {
         controller.signal.throwIfAborted();
-        const batch = blocks.slice(offset, offset + batchSize).map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
-        const settled = new Set<string>();
-        let saving: Promise<void> = Promise.resolve();
-        const collect = (snapshot: TranslationResponse) => {
-          const segments = new Map(snapshot.results.map(item => [item.id, item.text]));
-          const errors = new Set(snapshot.errors.map(item => item.id));
-          const units: Record<string, string> = {};
-          for (const { block, ids } of batch) {
-            if (settled.has(block.id) || !ids.every(id => segments.has(id) || errors.has(id))) continue;
-            settled.add(block.id);
-            const text = assembleTranslation(block, segments);
-            if (text !== undefined) units[block.id] = text;
-          }
-          job.completed = offset + settled.size;
-          // Saves run one after another, so an older batch never lands after a newer one.
-          saving = saving.then(() => commit(units));
-          return saving;
-        };
-        // Tables are sent cell by cell; every other block is one segment.
-        let result: TranslationResponse;
-        try {
-          result = await jobBroker.translate({ ...input, context, segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
-            if (job.status === 'running') void collect(snapshot).catch(() => {});
-          });
-        } finally { await saving.catch(() => {}); }
-        controller.signal.throwIfAborted();
-        if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer edits were preserved');
-        await collect(result);
-        failures.push(...result.errors.map(item => item.message));
-        job.completed = Math.min(blocks.length, offset + batch.length);
+        changed();
+        const translatable = document.blocks.filter(isTranslatable);
+        // While pages are still coming, the last block may continue on the next page.
+        const ready = document.parsing ? translatable.slice(0, -1) : translatable;
+        const pending = ready.filter(block => sent.get(block.id) !== block.text);
+        job.total = done + pending.length + translatable.length - ready.length;
+        if (!pending.length) {
+          if (!document.parsing) break;
+          await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
+        } else {
+          const batch = pending.slice(0, batchSize).map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
+          for (const { block } of batch) sent.set(block.id, block.text);
+          const before = done;
+          const settled = new Set<string>();
+          let saving: Promise<void> = Promise.resolve();
+          const collect = (snapshot: TranslationResponse) => {
+            const segments = new Map(snapshot.results.map(item => [item.id, item.text]));
+            const errors = new Set(snapshot.errors.map(item => item.id));
+            const units: Record<string, string> = {};
+            for (const { block, ids } of batch) {
+              if (settled.has(block.id) || !ids.every(id => segments.has(id) || errors.has(id))) continue;
+              settled.add(block.id);
+              const text = assembleTranslation(block, segments);
+              if (text !== undefined) units[block.id] = text;
+            }
+            job.completed = before + settled.size;
+            // Saves run one after another, so an older batch never lands after a newer one.
+            saving = saving.then(() => commit(units));
+            return saving;
+          };
+          // Tables are sent cell by cell; every other block is one segment.
+          let result: TranslationResponse;
+          try {
+            result = await jobBroker.translate({ ...input, context: documentContext(document.blocks, document.name), segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
+              if (job.status === 'running') void collect(snapshot).catch(() => {});
+            });
+          } finally { await saving.catch(() => {}); }
+          controller.signal.throwIfAborted();
+          changed();
+          await collect(result);
+          failures.push(...result.errors.map(item => item.message));
+          done += batch.length;
+          job.completed = done;
+        }
+        const current = await store.load(record.document.id);
+        if (!current) throw new Error('Document was deleted');
+        document = current.document;
       }
-      controller.signal.throwIfAborted();
-      if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer edits were preserved');
       if (failures.length) throw new Error(`${failures.length} segments could not be translated. Completed translations were saved. ${failures[0]}`);
       job.status = 'completed';
     })().catch(error => {

@@ -34,6 +34,8 @@ function clean(text: string): string {
       const code = decimal ? Number(decimal) : parseInt(hex!, 16);
       return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     })
+    // Math MinerU wrapped in escaped dollars (`\$v \leq \hat{v}\$`) is still math.
+    .replace(/\\\$([^$\n]+?)\\\$/g, (match, math: string) => /\\[A-Za-z]|[_^]/.test(math) ? `$${math}$` : match)
     // Inline math as `$x$`, without the padding spaces some models add inside the delimiters.
     .replace(/(?<!\$)\$(?!\$)\s*([^$\n]+?)\s*\$(?!\$)/g, (_match, math: string) => `$${math}$`)
     .replace(/[ \t]+/g, ' ').trim();

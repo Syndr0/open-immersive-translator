@@ -54,18 +54,45 @@ export function assembleTranslation(block: DocumentBlock, results: ReadonlyMap<s
 
 export type InlinePart = { kind: 'text'; value: string } | { kind: 'math'; value: string; display: boolean };
 
+/**
+ * An equation number (`\tag{5.6}`) exists only in display math. Parsers sometimes keep a
+ * numbered equation inside its paragraph as `$…$`; such a formula is shown as display math.
+ */
+const TAGGED = /\\tag\*?\s*\{/;
+
+/**
+ * Mends LaTeX slips that parsers and models make and KaTeX would show as a red error:
+ * a double subscript such as `T_\pi_k` (printed as `T_{\pi_k}`), and a stray backslash
+ * left at the end when an escaped `\$` delimiter lost half of itself.
+ */
+export function repairLatex(latex: string): string {
+  return latex
+    .replace(/([_^])(\\[A-Za-z]+)\1(\{[^{}]*\}|\\[A-Za-z]+|[A-Za-z0-9])/g, '$1{$2$1$3}')
+    .replace(/(?<!\\)\\\s*$/, '');
+}
+
 /** Splits prose into text and `$…$` / `$$…$$` math, the form parsers emit for formulas. */
 export function splitMath(text: string): InlinePart[] {
   const parts: InlinePart[] = [];
-  const pattern = /\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
+  // Escaped dollars around LaTeX commands (`\$\hat{v}\$`) are math a parser escaped by mistake.
+  const pattern = /\\\$(?!\s)([^$\n]*?\\[A-Za-z][^$\n]*?)(?<!\s)\\\$|\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) parts.push({ kind: 'text', value: text.slice(last, match.index) });
-    parts.push(match[1] !== undefined ? { kind: 'math', value: match[1].trim(), display: true } : { kind: 'math', value: match[2]!, display: false });
+    const inline = match[1] ?? match[3];
+    parts.push(inline === undefined ? { kind: 'math', value: match[2]!.trim(), display: true } : { kind: 'math', value: inline, display: TAGGED.test(inline) });
     last = match.index + match[0].length;
   }
   if (last < text.length) parts.push({ kind: 'text', value: text.slice(last) });
   return parts;
+}
+
+/**
+ * Prose for Markdown: numbered equations kept inline become `$$…$$` so renderers show them
+ * as display math, and every formula gets the same repairs the reader applies.
+ */
+export function displayTaggedMath(text: string): string {
+  return splitMath(text).map(part => part.kind === 'text' ? part.value : part.display ? `$$${repairLatex(part.value)}$$` : `$${repairLatex(part.value)}$`).join('');
 }
 
 /** Title and abstract give the model the paper's subject and terminology. */
