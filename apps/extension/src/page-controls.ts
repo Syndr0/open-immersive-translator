@@ -1,5 +1,6 @@
 import type { PageStatus } from './engine';
 import { OWNED } from './dom';
+import { BRAND_GLYPH } from './brand';
 
 export type HideScope = 'page' | 'site' | 'everywhere';
 /** Side of the viewport, and the button's vertical centre as a fraction of the viewport height. */
@@ -92,9 +93,8 @@ const STYLE = `
   .dragging .main { justify-content: center; padding: 0; border: 1px solid var(--border); border-radius: ${SIZE / 2}px; cursor: grabbing; }
   .icon { position: relative; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
     background: var(--text); color: var(--on-text); }
-  .glyph { position: relative; width: 15px; height: 14px; line-height: 1; }
-  .glyph b { position: absolute; left: 0; top: 0; font-size: 11px; font-weight: 800; }
-  .glyph i { position: absolute; right: 0; bottom: 0; font-size: 8px; font-style: normal; font-weight: 700; opacity: .8; }
+  .glyph { display: block; width: 18px; height: 18px; }
+  .glyph svg { display: block; width: 100%; height: 100%; }
   .icon::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; }
   .working .icon::after { border-top-color: var(--text); animation: oit-control-spin .9s linear infinite; }
   .badge { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 13px; height: 13px; padding: 2px;
@@ -157,7 +157,7 @@ export function createPageControls(document: Document, actions: PageControlActio
   rail.setAttribute('role', 'group'); rail.setAttribute('aria-label', t.group);
   const main = button('main', 'main', '');
   const icon = make('span', 'icon'); icon.setAttribute('aria-hidden', 'true');
-  const glyph = make('span', 'glyph'); glyph.append(make('b', '', 'A'), make('i', '', '文'));
+  const glyph = make('span', 'glyph'); glyph.innerHTML = BRAND_GLYPH;
   // State lives on the icon: a check once translated, "!" after a failure, a ring while working.
   const badge = make('span', 'badge');
   icon.append(glyph, badge); main.append(icon);
