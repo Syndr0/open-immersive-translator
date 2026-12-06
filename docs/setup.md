@@ -144,6 +144,7 @@ services/api      Local upload, parse, job, edit and export API
 services/agent    Local MCP document tools for coding agents
 packages/core     Shared broker, provider adapters and cache
 workers           Optional document recognition adapter
+skills            Agent skills, installed with npm run install-skills
 tests             Browser integration tests
 ```
 

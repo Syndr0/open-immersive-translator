@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { open, realpath, rename, stat, mkdir, unlink } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve, sep, join } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod/v4';
 import { type AgentConfig, MAX_INPUT_BYTES } from './config.ts';
@@ -24,7 +24,7 @@ function inside(path: string, root: string): boolean {
   return fromRoot === '' || (!isAbsolute(fromRoot) && fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`));
 }
 
-export async function readInput(config: AgentConfig, input: ImportInput, signal: AbortSignal): Promise<{ fileName: string; bytes: Buffer }> {
+export async function readInput(config: AgentConfig, input: ImportInput, signal: AbortSignal): Promise<{ fileName: string; bytes: Buffer; localPath?: string }> {
   input = importSchema.parse(input);
   signal.throwIfAborted();
   if (input.localPath !== undefined) {
@@ -54,7 +54,7 @@ export async function readInput(config: AgentConfig, input: ImportInput, signal:
         if (total > MAX_INPUT_BYTES) throw new Error('Document exceeds the 25 MB input limit.');
         chunks.push(chunk.subarray(0, bytesRead));
       }
-      return { fileName: fileNameSchema.parse(basename(path)), bytes: Buffer.concat(chunks, total) };
+      return { fileName: fileNameSchema.parse(basename(path)), bytes: Buffer.concat(chunks, total), localPath: currentPath };
     } finally { await handle.close(); }
   }
   if (input.text !== undefined) {
@@ -70,18 +70,41 @@ export async function readInput(config: AgentConfig, input: ImportInput, signal:
   return { fileName: input.fileName!, bytes };
 }
 
+/** Creates `fileName` in `directory` without ever replacing an existing file. */
+async function writeNew(directory: string, fileName: string, content: Buffer, mode: number, signal: AbortSignal): Promise<string> {
+  const path = join(directory, fileName);
+  const handle = await open(path, 'wx', mode);
+  try { signal.throwIfAborted(); await handle.writeFile(content, { signal }); }
+  catch (error) { await handle.close(); await unlink(path).catch(() => {}); throw error; }
+  finally { await handle.close(); }
+  return path;
+}
+
 export async function saveExport(config: AgentConfig, inputName: string, extension: 'html' | 'md', content: Buffer, signal: AbortSignal): Promise<{ path: string; fileName: string }> {
   signal.throwIfAborted();
   await mkdir(config.outputDirectory, { recursive: true });
   const directory = await realpath(config.outputDirectory);
   const stem = basename(inputName).replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^\.+/, '').slice(0, 100) || 'document';
   const fileName = `${stem}-${randomUUID()}.${extension}`;
-  const path = join(directory, fileName);
-  const handle = await open(path, 'wx', 0o600);
-  try { signal.throwIfAborted(); await handle.writeFile(content, { signal }); }
-  catch (error) { await handle.close(); await unlink(path).catch(() => {}); throw error; }
-  finally { await handle.close(); }
-  return { path, fileName };
+  return { path: await writeNew(directory, fileName, content, 0o600, signal), fileName };
+}
+
+/**
+ * Saves `<stem>.<extension>` in the folder of a file imported by localPath, the folder still having
+ * to be inside OIT_INPUT_ROOTS. An existing file is never replaced: `<stem>-2`, `-3`… are tried instead.
+ */
+export async function saveBesideSource(config: AgentConfig, sourcePath: string, stem: string, extension: 'html' | 'md', content: Buffer, signal: AbortSignal): Promise<{ path: string; fileName: string }> {
+  signal.throwIfAborted();
+  const directory = await realpath(dirname(sourcePath));
+  const roots = await Promise.all(config.inputRoots.map(async root => { try { return await realpath(root); } catch { return undefined; } }));
+  if (!roots.some(root => root && inside(directory, root))) throw new Error('The source folder is no longer inside OIT_INPUT_ROOTS.');
+  const safeStem = stem.replace(/[\\/\x00-\x1f]+/g, '-').replace(/^\.+/, '').trim().slice(0, 150) || 'document';
+  for (let attempt = 1; attempt <= 100; attempt++) {
+    const fileName = `${safeStem}${attempt === 1 ? '' : `-${attempt}`}.${extension}`;
+    try { return { path: await writeNew(directory, fileName, content, 0o644, signal), fileName }; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  }
+  throw new Error(`Too many earlier exports named ${safeStem} in that folder.`);
 }
 
 /** A formula image as a file, for agent clients that do not pass images through MCP. */

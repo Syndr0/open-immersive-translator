@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { SourceDocument } from '@oit/core';
 import { AgentApi } from '../src/api.ts';
 import { loadConfig } from '../src/config.ts';
@@ -126,4 +126,79 @@ test('backend translation returns a job immediately and short status/cancel resu
   const status = await service.getJob(JOB, active());
   assert.equal(status.status, 'running'); assert.equal('result' in status, false);
   assert.equal((await service.cancelJob(JOB, active())).status, 'cancelled');
+});
+
+test('exports can be saved beside a localPath source with a readable name that never overwrites', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'oit-agent-beside-'));
+  try {
+    await mkdir(join(root, 'papers'));
+    await writeFile(join(root, 'papers', 'Lecture 3.md'), '# Lecture');
+    const config = loadConfig({ OIT_INPUT_ROOTS: root, OIT_OUTPUT_DIR: join(root, 'exports') }, root);
+    const source = { ...document(), name: 'Lecture 3.md' };
+    const service = new AgentService(config, async url => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/export')) return new Response('<!doctype html><p>bilingual</p>');
+      return json({ document: source, translations: { targetLanguage: 'zh-Hans', units: {} } });
+    });
+    await service.importDocument({ localPath: join(root, 'papers', 'Lecture 3.md') }, active());
+    const folder = await realpath(join(root, 'papers'));
+    const first = await service.exportDocument({ documentId: ID, targetLanguage: 'zh-Hans', format: 'html', besideSource: true }, active());
+    assert.equal(first.path, join(folder, 'Lecture 3-zh-Hans.html'));
+    assert.equal(await readFile(first.path, 'utf8'), '<!doctype html><p>bilingual</p>');
+    const again = await service.exportDocument({ documentId: ID, targetLanguage: 'zh-Hans', format: 'html', besideSource: true }, active());
+    assert.equal(again.path, join(folder, 'Lecture 3-zh-Hans-2.html'));
+    assert.equal(await readFile(first.path, 'utf8'), '<!doctype html><p>bilingual</p>');
+    const translated = await service.exportDocument({ documentId: ID, targetLanguage: 'zh-Hans', format: 'md', mode: 'translated', besideSource: true }, active());
+    assert.equal(translated.path, join(folder, 'Lecture 3-zh-Hans-translated.md'));
+    assert.equal(first.besideSourceUnavailable, undefined);
+    // Without besideSource, the configured output directory is still used.
+    const plain = await service.exportDocument({ documentId: ID, targetLanguage: 'zh-Hans', format: 'html' }, active());
+    assert.equal(dirname(plain.path), await realpath(join(root, 'exports')));
+
+    // A document that did not come from a local path falls back to the output directory, and says so.
+    const attached = new AgentService(config, async url => new URL(String(url)).pathname.endsWith('/export')
+      ? new Response('<p>x</p>') : json({ document: source, translations: { targetLanguage: 'fr', units: {} } }));
+    await attached.importDocument({ fileName: 'Lecture 3.md', text: '# Lecture' }, active());
+    const fallback = await attached.exportDocument({ documentId: ID, targetLanguage: 'fr', format: 'html', besideSource: true }, active());
+    assert.equal(dirname(fallback.path), await realpath(join(root, 'exports')));
+    assert.match(String(fallback.besideSourceUnavailable), /OIT_OUTPUT_DIR/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+const refusedFetch = () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
+const health = { ok: true, version: '0.1.0', provider: { kind: 'demo', model: 'fixture', configured: true } };
+const quick = { waitMs: 400, pollMs: 10, pauseMs: 60_000 };
+
+test('an unreachable API is started once, even for concurrent calls, and the request then succeeds', async () => {
+  let up = false, starts = 0, polls = 0;
+  const api = new AgentApi(loadConfig({}, '/workspace'), async () => {
+    if (!up) { polls++; if (starts && polls > 3) up = true; return refusedFetch(); }
+    return json(health);
+  }, () => { starts++; }, quick);
+  const [first, second] = await Promise.all([api.json<typeof health>('/api/health'), api.json<typeof health>('/api/health')]);
+  assert.equal(first.ok, true); assert.equal(second.ok, true);
+  assert.equal(starts, 1);
+});
+
+test('a start that never answers reports the log, and is not retried at once', async () => {
+  let starts = 0;
+  const api = new AgentApi(loadConfig({}, '/workspace'), refusedFetch, () => { starts++; }, quick);
+  await assert.rejects(() => api.request('/api/health'), /did not answer within.*api-autostart\.log/);
+  await assert.rejects(() => api.request('/api/health'), /Start it from the repository with npm start/);
+  assert.equal(starts, 1);
+});
+
+test('a timed-out or broken request is never treated as a stopped API', async () => {
+  let starts = 0;
+  const timeout = new AgentApi(loadConfig({}, '/workspace'), () => Promise.reject(new DOMException('slow', 'TimeoutError')), () => { starts++; }, quick);
+  await assert.rejects(() => timeout.request('/api/documents', { method: 'POST' }), /did not answer within 120 s/);
+  const reset = new AgentApi(loadConfig({}, '/workspace'), () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } })), () => { starts++; }, quick);
+  await assert.rejects(() => reset.request('/api/documents', { method: 'POST' }), /Cannot reach the local/);
+  assert.equal(starts, 0);
+});
+
+test('autostart is on by default and OIT_AUTOSTART=0 turns it off', () => {
+  assert.equal(loadConfig({}, '/workspace').autostart, true);
+  for (const value of ['0', 'false', 'OFF', 'no']) assert.equal(loadConfig({ OIT_AUTOSTART: value }, '/workspace').autostart, false);
+  assert.equal(loadConfig({ OIT_AUTOSTART: '1' }, '/workspace').autostart, true);
 });

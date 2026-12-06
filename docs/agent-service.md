@@ -32,7 +32,19 @@ codex mcp list
 
 Replace both paths with actual local paths. Use a selected input folder or stage only the user's chosen attachments into that folder; do not grant the server an entire home directory. Existing registrations should be inspected and reused. The host may need a refresh or a new chat before newly registered tools are available. [Official Codex MCP instructions](https://developers.openai.com/codex/mcp).
 
-Other MCP clients use a stdio entry with `command: "node"`, `args: ["/absolute/path/to/repo/scripts/agent-service.mjs"]` and the environment variables below. Keep dependencies installed, including development dependencies: the launcher uses the project's `tsx` runtime. The MCP process talks to the existing HTTP API; it does not create another document store or start a second backend.
+Other MCP clients use a stdio entry with `command: "node"`, `args: ["/absolute/path/to/repo/scripts/agent-service.mjs"]` and the environment variables below. Keep dependencies installed, including development dependencies: the launcher uses the project's `tsx` runtime. The MCP process talks to the existing HTTP API and does not create another document store. If the API is not running when a tool needs it, the MCP process starts it once from this repository on the `OIT_API_URL` port, detached so it keeps serving the reader and extension, with its output in `.data/api-autostart.log`, then retries the call. Only a refused connection triggers this; a slow or interrupted request is reported, not repeated. Set `OIT_AUTOSTART=0` to turn it off.
+
+## One-line translation skill
+
+`skills/immersive-translate/SKILL.md` turns this workflow into a single request: **沉浸式翻译 <file or folder>** (or *immersive translate …*). The agent imports each file, reads pending formula images and translates with its own model, saves the bilingual HTML next to each source and replies with a single results table. The skill forbids extra work such as re-checking formulas, previewing outputs or reviewing the translation.
+
+Install it for Codex (`~/.codex/skills`), Claude Code (`~/.claude/skills`) and Antigravity (`~/.gemini/config/skills`) with:
+
+```sh
+npm run install-skills
+```
+
+Re-run it after editing the skill. Each agent also needs this MCP server registered, with `OIT_INPUT_ROOTS` covering the folders you translate from. For formulas to reach the agent's own model, run the API with `PARSER=docling` (formulas stay as images, `DOCLING_FORMULAS=agent` is the default). With `PARSER=mineru`, MinerU reads formulas during import, which is slower, and leaves none for the agent.
 
 ## Settings
 
@@ -44,7 +56,8 @@ The translation service can also be chosen at runtime, and a saved choice overri
 | --- | --- | --- |
 | `OIT_API_URL` | `http://127.0.0.1:8787` | Existing API and production reader origin. HTTP loopback origins only; redirects are rejected. |
 | `OIT_INPUT_ROOTS` | MCP process working directory | Allowed local input folders, separated with the platform path delimiter (`:` on macOS/Linux; `;` on Windows). Real paths are checked, including symbolic links. |
-| `OIT_OUTPUT_DIR` | Repository `.data/agent-exports` | Directory for unique HTML/Markdown exports. Existing files are never overwritten. |
+| `OIT_OUTPUT_DIR` | Repository `.data/agent-exports` | Directory for unique HTML/Markdown exports. Existing files are never overwritten. `export_document` with `besideSource: true` writes next to the source file instead. |
+| `OIT_AUTOSTART` | on | Start the local API when it is not running. `0`, `false`, `off` or `no` turns it off. |
 
 Uploads can instead use an explicit filename and UTF-8 text or base64 content, useful when the agent host supplies attachment bytes. This does not give a cloud-only agent access to files on a different computer. The agent and service must share an execution environment, or the agent must transfer the selected attachment through the tool's upload arguments. No remote public MCP endpoint is created.
 
@@ -61,7 +74,7 @@ Uploads can instead use an explicit filename and UTF-8 text or base64 content, u
 | `cancel_job` | Cancels a provider translation job. |
 | `get_formulas` | Returns formulas the parser kept as images (up to 10 per call): each image as MCP image content and as a PNG path, its ID, page and the PDF's own text for it as a hint. |
 | `save_formulas` | Saves `{documentId, formulas:[{id,latex}]}` read by the agent's model. Each LaTeX string is parsed with KaTeX; one failure rejects the batch and names the formula. |
-| `export_document` | Saves HTML or Markdown in bilingual or translated mode; returns a local file path, reader/download URLs and a bounded preview. |
+| `export_document` | Saves HTML or Markdown in bilingual or translated mode; returns a local file path, reader/download URLs and a bounded preview. With `besideSource: true`, a document imported by `localPath` is saved next to its source as `<name>-<language>.<format>` (`-translated` is added in translated mode, and `-2`, `-3`… if the name is taken). |
 
 For agent translation, import the user's attachment, page through the non-code blocks, translate the protected inputs in batches, call `save_translations` and check its completion counts. Code blocks remain source. Export both `html` and `md` only after the document is complete. Exports refuse missing translations; report partial failures honestly. Extremely large individual blocks may require splitting or the configured-provider route; never translate a truncated input as if it were complete.
 
