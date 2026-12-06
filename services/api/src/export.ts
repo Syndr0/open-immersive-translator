@@ -1,12 +1,18 @@
 import katex from 'katex';
-import { displayTaggedMath, isTranslatable, repairLatex, parseTable, splitMath, type DocumentBlock } from '@oit/core';
+import { displayTaggedMath, isTranslatable, repairLatex, parseTable, splitRich, type DocumentBlock } from '@oit/core';
 import type { DocumentRecord } from './store.ts';
 
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
 
 /** Exports are standalone files, so formulas become MathML that browsers render without fonts. */
 const math = (latex: string, displayMode: boolean) => katex.renderToString(repairLatex(latex), { displayMode, throwOnError: false, output: 'mathml' });
-const rich = (text: string) => splitMath(text).map(part => part.kind === 'text' ? escapeHtml(part.value).replace(/\n/g, '<br>') : math(part.value, part.display)).join('');
+const rich = (text: string) => splitRich(text).map(part => {
+  let html = part.kind === 'text' ? escapeHtml(part.value).replace(/\n/g, '<br>') : math(part.value, part.display);
+  if (part.href) html = `<a href="${escapeHtml(part.href)}">${html}</a>`;
+  if (part.em) html = `<em>${html}</em>`;
+  if (part.strong) html = `<strong>${html}</strong>`;
+  return html;
+}).join('');
 
 function tableHtml(text: string, translation?: string) {
   const rows = parseTable(text), other = translation === undefined ? undefined : parseTable(translation);

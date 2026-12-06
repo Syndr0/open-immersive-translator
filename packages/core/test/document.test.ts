@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, displayTaggedMath, documentContext, formatTable, isTranslatable, parseTable, repairLatex, splitMath, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, displayTaggedMath, documentContext, formatTable, isTranslatable, parseTable, repairLatex, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -60,6 +60,33 @@ test('LaTeX slips from parsers and models are mended before drawing', () => {
     { kind: 'text', value: 'Step 1: ' }, { kind: 'math', value: 'v^{\\pi} \\leq \\hat{v}', display: false },
     { kind: 'text', value: ' for all. It costs \\$5 or \\$10.' },
   ]);
+});
+
+test('Markdown bold, italic and escapes from a parser become formatting and plain characters', () => {
+  assert.deepEqual(splitRich('**RQ1: Efficacy.** How well do they do?'), [
+    { kind: 'text', value: 'RQ1: Efficacy.', strong: true }, { kind: 'text', value: ' How well do they do?' },
+  ]);
+  assert.deepEqual(splitRich('We address **RQ1** by *applying* tools.'), [
+    { kind: 'text', value: 'We address ' }, { kind: 'text', value: 'RQ1', strong: true }, { kind: 'text', value: ' by ' },
+    { kind: 'text', value: 'applying', em: true }, { kind: 'text', value: ' tools.' },
+  ]);
+  // Bold text may hold a formula; the formula is drawn bold with it.
+  assert.deepEqual(splitRich('**Let $x$ be fixed.**'), [
+    { kind: 'text', value: 'Let ', strong: true }, { kind: 'math', value: 'x', display: false, strong: true }, { kind: 'text', value: ' be fixed.', strong: true },
+  ]);
+  assert.deepEqual(splitRich('***Both*** here'), [{ kind: 'text', value: 'Both', strong: true, em: true }, { kind: 'text', value: ' here' }]);
+  // Escapes show their character; Chinese text right after the closing marks still closes them.
+  assert.deepEqual(splitRich('search\\_method\\_in\\_class, (EditCode)\\*, \\~15% and \\$5'), [{ kind: 'text', value: 'search_method_in_class, (EditCode)*, ~15% and $5' }]);
+  assert.deepEqual(splitRich('**RQ1：效能。**最先进的'), [{ kind: 'text', value: 'RQ1：效能。', strong: true }, { kind: 'text', value: '最先进的' }]);
+  // Web and mail links become links; other brackets, and brackets inside math, stay as written.
+  assert.deepEqual(splitRich('[Leonhard Applis](https://orcid.org/0000-0002-4341-8840) and [Nan\\_J](mailto:n@x.org)'), [
+    { kind: 'text', value: 'Leonhard Applis', href: 'https://orcid.org/0000-0002-4341-8840' }, { kind: 'text', value: ' and ' },
+    { kind: 'text', value: 'Nan_J', href: 'mailto:n@x.org' },
+  ]);
+  assert.deepEqual(splitRich('see [a](javascript:alert(1)) and [b](s)'), [{ kind: 'text', value: 'see [a](javascript:alert(1)) and [b](s)' }]);
+  assert.deepEqual(splitRich('so $[T^{*}v](s)$ holds'), [{ kind: 'text', value: 'so ' }, { kind: 'math', value: '[T^{*}v](s)', display: false }, { kind: 'text', value: ' holds' }]);
+  // Stars that are not emphasis stay as written.
+  for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
 });
 
 test('document context carries the title and abstract only', () => {
