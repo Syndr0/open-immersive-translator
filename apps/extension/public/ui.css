@@ -38,7 +38,7 @@ body { margin: 0; background: var(--oit-background); }
 :focus-visible { outline: 2px solid var(--oit-focus); outline-offset: 2px; }
 .popup { width: 320px; }
 header { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; }
-.logo { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: 9999px; background: var(--oit-primary); color: var(--oit-on-primary); font-size: 15px; font-weight: 700; }
+.logo { flex-shrink: 0; width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 h1 { margin: 0; font-size: 17px; font-weight: 800; }
 main { padding: 0 16px 16px; }
 .connection { display: flex; align-items: center; gap: 8px; color: var(--oit-muted); font-size: 13px; overflow-wrap: anywhere; }
