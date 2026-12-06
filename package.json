@@ -17,6 +17,7 @@
     "build": "npm run build --workspace @oit/reader && npm run build --workspace @oit/extension",
     "start": "npm run start --workspace @oit/api",
     "agent": "node scripts/agent-service.mjs",
+    "install-skills": "node scripts/install-skills.mjs",
     "check": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "test:e2e": "playwright test",

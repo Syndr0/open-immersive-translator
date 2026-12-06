@@ -9,6 +9,8 @@ export interface AgentConfig {
   inputRoots: string[];
   outputDirectory: string;
   cwd: string;
+  /** Start the local API from this repository when it is not running (OIT_AUTOSTART=0 turns it off). */
+  autostart: boolean;
 }
 
 export function loopbackOrigin(value: string): string {
@@ -29,5 +31,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     inputRoots: roots.map(root => resolve(cwd, root)),
     outputDirectory: resolve(cwd, env.OIT_OUTPUT_DIR || resolve(REPO_ROOT, '.data/agent-exports')),
     cwd,
+    autostart: !['0', 'false', 'off', 'no'].includes((env.OIT_AUTOSTART ?? '').trim().toLowerCase()),
   };
 }
