@@ -87,14 +87,16 @@ test('changing interface language preserves document, target, translations and a
   await draft.fill(unsaved);
 
   await page.getByTestId('ui-language').click();
-  await expect(page.locator('.page-heading h1')).toHaveText('文档');
+  // The heading is the open document's name in either language; the controls change language.
+  await expect(page.getByRole('button', { name: '双语对照', exact: true })).toBeVisible();
+  await expect(page.locator('.page-heading h1')).toHaveText('interface-language-notes.md');
   await expect(target).toHaveValue('es');
   await expect(draft).toHaveValue(unsaved);
   await expect(page.locator('.source-content')).toHaveText(originalSource);
   await expect(page.locator('.translated-content')).toHaveCount(3);
 
   await page.getByTestId('ui-language').click();
-  await expect(page.locator('.page-heading h1')).toHaveText('Documents');
+  await expect(page.getByRole('button', { name: 'Bilingual', exact: true })).toBeVisible();
   await expect(draft).toHaveValue(unsaved);
   await expect(target).toHaveValue('es');
   await page.locator('.edit-area').getByRole('button', { name: 'Cancel', exact: true }).click();

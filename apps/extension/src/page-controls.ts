@@ -19,7 +19,7 @@ export interface PageControls {
 }
 
 const SELECTOR = `[${OWNED}="launcher"][data-oit-launcher]`;
-const SIZE = 40, WIDTH = 46, MARGIN = 8, DRAG_THRESHOLD = 6, HOVER_DELAY = 400, EXIT_DELAY = 160, LONG_PRESS = 500;
+const SIZE = 38, WIDTH = 44, ICON = 30, MARGIN = 8, DRAG_THRESHOLD = 6, HOVER_DELAY = 400, EXIT_DELAY = 160, LONG_PRESS = 500;
 export const DEFAULT_PLACEMENT: LauncherPlacement = { side: 'right', top: 0.6 };
 const instances = new WeakMap<Document, PageControls>();
 const idle = (): PageStatus => ({ state: 'idle', total: 0, translated: 0, failed: 0, pending: 0 });
@@ -67,15 +67,20 @@ const ICONS: Record<string, string> = {
 };
 
 const STYLE = `
-  :host { all: initial; display: block; position: fixed; z-index: 2147483646; width: ${WIDTH}px; height: ${SIZE}px; color-scheme: light dark;
+  :host { all: initial; display: block; position: fixed; z-index: 2147483646; width: ${WIDTH}px; height: ${SIZE}px; color-scheme: light;
     font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
     direction: ltr; writing-mode: horizontal-tb; isolation: isolate; touch-action: none;
-    --bg: #fff; --text: #0f1419; --muted: #536471; --border: #cfd9de; --hover: #f7f9f9; --on-text: #fff;
-    --success: #00ba7c; --danger: #f4212e; --focus: #1d9bf0; --shadow: 0 0 15px rgba(101,119,134,.2), 0 0 3px 1px rgba(101,119,134,.15); }
-  @media (prefers-color-scheme: dark) {
-    :host { --bg: #000; --text: #e7e9ea; --muted: #71767b; --border: #2f3336; --hover: #16181c; --on-text: #0f1419;
-      --shadow: 0 0 15px rgba(255,255,255,.12), 0 0 3px 1px rgba(255,255,255,.08); }
-  }
+    --bg: #fff; --text: #0f1419; --muted: #536471; --border: #cfd9de; --hover: #f7f9f9;
+    --success: #00ba7c; --danger: #f4212e; --focus: #1d9bf0; --shadow: 0 0 15px rgba(101,119,134,.2), 0 0 3px 1px rgba(101,119,134,.15);
+    /* The tab is a translucent grey layer over the page, so the page's own colour shows through:
+       almost white on a light page, dark grey on a dark one. */
+    --mask: rgba(170,170,170,.18); --mask-hover: rgba(170,170,170,.32);
+    /* The circle is the brand mark and keeps its colours on light and dark pages alike. */
+    --icon-bg: #0f1419; --icon-fg: #fff; }
+  /* Dark is chosen from the page behind the button (data-tone), not the system setting, so the
+     tab is dark on a dark site and white on a light one. */
+  :host([data-tone="dark"]) { color-scheme: dark; --bg: #1e1f22; --text: #e7e9ea; --muted: #8b98a5; --border: #2f3336; --hover: #2a2c30;
+    --shadow: 0 0 12px rgba(0,0,0,.55), 0 0 2px 1px rgba(0,0,0,.4); }
   *, *::before, *::after { box-sizing: border-box; }
   [hidden] { display: none !important; }
   svg { display: block; width: 100%; height: 100%; }
@@ -84,15 +89,21 @@ const STYLE = `
   button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   button:disabled { cursor: default; }
   .rail { position: relative; width: ${WIDTH}px; height: ${SIZE}px; }
-  .main { display: flex; align-items: center; justify-content: flex-start; width: ${WIDTH}px; height: ${SIZE}px; padding-left: 5px;
-    border: 1px solid var(--border); border-right: 0; border-radius: ${SIZE / 2}px 0 0 ${SIZE / 2}px;
-    background: var(--bg); box-shadow: var(--shadow); }
-  .left .main { justify-content: flex-end; padding: 0 5px 0 0; border-right: 1px solid var(--border); border-left: 0; border-radius: 0 ${SIZE / 2}px ${SIZE / 2}px 0; }
-  .main:hover:not(:disabled) { background: var(--hover); }
+  .main { display: flex; align-items: center; justify-content: flex-start; width: ${WIDTH}px; height: ${SIZE}px; padding-left: ${(SIZE - ICON) / 2}px;
+    border: 0; border-radius: ${SIZE / 2}px 0 0 ${SIZE / 2}px; background: var(--mask); box-shadow: var(--shadow);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .left .main { justify-content: flex-end; padding: 0 ${(SIZE - ICON) / 2}px 0 0; border-radius: 0 ${SIZE / 2}px ${SIZE / 2}px 0; }
+  .main:hover:not(:disabled) { background: var(--mask-hover); }
+  /* The circle is translucent at rest so it stays out of the way of the page; solid while
+     pointed at, focused, open or dragged. */
+  .icon { opacity: .55; transition: opacity .2s ease; }
+  .rail:hover .icon, .rail:focus-within .icon, .expanded .icon, .dragging .icon { opacity: 1; }
   .main:focus-visible { outline-offset: -3px; }
   .dragging .main { justify-content: center; padding: 0; border: 1px solid var(--border); border-radius: ${SIZE / 2}px; cursor: grabbing; }
-  .icon { position: relative; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
-    background: var(--text); color: var(--on-text); }
+  .icon { position: relative; display: grid; place-items: center; width: ${ICON}px; height: ${ICON}px; border-radius: 50%;
+    background: var(--icon-bg); color: var(--icon-fg); }
+  /* On a dark page a faint light ring keeps the black circle apart from the dark tab. */
+  :host([data-tone="dark"]) .icon { box-shadow: 0 0 0 1px rgba(255,255,255,.2); }
   .glyph { display: block; width: 18px; height: 18px; }
   .glyph svg { display: block; width: 100%; height: 100%; }
   .icon::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; }
@@ -206,6 +217,7 @@ export function createPageControls(document: Document, actions: PageControlActio
     // Open the hide menu toward the larger part of the viewport.
     choices.classList.toggle('top', top + SIZE / 2 <= height / 2);
     choices.classList.toggle('bottom', top + SIZE / 2 > height / 2);
+    if (typeof scheduleTone === 'function') scheduleTone();
   }
 
   const working = () => starting || value.state === 'translating';
@@ -369,6 +381,51 @@ export function createPageControls(document: Document, actions: PageControlActio
   const onResize = () => { if (active) position(); };
   view.addEventListener('resize', onResize);
 
+  // Light or dark from the colour actually behind the button. Computed colours are usually
+  // rgb()/rgba(); other syntaxes (oklch, color(), lab…) are converted by drawing them.
+  let probe: CanvasRenderingContext2D | null | undefined;
+  const rgba = (color: string): number[] | undefined => {
+    if (!color || color === 'transparent') return undefined;
+    const match = /^rgba?\(([^)]+)\)$/.exec(color.trim());
+    if (match) {
+      const parts = match[1]!.split(/[\s,/]+/).filter(Boolean).map(part => part.endsWith('%') ? parseFloat(part) / 100 : Number(part));
+      return parts.length >= 3 ? [parts[0]!, parts[1]!, parts[2]!, parts[3] ?? 1] : undefined;
+    }
+    probe ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    if (!probe) return undefined;
+    probe.clearRect(0, 0, 1, 1); probe.fillStyle = 'transparent'; probe.fillStyle = color; probe.fillRect(0, 0, 1, 1);
+    const data = probe.getImageData(0, 0, 1, 1).data;
+    return [data[0]!, data[1]!, data[2]!, data[3]! / 255];
+  };
+  function pageTone(): 'light' | 'dark' {
+    const width = view.innerWidth || 800;
+    const rect = host.getBoundingClientRect();
+    const y = rect.height ? rect.top + rect.height / 2 : (view.innerHeight || 600) / 2;
+    const x = placement.side === 'left' ? Math.min(width - 1, WIDTH + 12) : Math.max(0, width - WIDTH - 12);
+    const behind = (document.elementsFromPoint?.(x, y) ?? []).find(element => element !== host) ?? document.body ?? document.documentElement;
+    const chain: Element[] = [];
+    for (let element: Element | null = behind; element; element = element.parentElement) chain.push(element);
+    // When <html> has no background, <body>'s is painted across the whole page.
+    if (document.body && !chain.includes(document.body)) chain.push(document.body);
+    for (const element of chain) {
+      const color = rgba(view.getComputedStyle(element).backgroundColor);
+      if (color && color[3]! > .5) return (0.2126 * color[0]! + 0.7152 * color[1]! + 0.0722 * color[2]!) / 255 < .5 ? 'dark' : 'light';
+    }
+    // Nothing opaque behind it: the browser's own canvas, dark only on pages that ask for it.
+    const scheme = view.getComputedStyle(document.documentElement).colorScheme || '';
+    return /dark/.test(scheme) && (!/light/.test(scheme) || !!view.matchMedia?.('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
+  const updateTone = () => { if (active && !rail.classList.contains('dragging')) host.dataset.tone = pageTone(); };
+  // Rechecked as the page scrolls under it, when the site switches its own theme, and when the system does.
+  let toneTimer = 0;
+  const scheduleTone = () => { if (!toneTimer) toneTimer = view.setTimeout(() => { toneTimer = 0; updateTone(); }, 200); };
+  view.addEventListener('scroll', scheduleTone, { passive: true, capture: true });
+  const schemeQuery = view.matchMedia?.('(prefers-color-scheme: dark)');
+  schemeQuery?.addEventListener?.('change', scheduleTone);
+  const themeObserver = view.MutationObserver ? new view.MutationObserver(scheduleTone) : undefined;
+  themeObserver?.observe(document.documentElement, { attributes: true });
+  if (document.body) themeObserver?.observe(document.body, { attributes: true });
+
   main.addEventListener('click', event => {
     // The page can reach an open shadow root. Synthetic events must not spend
     // the user's configured-provider allowance or change translation state.
@@ -434,11 +491,14 @@ export function createPageControls(document: Document, actions: PageControlActio
       document.removeEventListener('pointerdown', outside, true);
       stopFollowing();
       view.removeEventListener('resize', onResize);
+      view.removeEventListener('scroll', scheduleTone, { capture: true });
+      schemeQuery?.removeEventListener?.('change', scheduleTone);
+      themeObserver?.disconnect(); view.clearTimeout(toneTimer);
       for (const candidate of document.querySelectorAll(SELECTOR)) if (candidate.getAttribute('data-oit-control-instance') === instanceId) candidate.remove();
       if (instances.get(document) === controls) instances.delete(document);
     },
   };
   instances.set(document, controls);
-  position(); render(); attach();
+  position(); render(); attach(); updateTone();
   return controls;
 }

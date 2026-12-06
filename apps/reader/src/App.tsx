@@ -417,7 +417,8 @@ function ReaderApp() {
         <header className="topbar page-heading">
           <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><MenuIcon size={20} /></button>
           {collapsed && <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={20} /></button>}
-          <h1>{t('documents')}</h1>
+          {/* The open document's name is the page heading; without one it is the document list. */}
+          <h1 title={document?.name}>{document ? document.name : t('documents')}</h1>
           <div className="topbar-right">
             <button type="button" role="switch" className="switch" aria-checked={theme === 'dark'} aria-label={t('darkMode')} title={t(theme === 'dark' ? 'toLightMode' : 'toDarkMode')} onClick={toggleTheme}><span className={`switch-knob ${theme === 'dark' ? '' : 'end'}`}><ThemeGlyph dark={theme === 'dark'} /></span></button>
             <button type="button" role="switch" className="switch" data-testid="ui-language" aria-checked={locale === 'zh'} aria-label={t('chineseInterface')} title={t('switchLanguage')} onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}><span className={`switch-knob ${locale === 'zh' ? '' : 'end'}`} lang={locale === 'zh' ? 'zh-CN' : 'en'}>{locale === 'zh' ? '中' : 'EN'}</span></button>
@@ -441,14 +442,6 @@ function ReaderApp() {
             <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{busy === 'upload' ? t('preparingDocument') : t('openingDocument')}</span></section>
           ) : document && (
             <section ref={readerCard} className="reader-card">
-              <div className="document-toolbar">
-                <div className="document-title">
-                  <h2 title={document.name}>{document.name}</h2>
-                </div>
-                {running
-                  ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                  : !complete && <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
-              </div>
               <div className="translation-toolbar">
                 <div className="language-group">
                   <select aria-label={t('targetLanguage')} value={target} disabled={!!busy || running} onChange={(event) => { const next = event.target.value; setTarget(next); setUnits({}); void selectDocument(document.id, next); }}>
@@ -464,6 +457,9 @@ function ReaderApp() {
                   </Menu>
                   <button className="icon-button" disabled={running} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => window.print()}><Printer size={17} /></button>
                   {globalThis.document.fullscreenEnabled && <button className="icon-button" aria-label={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} title={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>}
+                  {running
+                    ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
+                    : !complete && <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
                 </div>
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
