@@ -41,9 +41,25 @@ header { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px;
 .logo { flex-shrink: 0; width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 h1 { margin: 0; font-size: 17px; font-weight: 800; }
 main { padding: 0 16px 16px; }
-.connection { display: flex; align-items: center; gap: 8px; color: var(--oit-muted); font-size: 13px; overflow-wrap: anywhere; }
-.connection::before { content: ""; flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--oit-danger); }
-.connection.ok::before { background: var(--oit-success); }
+.service { display: flex; align-items: center; gap: 10px; width: calc(100% + 16px); min-height: 0; margin: 0 -8px; padding: 8px; border-radius: 12px; font-weight: 400; text-align: left; }
+.service:hover:not(:disabled), .service[aria-expanded="true"] { background: var(--oit-hover); }
+.service:disabled { opacity: 1; cursor: default; }
+.service:disabled .switch-icon { display: none; }
+.switch-icon, .service-menu svg { flex-shrink: 0; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.switch-icon { color: var(--oit-muted); }
+.connection { display: flex; flex-direction: column; min-width: 0; color: var(--oit-muted); font-size: 13px; overflow-wrap: anywhere; }
+.connection.ok { color: var(--oit-text); }
+.connection strong { font-size: 14px; font-weight: 700; }
+.connection small { color: var(--oit-muted); font-size: 12px; }
+.service-menu { margin: 6px 0 0; padding: 6px; border: 1px solid var(--oit-border); border-radius: 12px; background: var(--oit-background); }
+.service-menu .menu-heading { padding: 6px 10px 2px 34px; color: var(--oit-muted); font-size: 12px; font-weight: 700; }
+.service-menu .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 0; padding: 7px 10px 7px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left; }
+.service-menu .menu-item:hover:not(:disabled), .service-menu .menu-item:focus-visible { background: var(--oit-hover); outline: none; }
+.service-menu .menu-check { display: inline-flex; flex-shrink: 0; width: 16px; }
+.service-menu .menu-label { display: flex; flex-direction: column; min-width: 0; }
+.service-menu .menu-label small { color: var(--oit-muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.service-menu .menu-note { margin: 6px 10px; color: var(--oit-muted); font-size: 13px; }
+.service-menu .menu-note.error { color: var(--oit-danger); }
 label { display: block; margin: 16px 0 6px; color: var(--oit-muted); font-size: 13px; font-weight: 600; }
 input, select { width: 100%; min-height: 40px; padding: 0 14px; border: 1px solid var(--oit-border-strong); border-radius: 9999px; background: var(--oit-background); color: var(--oit-text); font: inherit; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--oit-focus); box-shadow: 0 0 0 1px var(--oit-focus); }

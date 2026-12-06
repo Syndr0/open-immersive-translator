@@ -17,7 +17,7 @@ import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
 import katex from 'katex';
-import { SettingsFile, listModels, mergeProviderSettings, providerInput, publicProviderSettings, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
+import { PROVIDER_KINDS, SettingsFile, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
 const language = z.string().trim().min(2).max(60).regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/, 'Use a language tag such as en, zh-Hans or auto');
 const requestSchema = z.object({
@@ -95,11 +95,37 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     try { return { settings, provider: providerFromEnv(settingsToEnv(settings, env)) }; }
     catch (error) { throw new ClientError(error instanceof Error ? error.message : 'Invalid provider settings'); }
   };
-  app.get('/api/settings', (_request, response) => response.json(settingsView()));
-  app.put('/api/settings/provider', appOnly, async (request, response) => {
-    const next = candidateProvider(request.body);
+  const adoptSettings = async (next: { settings: ProviderSettings; provider: Provider }) => {
     await settingsFile.save(next.settings);
     saved = next.settings; provider = next.provider; broker = new TranslationBroker(provider, store);
+  };
+  const isConfigured = (settings: ProviderSettings) => { try { return providerFromEnv(settingsToEnv(settings, env)).configured; } catch { return false; } };
+  const modelsOf = (settings: ProviderSettings) => listModels(settings, AbortSignal.timeout(6_000)).catch(() => [] as string[]);
+  // The services and models a quick switch offers: every service that is set up, and the
+  // models the active one lists. Read-only and without keys, so the extension may ask too.
+  const serviceChoices = async () => {
+    const current = providerSettings();
+    const models = await modelsOf(current);
+    const model = modelOf(current, current.kind);
+    return {
+      active: { kind: provider.kind, model: provider.model, configured: provider.configured },
+      services: PROVIDER_KINDS.map(kind => ({ kind, model: modelOf(current, kind), configured: isConfigured({ ...current, kind }) })),
+      models: model && !models.includes(model) && models.length ? [model, ...models] : models,
+    };
+  };
+  app.get('/api/settings', (_request, response) => response.json(settingsView()));
+  app.get('/api/settings/services', async (_request, response) => response.json(await serviceChoices()));
+  app.put('/api/settings/provider/active', async (request, response) => {
+    const { kind, model } = serviceSwitch.parse(request.body);
+    const current = providerSettings();
+    if (model !== undefined && model !== modelOf(current, kind) && !(await modelsOf({ ...current, kind })).includes(model)) throw new ClientError('Choose one of the models this service lists, or set the model in Translation settings.');
+    const next = candidateProvider(model === undefined || kind === 'google' || kind === 'google-free' ? { kind } : { kind, [kind]: { model } });
+    if (!next.provider.configured) throw new ClientError('Set up this service in Translation settings first.');
+    await adoptSettings(next);
+    response.json(await serviceChoices());
+  });
+  app.put('/api/settings/provider', appOnly, async (request, response) => {
+    await adoptSettings(candidateProvider(request.body));
     response.json(settingsView());
   });
   app.delete('/api/settings/provider', appOnly, async (_request, response) => {

@@ -15,7 +15,7 @@ interface Options { reachedBefore?: boolean; online?: boolean; uiLanguage?: stri
 function popup(t: TestContext, options: Options = {}) {
   const dom = new JSDOM(html, { url: 'chrome-extension://test/popup.html', runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(() => dom.window.close());
-  const state = { online: options.online ?? false, healthChecks: 0 };
+  const state = { online: options.online ?? false, healthChecks: 0, kind: 'ollama', model: 'qwen', switches: [] as unknown[] };
   const copied: string[] = [];
   const local: Record<string, unknown> = options.reachedBefore ? { serviceReachedAt: 1 } : {};
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async writeText(text: string) { if (options.clipboard === 'denied') throw new Error('denied'); copied.push(text); } } });
@@ -26,7 +26,16 @@ function popup(t: TestContext, options: Options = {}) {
     runtime: {
       openOptionsPage() {},
       async sendMessage(message: { type: string }) {
-        if (message.type === 'oit:health') { state.healthChecks++; return state.online ? ready : { error: 'The translation service is offline or not responding.' }; }
+        if (message.type === 'oit:health') { state.healthChecks++; return state.online ? { ...ready, provider: { ...ready.provider, kind: state.kind, model: state.model } } : { error: 'The translation service is offline or not responding.' }; }
+        const choices = () => ({ active: { kind: state.kind, model: state.model, configured: true }, models: state.kind === 'ollama' ? ['qwen', 'llama'] : [],
+          services: [{ kind: 'google-free', model: '', configured: true }, { kind: 'google', model: '', configured: false }, { kind: 'ollama', model: 'qwen', configured: true }] });
+        if (message.type === 'oit:services') return choices();
+        if (message.type === 'oit:switch-service') {
+          const { kind, model } = message as unknown as { kind: string; model?: string };
+          state.switches.push(model === undefined ? { kind } : { kind, model });
+          state.kind = kind; state.model = model ?? (kind === 'ollama' ? 'qwen' : '');
+          return choices();
+        }
         if (message.type === 'oit:settings') return { backendUrl: 'http://127.0.0.1:8787', readerUrl: 'http://127.0.0.1:8787', targetLanguage: 'zh-Hans', sourceLanguage: 'auto', theme: 'subtle' };
         if (message.type === 'oit:tab-status') return { state: 'idle', total: 0, translated: 0, failed: 0, pending: 0 };
         return { ok: true };
@@ -76,7 +85,9 @@ test('Retry reports a still-stopped service, then switches to the normal popup o
   state.online = true;
   $('retry').click();
   await until(() => $('connection').classList.contains('ok'));
-  assert.equal($('connection').textContent, 'ollama · qwen');
+  assert.equal($('connection').querySelector('strong')?.textContent, 'Ollama (local model)');
+  assert.equal($('connection').querySelector('small')?.textContent, 'qwen');
+  assert.equal($<HTMLButtonElement>('service').disabled, false);
   assert.equal($('service-offline').hidden, true);
   assert.equal($<HTMLButtonElement>('translate').disabled, false);
 });
@@ -115,4 +126,30 @@ test('a Chinese browser gets Chinese popup text', async t => {
   assert.equal($('setup-guide').textContent, '第一次使用？查看安装指南 ↗');
   assert.equal($('retry').textContent, '重新连接');
   assert.equal($('translate').textContent, '翻译此页面');
+});
+
+test('the service row switches between set-up services and the models the active one lists', async t => {
+  const { document, $, until, state } = popup(t, { online: true });
+  await until(() => $('connection').classList.contains('ok'));
+  assert.ok(document.querySelector('#service .switch-icon'));
+  $('service').click();
+  await until(() => document.querySelectorAll('#service-menu .menu-item').length > 0);
+  assert.equal($('service').getAttribute('aria-expanded'), 'true');
+  const labels = [...document.querySelectorAll('#service-menu .menu-item')].map(item => item.querySelector('.menu-label > span')?.textContent);
+  // Google Cloud is not set up, so it is not offered.
+  assert.deepEqual(labels, ['Google Translate (free web)', 'Ollama (local model)', 'qwen', 'llama']);
+  assert.deepEqual([...document.querySelectorAll('#service-menu [aria-checked="true"]')].map(item => item.textContent), ['Ollama (local model)qwen', 'qwen']);
+  (document.querySelectorAll('#service-menu .menu-item')[3] as HTMLButtonElement).click();
+  await until(() => $('service-menu').hidden && $('connection').querySelector('small')?.textContent === 'llama');
+  $('service').click();
+  await until(() => document.querySelectorAll('#service-menu .menu-item').length > 0);
+  (document.querySelectorAll('#service-menu .menu-item')[0] as HTMLButtonElement).click();
+  await until(() => $('connection').querySelector('strong')?.textContent === 'Google Translate (free web)');
+  assert.deepEqual(state.switches, [{ kind: 'ollama', model: 'llama' }, { kind: 'google-free' }]);
+});
+
+test('the service row cannot be opened while the local service is unreachable', async t => {
+  const { $, until } = popup(t, { reachedBefore: true });
+  await until(() => !$('service-offline').hidden);
+  assert.equal($<HTMLButtonElement>('service').disabled, true);
 });

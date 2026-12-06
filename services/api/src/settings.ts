@@ -81,6 +81,18 @@ export function mergeProviderSettings(current: ProviderSettings, input: Provider
   return next;
 }
 
+/** The saved model of a service; Google has none to choose. */
+export function modelOf(settings: ProviderSettings, kind: string): string {
+  return kind === 'ollama' ? settings.ollama.model : kind === 'compatible' ? settings.compatible.model : kind === 'codex' ? settings.codex.model : '';
+}
+
+/**
+ * A switch between services and models that are already set up. It names a service and
+ * optionally one of the models that service lists, so it can never point text or a key at
+ * a new server; that is why the extension popup may use it.
+ */
+export const serviceSwitch = z.object({ kind: z.enum(PROVIDER_KINDS), model: model.optional() }).strict();
+
 /** What a browser may see: keys are reported only as present or absent. */
 export function publicProviderSettings(settings: ProviderSettings) {
   return {

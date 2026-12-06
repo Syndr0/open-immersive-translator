@@ -120,6 +120,13 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     await chrome.storage.local.set({ settings });
     return { ok: true };
   }
+  // Switching only picks a service or a listed model already set up in the app; the
+  // server refuses anything that would point text or a key somewhere new.
+  if (message.type === 'oit:services') return request('/api/settings/services', {}, 10_000);
+  if (message.type === 'oit:switch-service') {
+    if (typeof message.kind !== 'string') throw new Error('Choose a translation service.');
+    return request('/api/settings/provider/active', { method: 'PUT', body: JSON.stringify({ kind: message.kind, ...(typeof message.model === 'string' ? { model: message.model } : {}) }) }, 15_000);
+  }
   if (message.type === 'oit:start-tab') return start(Number(message.tabId));
   if (message.type === 'oit:restore-tab') return restore(Number(message.tabId));
   if (message.type === 'oit:tab-status') return status(Number(message.tabId));

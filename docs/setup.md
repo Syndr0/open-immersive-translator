@@ -43,8 +43,9 @@ Open **http://127.0.0.1:5173** for the document workspace. The API listens on **
 
 ### Choose the translation service in the app
 
-Select the service name at the bottom of the sidebar to open **Translation service**. Pick Google Translate (free web), Google Cloud Translation, Ollama, an OpenAI-compatible API or Codex, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
+Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Google Translate (free web), Google Cloud Translation, Ollama, an OpenAI-compatible API or Codex, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
 
+- The same menu, and the service line in the extension popup, switch at once between services that are already set up and between the models the current service lists. They cannot change a server address or key; that stays in **Translation settings**.
 - A choice saved in the app is stored in `settings.json` in the data folder and takes precedence over `.env`. The `.env` values below remain the defaults until something is saved.
 - API keys are sent only to the local server and are never returned to the page. Changing an OpenAI-compatible server address clears its saved key, so a key is never sent to a server it was not entered for.
 - Ollama and OpenAI-compatible services suggest their installed models in the Model field.

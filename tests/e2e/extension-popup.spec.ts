@@ -61,7 +61,7 @@ test('built popup automatically recovers offline to healthy and disables transla
   await expect(translate).toBeDisabled();
 
   await setPopupHealth(page, 'healthy');
-  await expect(connection).toContainText('google-free');
+  await expect(connection).toContainText('Google Translate (free web)');
   await expect(connection).toHaveClass(/\bok\b/);
   await expect(translate).toBeEnabled();
 

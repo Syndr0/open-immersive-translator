@@ -108,3 +108,41 @@ test('a missing key or unreachable service reports a failed test instead of an e
     assert.deepEqual(unconfigured.active, { kind: 'google', model: 'nmt', configured: false });
   } finally { api.close(); await closeAll(server); await rm(dataDir, { recursive: true, force: true }); }
 });
+
+test('the quick switch changes between set-up services and listed models, from the app or the extension, and nothing else', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-switch-test-`);
+  const service = await fakeService('A:');
+  const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'demo' } });
+  const { server, base } = await listen(api.app);
+  const extension = { Origin: `chrome-extension://${'a'.repeat(32)}` };
+  try {
+    await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'compatible', compatible: { baseUrl: service.baseUrl, model: 'model-a', apiKey: 'test-key-1' } }));
+    const choices = await fetch(`${base}/api/settings/services`, { headers: extension }).then(r => r.json());
+    assert.deepEqual(choices.active, { kind: 'compatible', model: 'model-a', configured: true });
+    assert.deepEqual(choices.models, ['model-a', 'model-b']);
+    assert.deepEqual(choices.services.find((item: { kind: string }) => item.kind === 'google'), { kind: 'google', model: '', configured: false });
+    assert.equal(choices.services.find((item: { kind: string }) => item.kind === 'google-free').configured, true);
+    assert.doesNotMatch(JSON.stringify(choices), /test-key/);
+
+    // The extension may pick a listed model, or another service that is set up.
+    const model = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible', model: 'model-b' }, extension)).then(r => r.json());
+    assert.deepEqual(model.active, { kind: 'compatible', model: 'model-b', configured: true });
+    const google = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'google-free' }, extension)).then(r => r.json());
+    assert.equal(google.active.kind, 'google-free');
+    // Switching back keeps the saved server, model and key.
+    const back = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' })).then(r => r.json());
+    assert.deepEqual(back.active, { kind: 'compatible', model: 'model-b', configured: true });
+    const saved = await fetch(`${base}/api/settings`).then(r => r.json());
+    assert.equal(saved.provider.compatible.baseUrl, service.baseUrl);
+    assert.equal(saved.provider.compatible.hasApiKey, true);
+
+    // A model the service does not list, a service that is not set up, or any other field is refused.
+    for (const body of [{ kind: 'compatible', model: 'elsewhere' }, { kind: 'google' }, { kind: 'compatible', compatible: { baseUrl: 'http://127.0.0.1:9/v1' } }]) {
+      assert.equal((await fetch(`${base}/api/settings/provider/active`, json('PUT', body, extension))).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await fetch(`${base}/api/settings`).then(r => r.json())).active.model, 'model-b');
+  } finally {
+    await closeAll(server, service.server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
