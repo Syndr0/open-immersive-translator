@@ -63,12 +63,7 @@ test('a missing Google API key leaves document import available and translation 
   await expect(dialog.getByLabel('API key')).toHaveAttribute('placeholder', '');
 });
 
-test('the free Google service is identified as unofficial, and Codex setup still offers the agent request', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-      writeText: async (text: string) => { (window as unknown as { copiedSetup: string }).copiedSetup = text; },
-    } });
-  });
+test('the free Google service is identified as unofficial next to a configured Codex service', async ({ page }) => {
   await pretendService(page, { kind: 'codex', model: 'gpt-6.1-sol', configured: true });
   await page.goto('/');
   await expect(page.locator('.provider-card')).toContainText('Codex translation');
@@ -81,13 +76,6 @@ test('the free Google service is identified as unofficial, and Codex setup still
   await dialog.getByRole('radio', { name: /Google Translate · free web/ }).check();
   await expect(dialog).toContainText('No key needed. Text goes to an unofficial Google endpoint that may be throttled.');
   await expect(dialog.locator('.field')).toHaveCount(0);
-
-  await dialog.getByRole('button', { name: 'Copy for your agent', exact: true }).click();
-  await expect(dialog.locator('.agent-copy-status')).toContainText('Copied');
-  const copied = await page.evaluate(() => (window as unknown as { copiedSetup: string }).copiedSetup);
-  expect(copied).toContain('TRANSLATION_PROVIDER=google-free');
-  expect(copied).toContain('unofficial and potentially throttled');
-  expect(copied).toContain('Do not use Codex as the translation backend unless I explicitly request it');
 
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await page.getByTestId('ui-language-zh').click();

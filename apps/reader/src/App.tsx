@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDownToLine, Check, Columns2, FileText, Globe2, Languages, LoaderCircle,
-  Menu, MessageSquareText, Plus, Printer, RefreshCw, Trash2, Upload, X,
+  Menu, Plus, Printer, RefreshCw, Trash2, Upload, X,
 } from 'lucide-react';
 import {
   type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
@@ -345,7 +345,6 @@ function ReaderApp() {
           <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><Menu size={20} /></button>
           <h1>{t('documents')}</h1>
           <div className="topbar-right">
-            <button className="button outline agent-document-button" aria-label={t('useYourAgent')} onClick={() => setPanel('document-agent')}><MessageSquareText size={16} /><span>{t('useYourAgent')}</span></button>
             <div className="language-switch" role="group" aria-label={t('interfaceLanguage')}>
               <button type="button" data-testid="ui-language-zh" aria-pressed={locale === 'zh'} lang="zh-CN" onClick={() => setLocale('zh')}>中</button>
               <button type="button" data-testid="ui-language-en" aria-pressed={locale === 'en'} lang="en" onClick={() => setLocale('en')}>EN</button>
@@ -396,7 +395,7 @@ function ReaderApp() {
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
               {document.parsing && <div className="formula-note reading-note" role="status"><span><LoaderCircle className="spin" size={14} aria-hidden="true" />{t('readingPages', { pages: document.parsing.pages, total: document.parsing.total })}</span></div>}
-              {pendingFormulas > 0 && !document.parsing && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span><button className="text-button" onClick={() => setPanel('document-agent')}>{t('convertFormulas')}</button></div>}
+              {pendingFormulas > 0 && !document.parsing && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span></div>}
               {document.warnings.length > 0 && <details className="document-warnings"><summary>{t('documentNotes', { count: document.warnings.length })}</summary><ul>{document.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
               <div className={`reading-layout ${original ? 'with-original' : ''}`}>
                 {original && <div className="original-preview"><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
@@ -410,7 +409,7 @@ function ReaderApp() {
         </div>
       </main>
 
-      {panel && <ReaderPanel panel={panel} document={document} target={target} languageName={languageName(target)} onClose={() => setPanel(null)} onProviderChanged={() => void refreshHealth()} />}
+      {panel && <ReaderPanel panel={panel} target={target} onClose={() => setPanel(null)} onProviderChanged={() => void refreshHealth()} />}
     </div>
   );
 }
