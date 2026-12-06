@@ -16,7 +16,7 @@ async function request(path: string, init: RequestInit = {}, timeoutMs = 20_000)
       headers: { 'Content-Type': 'application/json', ...init.headers },
     });
   } catch {
-    throw new Error('The translation service is offline or not responding. Open the document translator or use Copy for your agent to start it, then retry.');
+    throw new Error('The translation service is offline or not responding. Start it with npm start in the project folder, then retry.');
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error?.message ?? body.error ?? `Server returned ${response.status}.`);
@@ -26,7 +26,7 @@ async function request(path: string, init: RequestInit = {}, timeoutMs = 20_000)
 async function health(): Promise<{ ok: true; provider: { configured: boolean; kind?: string; model?: string } }> {
   const value = await request('/api/health', {}, 5_000) as { ok?: boolean; provider?: { configured?: boolean; kind?: string; model?: string } } | null;
   if (value?.ok !== true || typeof value.provider?.configured !== 'boolean') {
-    throw new Error('The selected service is not a working Open Immersive Translator backend. Use Copy for your agent to check the connection.');
+    throw new Error('The selected service is not a working Open Immersive Translator backend. Check the translation server address in the extension settings.');
   }
   if (!serviceReached) {
     // Lets the popup later say "start the service" rather than "set it up".
@@ -38,7 +38,7 @@ async function health(): Promise<{ ok: true; provider: { configured: boolean; ki
 
 async function start(tabId: number, fromLauncher = false): Promise<unknown> {
   // Check only after an explicit Translate command, before scanning the page.
-  if (!(await health()).provider.configured) throw new Error('A translation provider needs to be set up. Use Copy for your agent below to finish setup, then retry.');
+  if (!(await health()).provider.configured) throw new Error('A translation provider needs to be set up. Choose one in the document app, then retry.');
   const settings = await getSettings();
   let frameIds: number[];
   if (fromLauncher) {

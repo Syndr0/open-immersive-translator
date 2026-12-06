@@ -56,7 +56,7 @@ test('built popup automatically recovers offline to healthy and disables transla
   page.on('pageerror', error => errors.push(error.message));
   await openPopupFixture(page, 'offline');
   const translate = page.locator('#translate'), connection = page.locator('#connection');
-  await expect(connection).toContainText('offline');
+  await expect(connection).toContainText("Can't reach the local service");
   await expect(connection).not.toHaveClass(/\bok\b/);
   await expect(translate).toBeDisabled();
 
@@ -66,7 +66,7 @@ test('built popup automatically recovers offline to healthy and disables transla
   await expect(translate).toBeEnabled();
 
   await setPopupHealth(page, 'offline');
-  await expect(connection).toContainText('offline');
+  await expect(connection).toContainText("Can't reach the local service");
   await expect(connection).not.toHaveClass(/\bok\b/);
   await expect(translate).toBeDisabled();
   // Action completion must not overwrite the last known unhealthy state.
@@ -85,7 +85,7 @@ test('built popup automatically recovers offline to healthy and disables transla
   expect(errors).toEqual([]);
 });
 
-test('a popup that reached the service before offers the start command and Retry, with agent setup collapsed', async ({ page }) => {
+test('a popup that reached the service before offers the start command and Retry', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
@@ -94,20 +94,17 @@ test('a popup that reached the service before offers the start command and Retry
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { state.copied.push(text); } } });
   });
   await openPopupFixture(page, 'offline', true);
-  const connection = page.locator('#connection'), stopped = page.locator('#service-stopped');
+  const connection = page.locator('#connection'), stopped = page.locator('#service-offline');
   await expect(connection).toHaveText("Local service isn't running (127.0.0.1:8787)");
   await expect(stopped).toBeVisible();
   await expect(page.locator('#start-command')).toHaveText('npm start');
-  await expect(page.getByRole('button', { name: 'Copy for your agent', exact: true })).toBeHidden();
+  await expect(page.locator('#setup-guide')).toBeHidden();
   await expect(page.locator('#translate')).toBeDisabled();
 
   await page.getByRole('button', { name: 'Copy start command' }).click();
   await expect(page.locator('#copy-start')).toHaveText('Copied');
-  await page.locator('#setup-again > summary').click();
-  await page.getByRole('button', { name: 'Copy for your agent', exact: true }).click();
   const copied = await page.evaluate(() => (window as unknown as { copied: string[] }).copied);
-  expect(copied[0]).toBe('npm start');
-  expect(copied[1]).toContain('https://github.com/Syndr0/open-immersive-translator');
+  expect(copied).toEqual(['npm start']);
 
   await page.getByRole('button', { name: 'Retry connection' }).click();
   await expect(page.locator('#stopped-status')).toHaveText('Still not reachable at 127.0.0.1:8787. Start the service, then retry.');
@@ -115,7 +112,6 @@ test('a popup that reached the service before offers the start command and Retry
   await page.getByRole('button', { name: 'Retry connection' }).click();
   await expect(connection).toHaveClass(/\bok\b/);
   await expect(stopped).toBeHidden();
-  await expect(page.locator('#agent-help')).toBeHidden();
   await expect(page.locator('#translate')).toBeEnabled();
   expect(errors).toEqual([]);
 });
@@ -140,7 +136,7 @@ test('popup tells deferred content apart from requests still running', async ({ 
 test('built popup requires both successful health and a configured provider', async ({ page }) => {
   await openPopupFixture(page, 'unconfigured');
   const translate = page.locator('#translate'), connection = page.locator('#connection');
-  await expect(connection).toContainText('Setup needed');
+  await expect(connection).toContainText('No translation service chosen');
   await expect(connection).not.toHaveClass(/\bok\b/);
   await expect(translate).toBeDisabled();
   await page.locator('#restore').click();
@@ -149,7 +145,7 @@ test('built popup requires both successful health and a configured provider', as
 
   // A configured provider on a failed health response is still not ready.
   await setPopupHealth(page, 'invalid');
-  await expect(connection).toContainText('Setup needed');
+  await expect(connection).toContainText('No translation service chosen');
   await expect(connection).not.toHaveClass(/\bok\b/);
   await expect(translate).toBeDisabled();
   await setPopupHealth(page, 'healthy');
@@ -158,7 +154,7 @@ test('built popup requires both successful health and a configured provider', as
 
 test('failed offline actions stay visible across reconnect polling and never enable Translate', async ({ page }) => {
   await openPopupFixture(page, 'offline');
-  await expect(page.locator('#connection')).toContainText('offline');
+  await expect(page.locator('#connection')).toContainText("Can't reach the local service");
   await page.evaluate(() => { (window as unknown as { popupFixture: PopupFixtureState }).popupFixture.failAction = 'oit:reader'; });
   await page.locator('#reader').click();
   await expect(page.locator('#error')).toHaveText('The local service is unavailable for this action.');
@@ -166,53 +162,28 @@ test('failed offline actions stay visible across reconnect polling and never ena
   await expect(page.locator('#translate')).toBeDisabled();
   await page.clock.runFor(6000);
   await expect(page.locator('#error')).toHaveText('The local service is unavailable for this action.');
-  await expect(page.locator('#connection')).toContainText('offline');
+  await expect(page.locator('#connection')).toContainText("Can't reach the local service");
   await expect(page.locator('#connection')).not.toHaveClass(/\bok\b/);
   await expect(page.locator('#translate')).toBeDisabled();
 });
 
-test('built extension popup and settings offer agent setup with a clipboard fallback', async ({ page }) => {
-  await page.addInitScript(() => {
-    const state = window as unknown as { chrome: unknown; copiedPrompt?: string; blockCopy?: boolean };
-    state.chrome = {
-      tabs: { query: async () => [{ id: 1 }] },
-      storage: { local: { get: async () => ({}), set: async () => {} } },
-      runtime: {
-        openOptionsPage: async () => {},
-        sendMessage: async (message: { type: string }) => message.type === 'oit:health'
-          ? { error: 'The local service is unavailable' }
-          : message.type === 'oit:tab-status' ? { state: 'idle' } : {},
-      },
-    };
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-      writeText: async (text: string) => {
-        if (state.blockCopy) throw new DOMException('Blocked', 'NotAllowedError');
-        state.copiedPrompt = text;
-      },
-    } });
-  });
+test('a first-run popup links the setup guide and the settings page shows its form directly', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/ui.css', async route => route.fulfill({ contentType: 'text/css', body: await readFile(resolve('apps/extension/dist/ui.css'), 'utf8') }));
-  for (const name of ['popup', 'options']) {
-    const html = (await readFile(resolve(`apps/extension/dist/${name}.html`), 'utf8')).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
-    await page.route(`**/extension-${name}-fixture`, route => route.fulfill({ contentType: 'text/html', body: html }));
-    await page.goto(`/extension-${name}-fixture`);
-    await page.addScriptTag({ path: resolve(`apps/extension/dist/${name}.js`) });
-    if (name === 'popup') await expect(page.locator('#connection')).toContainText('Copy for your agent');
-    else await expect(page.locator('.manual-settings')).not.toHaveAttribute('open');
-    await page.getByRole('button', { name: 'Copy for your agent', exact: true }).click();
-    await expect(page.locator('#agent-copy-status')).toContainText('Copied');
-    const copied = await page.evaluate(() => (window as unknown as { copiedPrompt: string }).copiedPrompt);
-    expect(copied).toContain('https://github.com/Syndr0/open-immersive-translator');
-    expect(copied).toContain('apps/extension/dist');
-    expect(copied).toContain('do not hand me terminal commands');
-    await page.evaluate(() => { (window as unknown as { blockCopy: boolean }).blockCopy = true; });
-    await page.getByRole('button', { name: 'Copy for your agent', exact: true }).click();
-    const field = page.getByRole('textbox', { name: 'Website setup request for your agent' });
-    await expect(field).toBeVisible();
-    expect(await field.evaluate((element: HTMLTextAreaElement) => element.selectionStart === 0 && element.selectionEnd === element.value.length)).toBe(true);
-    await expect(page.locator('#agent-copy-status')).toContainText('Copy the selected text');
-  }
+  await openPopupFixture(page, 'offline');
+  await expect(page.locator('#connection')).toHaveText("Can't reach the local service (127.0.0.1:8787)");
+  await expect(page.locator('#service-offline')).toBeVisible();
+  const guide = page.getByRole('link', { name: 'First time? Follow the setup guide ↗' });
+  await expect(guide).toHaveAttribute('href', 'https://github.com/Syndr0/open-immersive-translator/blob/main/docs/setup.md');
+  await expect(guide).toHaveAttribute('target', '_blank');
+  await expect(page.locator('textarea')).toHaveCount(0);
+
+  const html = (await readFile(resolve('apps/extension/dist/options.html'), 'utf8')).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
+  await page.route('**/extension-options-fixture', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.goto('/extension-options-fixture');
+  await page.addScriptTag({ path: resolve('apps/extension/dist/options.js') });
+  await expect(page.getByLabel('Translation server')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save' })).toBeVisible();
+  await expect(page.locator('textarea')).toHaveCount(0);
   expect(errors).toEqual([]);
 });

@@ -4,10 +4,6 @@ You can attach a document to Codex or another local coding agent and say:
 
 > Use Open Immersive Translator to translate this document into Simplified Chinese. Return a bilingual HTML file, Markdown, a short preview and a link to the reading workspace. Use your own model to translate if I have not selected a separate translation provider. Keep code, formulas and links unchanged, and tell me if any part could not be translated.
 
-The reader's **Copy for your agent** actions prepare a fuller request for website setup, provider setup or document translation. They work in Chinese and English. The browser copies text only; it does not execute installation commands or send a file to an agent. Paste the request into your agent and attach the document there. If a document is already open in the reader, its request includes the local document ID and chosen target language so it can be reused.
-
-![Copy website setup instructions for your agent](images/agent-setup.png)
-
 Two document workflows are supported:
 
 - **Agent translation:** the agent reads protected document blocks, translates them with its own model, saves the validated translations and exports the result. No separate translation API key or local model download is required. Your agent's normal access and usage terms still apply.

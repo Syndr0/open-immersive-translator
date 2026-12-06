@@ -2,21 +2,21 @@
 
 Read websites and documents with the original text and translation side by side.
 
-## Install with Codex
+## Install
 
-Copy and paste this into Codex. It will set up the environment and start the app for you:
+Requirements: Node.js **22.22.2+** and npm.
 
-```text
-Install https://github.com/Syndr0/open-immersive-translator for me.
-Reuse an existing checkout or clone it, and preserve my files and settings.
-Read AGENTS.md if present, docs/setup.md and docs/agent-service.md.
-Install the required environment and dependencies, build and start the app.
-Reuse a working provider; otherwise use the free Google web translation option.
-Verify a real translation and that documents and the extension share the backend.
-Open the document reader and guide me through loading the Chrome extension.
-Keep credentials on the backend. Ask before paid services or model downloads.
+```sh
+git clone https://github.com/Syndr0/open-immersive-translator.git
+cd open-immersive-translator
+npm ci
+cp -n .env.example .env
+npm run build
+npm start
 ```
+
+Open **http://127.0.0.1:8787** for documents. For websites, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select `apps/extension/dist`. Next time, run `npm start` in the project folder to start the app again.
 
 Once installed, choose a language and upload a document, or click **Translate** on a website.
 
-The free Google option needs no API key or local model. It sends text to Google and uses an unofficial service whose availability can change.
+The free Google option needs no API key or local model. It sends text to Google and uses an unofficial service whose availability can change. To use another translation service, see [setup](docs/setup.md).

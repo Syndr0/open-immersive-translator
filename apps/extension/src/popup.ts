@@ -1,6 +1,5 @@
 import { defaults, type Settings } from './settings';
 import type { PageStatus } from './engine';
-import { bindAgentHelp } from './agent-help';
 import { popupLocale, popupStrings, type PopupStrings } from './popup-strings';
 import { hasReachedService, serviceHost, serviceState, START_COMMAND, type Health, type ServiceState } from './service-state';
 
@@ -11,7 +10,6 @@ document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
 type TextKey = { [K in keyof PopupStrings]: PopupStrings[K] extends string ? K : never }[keyof PopupStrings];
 for (const node of document.querySelectorAll<HTMLElement>('[data-i18n]')) node.textContent = t[node.dataset.i18n as TextKey] ?? node.textContent;
 for (const node of document.querySelectorAll<HTMLElement>('[data-i18n-label]')) node.setAttribute('aria-label', t[node.dataset.i18nLabel as TextKey] ?? node.getAttribute('aria-label') ?? '');
-bindAgentHelp(locale, { copied: t.agentCopied, select: t.agentSelect });
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id)! as T;
 const language = element<HTMLSelectElement>('language');
@@ -19,15 +17,11 @@ const translate = element<HTMLButtonElement>('translate');
 const error = element('error');
 const connection = element('connection');
 const status = element('status');
-const agentHelp = element('agent-help');
-const stopped = element('service-stopped');
+const offline = element('service-offline');
 const stoppedStatus = element('stopped-status');
 const retry = element<HTMLButtonElement>('retry');
 const copyStart = element<HTMLButtonElement>('copy-start');
-const setupAgain = element<HTMLDetailsElement>('setup-again');
-// Where the agent setup section lives when it is the main action.
-const agentHome = document.createComment('agent-help');
-agentHelp.before(agentHome);
+const setupGuide = element('setup-guide');
 let tabId: number | undefined;
 let host = serviceHost(defaults.backendUrl);
 let serviceReady = false;
@@ -60,15 +54,11 @@ function render(state: ServiceState, health: Health | undefined): void {
   connection.classList.toggle('ok', serviceReady);
   connection.textContent = state === 'ready'
     ? health?.provider?.kind === 'demo' ? t.demo : `${health?.provider?.kind ?? t.localServer} · ${health?.provider?.model ?? t.connected}`
-    : state === 'needs-provider' ? t.needsProvider : state === 'stopped' ? t.stopped(host) : t.notSetUp;
-  stopped.hidden = state !== 'stopped';
-  if (state === 'stopped') {
-    if (agentHelp.parentElement !== setupAgain) setupAgain.append(agentHelp);
-  } else {
-    if (agentHelp.parentElement === setupAgain) agentHome.after(agentHelp);
-    stoppedStatus.textContent = '';
-  }
-  agentHelp.hidden = state === 'ready';
+    : state === 'needs-provider' ? t.needsProvider : state === 'stopped' ? t.stopped(host) : t.notSetUp(host);
+  // Both offline states need the service started; only a first run also needs the setup guide.
+  offline.hidden = state !== 'stopped' && state !== 'not-set-up';
+  setupGuide.hidden = state !== 'not-set-up';
+  if (offline.hidden) stoppedStatus.textContent = '';
   updateTranslate();
 }
 
@@ -125,7 +115,8 @@ retry.addEventListener('click', () => { void (async () => {
   retry.textContent = t.retrying;
   stoppedStatus.textContent = '';
   try {
-    if (await updateConnection() === 'stopped') stoppedStatus.textContent = t.stillStopped(host);
+    const state = await updateConnection();
+    if (state === 'stopped' || state === 'not-set-up') stoppedStatus.textContent = t.stillStopped(host);
     else { await updateStatus().catch(() => {}); await updateLauncher().catch(() => {}); }
   } finally {
     retry.disabled = false;

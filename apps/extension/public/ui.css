@@ -63,32 +63,20 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .pill svg { flex-shrink: 0; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .text-button { min-height: 32px; padding: 0 8px; color: var(--oit-muted); font-size: 13px; font-weight: 600; }
 .text-button:hover { color: var(--oit-text); background: var(--oit-hover); }
-.agent-help { margin: 16px 0 0; padding: 16px 0 0; border-top: 1px solid var(--oit-border); }
-.agent-help h2 { margin: 0; font-size: 15px; font-weight: 800; }
-.agent-help p:empty { display: none; }
-.agent-help p { margin: 8px 0 0; color: var(--oit-muted); font-size: 13px; }
-.agent-help details { margin-top: 12px; }
-summary { cursor: pointer; color: var(--oit-muted); font-size: 13px; font-weight: 600; }
-summary:hover { color: var(--oit-text); }
-.agent-help textarea { display: block; width: 100%; margin-top: 8px; padding: 10px 12px; resize: vertical; border: 1px solid var(--oit-border-strong); border-radius: 12px; background: var(--oit-background); color: var(--oit-muted); font: 13px/1.5 inherit; font-family: inherit; }
-.service-stopped { margin: 12px 0 0; }
-.service-stopped p { margin: 0; color: var(--oit-muted); font-size: 13px; }
-.service-stopped p:empty { display: none; }
-.service-stopped .note { margin-top: 8px; }
+.service-offline { margin: 12px 0 0; }
+.service-offline p { margin: 0; color: var(--oit-muted); font-size: 13px; }
+.service-offline p:empty { display: none; }
+.service-offline .note { margin-top: 8px; }
+.guide-link { display: inline-block; margin-top: 12px; color: var(--oit-muted); font-size: 13px; font-weight: 600; text-decoration: none; }
+.guide-link:hover { color: var(--oit-text); text-decoration: underline; }
 .command { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 4px 4px 4px 14px; border: 1px solid var(--oit-border-strong); border-radius: 9999px; background: var(--oit-surface); }
 .command code { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 600 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: all; }
 .command .text-button { flex-shrink: 0; color: var(--oit-text); }
-#setup-again { margin-top: 12px; }
-#setup-again .agent-help { margin: 0; padding: 8px 0 0; border-top: 0; }
-#setup-again .agent-help h2 { display: none; }
-#setup-again .agent-help .secondary { margin-top: 0; }
 .options { max-width: 600px; margin: 0 auto; padding: 24px 16px 48px; }
 .options header { padding: 0 0 8px; }
 .options header h1 { font-size: 20px; }
 .options main { padding: 0; }
-.options .agent-help { border-top: 0; padding-top: 0; }
-.manual-settings { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--oit-border); }
-.manual-settings > summary { font-size: 15px; }
+.manual-settings { margin-top: 8px; }
 .help { margin: 6px 0 0; color: var(--oit-muted); font-size: 13px; }
 .options form .primary { margin-top: 24px; width: auto; }
 #message { color: var(--oit-muted); font-size: 13px; }

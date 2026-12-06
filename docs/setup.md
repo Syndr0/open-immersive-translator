@@ -8,7 +8,7 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 
 - **Websites:** use a small edge button that toggles translation and the original page, can be dragged or hidden, show completed paragraphs progressively in the page's typography, retain the original page, and handle newly inserted content.
 - **Interface:** switch between Chinese and English with the **中 / EN** control. Your choice is saved separately from the document translation language.
-- **Agent help:** select **Copy for your agent** for guided website/provider setup, or attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
+- **Agent help:** attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
 - **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
 - **Providers:** free Google web translation without a key, Google Cloud Translation, local Ollama, an installed Codex CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
 - **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
@@ -16,11 +16,9 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 
 Documents are reflowed into a bilingual reading view, not redrawn at the original PDF coordinates. Parser and translation quality depend on the chosen engines; for papers, an LLM provider (Codex or a 7B+ local model) handles terminology better than the free Google endpoint. See [architecture and limits](architecture.md).
 
-## Start with your agent
+## Translate documents with your agent
 
-In the reader, choose **Website translation → Copy for your agent**, then paste the request into Codex or another coding agent. Your agent handles installation, starts the service and prepares the extension. The command-line instructions below remain available for manual setup.
-
-For documents, attach your file to the agent and ask: **“Use Open Immersive Translator to translate this into Chinese and show me the bilingual output.”** The reader's document-agent request also includes the current file and target language. See the [agent service setup and workflow](agent-service.md).
+Attach your file to the agent and ask: **“Use Open Immersive Translator to translate this into Chinese and show me the bilingual output.”** See the [agent service setup and workflow](agent-service.md).
 
 ## Quick start
 
@@ -145,7 +143,6 @@ apps/extension    Manifest V3 Chrome extension
 services/api      Local upload, parse, job, edit and export API
 services/agent    Local MCP document tools for coding agents
 packages/core     Shared broker, provider adapters and cache
-packages/agent-prompts Shared Chinese/English requests copied by reader and extension
 workers           Optional document recognition adapter
 tests             Browser integration tests
 ```

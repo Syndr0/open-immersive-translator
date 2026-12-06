@@ -4,11 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
-import { buildAgentPrompt } from '@oit/agent-prompts';
 
 const bundle = (await build({ entryPoints: [fileURLToPath(new URL('../src/popup.ts', import.meta.url))], bundle: true, write: false, platform: 'browser', format: 'iife' })).outputFiles[0]!.text;
 const html = (await readFile(new URL('../public/popup.html', import.meta.url), 'utf8')).replace(/<script[^>]*><\/script>/, '');
 const ready = { ok: true, provider: { configured: true, kind: 'ollama', model: 'qwen' } };
+const guide = 'https://github.com/Syndr0/open-immersive-translator/blob/main/docs/setup.md';
 
 interface Options { reachedBefore?: boolean; online?: boolean; uiLanguage?: string; clipboard?: 'ok' | 'denied' }
 
@@ -44,31 +44,31 @@ function popup(t: TestContext, options: Options = {}) {
   return { dom, document, $, until, visible, state, copied, local };
 }
 
-test('set up before but stopped: start command and Retry, agent setup collapsed', async t => {
-  const { $, until, visible } = popup(t, { reachedBefore: true });
-  await until(() => !$('service-stopped').hidden);
+test('set up before but stopped: start command and Retry, no setup guide', async t => {
+  const { document, $, until, visible } = popup(t, { reachedBefore: true });
+  await until(() => !$('service-offline').hidden);
   assert.equal($('connection').textContent, "Local service isn't running (127.0.0.1:8787)");
   assert.equal($('start-command').textContent, 'npm start');
   assert.ok(visible('retry'));
-  // The agent prompt is still there, but inside a closed "Set it up" disclosure.
-  assert.equal($('agent-help').parentElement, $('setup-again'));
-  assert.equal($<HTMLDetailsElement>('setup-again').open, false);
-  assert.ok(visible('copy-agent'));
+  assert.equal(visible('setup-guide'), false);
   assert.equal($<HTMLButtonElement>('translate').disabled, true);
+  // Nothing in the popup offers an agent request any more.
+  assert.equal(document.querySelector('#copy-agent, #agent-help, textarea'), null);
 });
 
-test('never set up: the agent setup flow stays the main action', async t => {
+test('never set up: start command and Retry, plus the setup guide', async t => {
   const { $, until, visible, state } = popup(t);
-  await until(() => state.healthChecks > 0 && !$('agent-help').hidden);
-  assert.equal($('connection').textContent, 'Translation service offline · Use Copy for your agent below');
-  assert.equal($('service-stopped').hidden, true);
-  assert.notEqual($('agent-help').parentElement, $('setup-again'));
-  assert.ok(visible('copy-agent'));
+  await until(() => state.healthChecks > 0 && !$('service-offline').hidden);
+  assert.equal($('connection').textContent, "Can't reach the local service (127.0.0.1:8787)");
+  assert.ok(visible('retry'));
+  assert.ok(visible('setup-guide'));
+  assert.equal($<HTMLAnchorElement>('setup-guide').href, guide);
+  assert.equal($<HTMLAnchorElement>('setup-guide').target, '_blank');
 });
 
 test('Retry reports a still-stopped service, then switches to the normal popup once it answers', async t => {
-  const { $, until, visible, state } = popup(t, { reachedBefore: true });
-  await until(() => !$('service-stopped').hidden);
+  const { $, until, state } = popup(t, { reachedBefore: true });
+  await until(() => !$('service-offline').hidden);
   $('retry').click();
   await until(() => $('stopped-status').textContent !== '');
   assert.equal($('stopped-status').textContent, 'Still not reachable at 127.0.0.1:8787. Start the service, then retry.');
@@ -77,41 +77,42 @@ test('Retry reports a still-stopped service, then switches to the normal popup o
   $('retry').click();
   await until(() => $('connection').classList.contains('ok'));
   assert.equal($('connection').textContent, 'ollama · qwen');
-  assert.equal($('service-stopped').hidden, true);
-  assert.equal(visible('agent-help'), false);
-  // Back in its usual place should the service need setup again later.
-  assert.notEqual($('agent-help').parentElement, $('setup-again'));
+  assert.equal($('service-offline').hidden, true);
   assert.equal($<HTMLButtonElement>('translate').disabled, false);
 });
 
-test('copy buttons copy the start command and the agent setup request', async t => {
+test('Retry works the same on a first run', async t => {
+  const { $, until, state } = popup(t);
+  await until(() => !$('service-offline').hidden);
+  state.online = true;
+  $('retry').click();
+  await until(() => $('connection').classList.contains('ok'));
+  assert.equal($('service-offline').hidden, true);
+});
+
+test('the copy button copies the start command', async t => {
   const { $, until, copied } = popup(t, { reachedBefore: true });
-  await until(() => !$('service-stopped').hidden);
+  await until(() => !$('service-offline').hidden);
   $('copy-start').click();
   await until(() => $('copy-start').textContent === 'Copied');
   assert.deepEqual(copied, ['npm start']);
   assert.equal($('stopped-status').textContent, 'Copied. Run it in a terminal in the project folder, then retry.');
-  $('copy-agent').click();
-  await until(() => copied.length === 2);
-  assert.equal(copied[1], buildAgentPrompt({ kind: 'website', locale: 'en' }));
 });
 
 test('a denied clipboard selects the start command instead', async t => {
   const { dom, $, until } = popup(t, { reachedBefore: true, clipboard: 'denied' });
-  await until(() => !$('service-stopped').hidden);
+  await until(() => !$('service-offline').hidden);
   $('copy-start').click();
   await until(() => $('stopped-status').textContent === 'Select the command and copy it.');
   assert.equal(dom.window.getSelection()?.toString(), 'npm start');
 });
 
-test('a Chinese browser gets Chinese popup text and a Chinese agent request', async t => {
-  const { document, $, until, copied } = popup(t, { reachedBefore: true, uiLanguage: 'zh-CN' });
-  await until(() => !$('service-stopped').hidden);
+test('a Chinese browser gets Chinese popup text', async t => {
+  const { document, $, until } = popup(t, { uiLanguage: 'zh-CN' });
+  await until(() => !$('service-offline').hidden);
   assert.equal(document.documentElement.lang, 'zh-CN');
-  assert.equal($('connection').textContent, '本地服务未运行（127.0.0.1:8787）');
+  assert.equal($('connection').textContent, '无法连接本地服务（127.0.0.1:8787）');
+  assert.equal($('setup-guide').textContent, '第一次使用？查看安装指南 ↗');
   assert.equal($('retry').textContent, '重新连接');
   assert.equal($('translate').textContent, '翻译此页面');
-  $('copy-agent').click();
-  await until(() => copied.length === 1);
-  assert.equal(copied[0], buildAgentPrompt({ kind: 'website', locale: 'zh' }));
 });
