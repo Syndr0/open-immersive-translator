@@ -12,6 +12,19 @@ const record: DocumentRecord = {
   translations: { 'zh-Hans': { targetLanguage: 'zh-Hans', units: { p: '我们使用 $a \\leq b \\tag{5.6}$，对任意 $a$ 成立。' } } },
 };
 
+test('Markdown bold and escapes in a block export as HTML formatting, and stay Markdown in Markdown', () => {
+  const bold: DocumentRecord = {
+    document: { ...record.document, blocks: [{ id: 'q', type: 'paragraph', text: '**RQ1: Efficacy.** We use search\\_method.' }, { id: 'a', type: 'paragraph', text: 'By [A. Author](https://orcid.org/1?a=1&b=2).' }] },
+    translations: { 'zh-Hans': { targetLanguage: 'zh-Hans', units: { q: '**RQ1：效能。** 我们使用 search\\_method。', a: '作者 [A. Author](https://orcid.org/1?a=1&b=2)。' } } },
+  };
+  const html = exportDocument(bold, 'zh-Hans', 'html', 'bilingual');
+  assert.match(html, /By <a href="https:\/\/orcid\.org\/1\?a=1&amp;b=2">A\. Author<\/a>\./);
+  assert.match(html, /<strong>RQ1: Efficacy\.<\/strong> We use search_method\./);
+  assert.match(html, /<strong>RQ1：效能。<\/strong> 我们使用 search_method。/);
+  assert.doesNotMatch(html, /\*\*/);
+  assert.match(exportDocument(bold, 'zh-Hans', 'md', 'bilingual'), /\*\*RQ1: Efficacy\.\*\* We use search\\_method\./);
+});
+
 test('a numbered equation left inline exports as display math, with no KaTeX error', () => {
   const html = exportDocument(record, 'zh-Hans', 'html', 'bilingual');
   assert.doesNotMatch(html, /katex-error|ParseError/);

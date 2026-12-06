@@ -87,6 +87,77 @@ export function splitMath(text: string): InlinePart[] {
   return parts;
 }
 
+export type RichPart = InlinePart & { strong?: boolean; em?: boolean; href?: string };
+type Delimiter = { kind: 'delimiter'; value: '*' | '**'; open: boolean; close: boolean; matched?: 'open' | 'close' };
+const ESCAPABLE = /[!-/:-@[-`{-~]/;
+const WORD = /[\p{L}\p{N}]/u;
+/** `[text](url)`, for web and mail addresses only. */
+const LINK = /^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/i;
+const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+
+/**
+ * Splits prose for display. Parsers write the PDF's bold as Markdown `**…**`, italic as
+ * `*…*` and links as `[text](url)`, and escape punctuation (`\*`, `\_`, `\~`); these become
+ * formatting, links and plain characters. A formula counts as one character, so bold text
+ * may hold math. A `*` without a partner stays as written, and a single `*` inside a word
+ * (`5*3*2`) is not italic.
+ */
+export function splitRich(text: string): RichPart[] {
+  const parts = splitMath(text);
+  const tokens: Array<InlinePart | Delimiter> = [];
+  parts.forEach((part, index) => {
+    if (part.kind === 'math') { tokens.push(part); return; }
+    const value = part.value;
+    // Next to a formula counts as next to a character; the ends of the text as space.
+    const charAt = (i: number) => i >= 0 && i < value.length ? value[i]! : (i < 0 ? index > 0 : index < parts.length - 1) ? 'x' : ' ';
+    let plain = '';
+    const flush = () => { if (plain) tokens.push({ kind: 'text', value: plain }); plain = ''; };
+    for (let i = 0; i < value.length;) {
+      if (value[i] === '\\' && ESCAPABLE.test(value[i + 1] ?? '')) { plain += value[i + 1]; i += 2; continue; }
+      const link = value[i] === '[' ? LINK.exec(value.slice(i)) : null;
+      if (link) { flush(); tokens.push({ kind: 'text', value: unescape(link[1]!), href: link[2]! } as RichPart); i += link[0].length; continue; }
+      if (value[i] !== '*') { plain += value[i]; i++; continue; }
+      let end = i;
+      while (value[end] === '*') end++;
+      const run = end - i, before = charAt(i - 1), after = charAt(end);
+      if (run > 3) { plain += value.slice(i, end); i = end; continue; }
+      const open = !/\s/.test(after), close = !/\s/.test(before);
+      flush();
+      const pieces: Array<'*' | '**'> = run === 3 ? (open && !close ? ['**', '*'] : ['*', '**']) : [run === 2 ? '**' : '*'];
+      for (const piece of pieces) tokens.push({ kind: 'delimiter', value: piece, open: open && (piece === '**' || !WORD.test(before)), close: close && (piece === '**' || !WORD.test(after)) });
+      i = end;
+    }
+    flush();
+  });
+  // Each closer takes the nearest open delimiter of its kind; openers left inside stay literal.
+  const stack: Delimiter[] = [];
+  for (const token of tokens) {
+    if (token.kind !== 'delimiter') continue;
+    if (token.close) {
+      let at = stack.length - 1;
+      while (at >= 0 && stack[at]!.value !== token.value) at--;
+      if (at >= 0) { stack[at]!.matched = 'open'; token.matched = 'close'; stack.length = at; continue; }
+    }
+    if (token.open) stack.push(token);
+  }
+  const output: RichPart[] = [];
+  let strong = 0, em = 0;
+  for (const token of tokens) {
+    if (token.kind === 'delimiter' && token.matched) {
+      const step = token.matched === 'open' ? 1 : -1;
+      if (token.value === '**') strong += step; else em += step;
+      continue;
+    }
+    const part: RichPart = token.kind === 'delimiter' ? { kind: 'text', value: token.value } : { ...token };
+    if (strong) part.strong = true;
+    if (em) part.em = true;
+    const previous = output.at(-1);
+    if (part.kind === 'text' && previous?.kind === 'text' && !part.href && !previous.href && !previous.strong === !part.strong && !previous.em === !part.em) previous.value += part.value;
+    else output.push(part);
+  }
+  return output;
+}
+
 /**
  * Prose for Markdown: numbered equations kept inline become `$$…$$` so renderers show them
  * as display math, and every formula gets the same repairs the reader applies.
