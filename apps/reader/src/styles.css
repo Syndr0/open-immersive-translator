@@ -159,6 +159,10 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .document-warnings ul { margin: 8px 0 0; padding-left: 20px; line-height: 1.6; }
 
 .reading-layout { display: flex; }
+/* Full screen shows the document alone; its toolbar stays at the top so full screen can be left. */
+.reader-card:fullscreen { overflow-y: auto; background: var(--bg); }
+.reader-card:fullscreen .translation-toolbar { position: sticky; top: 0; z-index: 10; padding-top: 12px; background: var(--bg-backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.reader-card:fullscreen .original-preview iframe { top: 76px; height: calc(100vh - 92px); }
 .original-preview { width: 50%; min-width: 0; padding: 16px; border-right: 1px solid var(--border); }
 .original-preview iframe { position: sticky; top: 69px; width: 100%; height: calc(100vh - 85px); border: 1px solid var(--border); border-radius: 12px; background: var(--bg-subtle); }
 .paper { width: 100%; min-width: 0; max-width: 880px; margin: 0 auto; padding: 32px 48px 96px; }

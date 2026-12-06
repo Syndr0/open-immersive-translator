@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, Check, Columns2, FileText, Languages, LoaderCircle,
+  AlertCircle, ArrowDownToLine, Check, Columns2, FileText, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, Plus, Printer, RefreshCw, Trash2, Upload, X,
 } from 'lucide-react';
 import {
@@ -8,6 +8,7 @@ import {
   type TranslationJob, MAX_UPLOAD_BYTES, isAborted, jsonOptions, readRecentIds,
   request, wait, writeRecentIds,
 } from './api';
+import { BrandMark } from './brand-mark';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
 import { Menu } from './menu';
@@ -46,6 +47,8 @@ function ReaderApp() {
   const [original, setOriginal] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const readerCard = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const epoch = useRef(0);
   const actionController = useRef<AbortController | null>(null);
@@ -133,6 +136,19 @@ function ReaderApp() {
   useEffect(() => {
     globalThis.document.title = document ? `${document.name} - ${t('appName')}` : t('appName');
   }, [document, t]);
+
+  // Escape, or the document closing, also leaves full screen; follow the browser's state.
+  useEffect(() => {
+    const update = () => setFullscreen(!!readerCard.current && globalThis.document.fullscreenElement === readerCard.current);
+    globalThis.document.addEventListener('fullscreenchange', update);
+    return () => globalThis.document.removeEventListener('fullscreenchange', update);
+  }, []);
+  async function toggleFullscreen() {
+    try {
+      if (globalThis.document.fullscreenElement) await globalThis.document.exitFullscreen();
+      else await readerCard.current?.requestFullscreen();
+    } catch { /* A browser may refuse full screen; the reader simply stays as it is. */ }
+  }
 
 
   function remember(next: ReadingDocument) {
@@ -317,6 +333,8 @@ function ReaderApp() {
   const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
   const totalCount = document?.blocks.filter(isTranslatable).length ?? 0;
   const running = isRunning(job);
+  // Once every block is translated there is nothing left for the button to do.
+  const complete = !!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount;
   const pendingFormulas = document?.blocks.filter(isPendingFormula).length ?? 0;
   const progress = job?.total ? Math.min(100, Math.round(job.completed / job.total * 100)) : 0;
   const offline = !health && !healthLoading;
@@ -327,7 +345,7 @@ function ReaderApp() {
       <input ref={fileInput} className="visually-hidden" type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
       <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
-        <a className="brand" href="/" aria-label={t('home')}><Languages size={26} strokeWidth={2} /></a>
+        <a className="brand" href="/" aria-label={t('home')}><BrandMark size={28} /></a>
         <nav className="nav">
           <button className="nav-item active" aria-current={document || busy ? undefined : 'page'} onClick={showImport}><FileText size={22} /><span>{t('documents')}</span></button>
         </nav>
@@ -377,14 +395,14 @@ function ReaderApp() {
           ) : busy ? (
             <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{busy === 'upload' ? t('preparingDocument') : t('openingDocument')}</span></section>
           ) : document && (
-            <section className="reader-card">
+            <section ref={readerCard} className="reader-card">
               <div className="document-toolbar">
                 <div className="document-title">
                   <h2 title={document.name}>{document.name}</h2>
                 </div>
                 {running
                   ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                  : <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
+                  : !complete && <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
               </div>
               <div className="translation-toolbar">
                 <div className="language-group">
@@ -400,6 +418,7 @@ function ReaderApp() {
                     {(close) => (['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
                   </Menu>
                   <button className="icon-button" disabled={running} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => window.print()}><Printer size={17} /></button>
+                  {globalThis.document.fullscreenEnabled && <button className="icon-button" aria-label={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} title={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>}
                 </div>
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}

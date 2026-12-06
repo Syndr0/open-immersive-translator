@@ -14,6 +14,8 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await expect(page.getByRole('heading', { name: 'reading-notes.md' })).toBeVisible();
   await page.getByRole('button', { name: 'Translate document', exact: true }).click();
   await expect(page.getByText('Translation complete. You can edit any translated paragraph before exporting.')).toBeVisible();
+  // A finished translation leaves nothing for the Translate button to do.
+  await expect(page.getByRole('button', { name: /^Translate (again|document)$/ })).toHaveCount(0);
   await expect(page.locator('.translated-content').first()).toContainText('[Demo');
   await expect(page.locator('.block-code')).toContainText('const untouched = 42;');
   await expect(page.locator('.block-code .translated-content')).toHaveCount(0);
@@ -38,6 +40,12 @@ test('import, translate, edit, persist and export a bilingual document', async (
   expect(html).toContain('人工编辑');
   expect(html).toContain('E=mc^2');
   expect(html).not.toContain('<script');
+
+  // Full screen shows the document alone, and the same button leaves it.
+  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains('reader-card') ?? false)).toBe(true);
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
 
   await page.emulateMedia({ media: 'print' });
   await expect(page.locator('.sidebar')).toBeHidden();
