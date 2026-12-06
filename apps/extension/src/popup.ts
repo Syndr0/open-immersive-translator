@@ -1,15 +1,25 @@
 import { defaults, type Settings } from './settings';
 import type { PageStatus } from './engine';
-import { popupLocale, popupStrings, type PopupStrings } from './popup-strings';
+import { popupLocale, popupStrings, type InterfaceLanguage, type PopupStrings } from './popup-strings';
 import { hasReachedService, serviceHost, serviceState, START_COMMAND, type Health, type ServiceState } from './service-state';
 
-const uiLanguage = globalThis.chrome?.i18n?.getUILanguage?.() ?? navigator.language;
-const locale = popupLocale(uiLanguage);
-const t = popupStrings(uiLanguage);
-document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
 type TextKey = { [K in keyof PopupStrings]: PopupStrings[K] extends string ? K : never }[keyof PopupStrings];
-for (const node of document.querySelectorAll<HTMLElement>('[data-i18n]')) node.textContent = t[node.dataset.i18n as TextKey] ?? node.textContent;
-for (const node of document.querySelectorAll<HTMLElement>('[data-i18n-label]')) node.setAttribute('aria-label', t[node.dataset.i18nLabel as TextKey] ?? node.getAttribute('aria-label') ?? '');
+/** The popup's own 中/EN choice, kept apart from the settings the options page rewrites. */
+const LANGUAGE_KEY = 'interfaceLanguage';
+let locale: InterfaceLanguage = 'en';
+let t: PopupStrings = popupStrings('en');
+function applyStrings(next: InterfaceLanguage): void {
+  locale = next;
+  t = popupStrings(next);
+  document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en';
+  for (const node of document.querySelectorAll<HTMLElement>('[data-i18n]')) node.textContent = t[node.dataset.i18n as TextKey] ?? node.textContent;
+  for (const node of document.querySelectorAll<HTMLElement>('[data-i18n-label]')) node.setAttribute('aria-label', t[node.dataset.i18nLabel as TextKey] ?? node.getAttribute('aria-label') ?? '');
+  document.getElementById('ui-language')?.setAttribute('aria-checked', String(next === 'zh'));
+  const knob = document.getElementById('ui-language-knob');
+  if (knob) { knob.textContent = next === 'zh' ? '中' : 'EN'; knob.lang = next === 'zh' ? 'zh-CN' : 'en'; knob.classList.toggle('end', next === 'en'); }
+}
+// Chrome's language until a stored choice is read, so the first paint is already right for most.
+applyStrings(popupLocale(globalThis.chrome?.i18n?.getUILanguage?.() ?? navigator.language));
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id)! as T;
 const language = element<HTMLSelectElement>('language');
@@ -59,7 +69,10 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', tex
   return value;
 };
 
+let lastState: ServiceState | undefined;
+let lastHealth: Health | undefined;
 function render(state: ServiceState, health: Health | undefined): void {
+  lastState = state; lastHealth = health;
   serviceReady = state === 'ready';
   connection.classList.toggle('ok', serviceReady);
   const kind = health?.provider?.kind;
@@ -150,6 +163,20 @@ async function switchService(choice: { kind: string; model?: string }): Promise<
     for (const item of serviceMenu.querySelectorAll('button')) item.disabled = false;
   }
 }
+function setLanguage(next: InterfaceLanguage, save: boolean): void {
+  applyStrings(next);
+  if (lastState) render(lastState, lastHealth);
+  closeServiceMenu();
+  void updateStatus().catch(() => {});
+  if (save) void Promise.resolve(globalThis.chrome?.storage?.local?.set?.({ [LANGUAGE_KEY]: next })).catch(() => {});
+}
+let languageChosen = false;
+element('ui-language').addEventListener('click', () => { languageChosen = true; setLanguage(locale === 'zh' ? 'en' : 'zh', true); });
+void Promise.resolve(globalThis.chrome?.storage?.local?.get?.(LANGUAGE_KEY)).then(stored => {
+  const value = (stored as Record<string, unknown> | undefined)?.[LANGUAGE_KEY];
+  if (!languageChosen && (value === 'en' || value === 'zh') && value !== locale) setLanguage(value, false);
+}).catch(() => {});
+
 service.addEventListener('click', () => { if (serviceMenu.hidden) void openServiceMenu(); else closeServiceMenu(); });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !serviceMenu.hidden) { event.preventDefault(); closeServiceMenu(); service.focus(); }

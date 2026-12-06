@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDownToLine, Check, Columns2, FileText, LoaderCircle, Maximize, Minimize,
-  Menu as MenuIcon, Plus, Printer, RefreshCw, Trash2, Upload, X,
+  Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Trash2, Upload, X,
 } from 'lucide-react';
 import {
   type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
@@ -9,11 +9,13 @@ import {
   request, wait, writeRecentIds,
 } from './api';
 import { BrandMark } from './brand-mark';
+import { ThemeGlyph, useTheme } from './theme';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
 import { Menu } from './menu';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
+import { Segmented } from './segmented';
 import { type Mode, ReadingBlock } from './reading-block';
 import { isPendingFormula, isTranslatable } from '@oit/core/document';
 
@@ -27,9 +29,14 @@ const languageName = (value: string) => LANGUAGES.find(([code]) => code === valu
 const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running'].includes(job.status);
 const summarize = ({ id, name, format, pageCount, blocks, createdAt }: ReadingDocument): DocumentSummary => ({ id, name, format, pageCount, blockCount: blocks.length, createdAt });
 const documentPath = (id: string, language: string) => `/api/documents/${encodeURIComponent(id)}?targetLanguage=${encodeURIComponent(language)}`;
+const SIDEBAR_KEY = 'oit.sidebar-collapsed.v1';
+const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; } };
+/** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
+const NARROW = '(max-width: 1000px)';
 
 function ReaderApp() {
   const { locale, setLocale, t } = useI18n();
+  const { theme, toggle: toggleTheme } = useTheme();
   const [initialLink] = useState(() => readReaderLink(window.location.search));
   const [health, setHealth] = useState<Health | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
@@ -45,7 +52,13 @@ function ReaderApp() {
   const [dragging, setDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [original, setOriginal] = useState(false);
+  // The side-by-side original shrinks away before it unmounts.
+  const [originalClosing, setOriginalClosing] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const collapseButton = useRef<HTMLButtonElement>(null);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const sidebarToggled = useRef(false);
   const [exporting, setExporting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const readerCard = useRef<HTMLElement>(null);
@@ -139,10 +152,40 @@ function ReaderApp() {
 
   // Escape, or the document closing, also leaves full screen; follow the browser's state.
   useEffect(() => {
-    const update = () => setFullscreen(!!readerCard.current && globalThis.document.fullscreenElement === readerCard.current);
+    let was = false;
+    const update = () => {
+      const card = readerCard.current;
+      const now = !!card && globalThis.document.fullscreenElement === card;
+      // Leaving full screen is instant in the browser; the document settles back in with a short fade.
+      if (was && !now && card && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) card.animate([{ opacity: .4 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
+      was = now;
+      setFullscreen(now);
+    };
     globalThis.document.addEventListener('fullscreenchange', update);
     return () => globalThis.document.removeEventListener('fullscreenchange', update);
   }, []);
+  // The collapsed sidebar is remembered; focus moves to the button that undoes it.
+  function setSidebarCollapsed(next: boolean) {
+    sidebarToggled.current = true;
+    setCollapsed(next);
+    try { localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0'); } catch { /* Still applies until the page reloads. */ }
+  }
+  useEffect(() => {
+    if (!sidebarToggled.current) return;
+    sidebarToggled.current = false;
+    (collapsed ? expandButton : collapseButton).current?.focus();
+  }, [collapsed]);
+
+  function toggleOriginal() {
+    if (original && !originalClosing) { setOriginalClosing(true); return; }
+    setOriginal(true); setOriginalClosing(false);
+  }
+  useEffect(() => {
+    if (!originalClosing) return;
+    const timer = window.setTimeout(() => { setOriginal(false); setOriginalClosing(false); }, 260);
+    return () => window.clearTimeout(timer);
+  }, [originalClosing]);
+
   async function toggleFullscreen() {
     try {
       if (globalThis.document.fullscreenElement) await globalThis.document.exitFullscreen();
@@ -168,7 +211,7 @@ function ReaderApp() {
   async function selectDocument(id: string, language = target) {
     const { generation, signal } = beginAction();
     void cancelPrevious();
-    setBusy('load'); setError(''); setNotice(''); setJob(null); setOriginal(false); setMobileSidebar(false);
+    setBusy('load'); setError(''); setNotice(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>(documentPath(id, language), { signal });
       if (generation !== epoch.current) return;
@@ -190,7 +233,7 @@ function ReaderApp() {
   function showImport() {
     beginAction();
     void cancelPrevious();
-    setDocument(null); setUnits({}); setJob(null); setOriginal(false); setBusy(null);
+    setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
     setError(''); setNotice(''); setMobileSidebar(false);
     clearLocation();
   }
@@ -208,7 +251,7 @@ function ReaderApp() {
     setLibrary((previous) => previous.filter((entry) => entry.id !== item.id));
     writeRecentIds(readRecentIds().filter((id) => id !== item.id));
     if (current) {
-      setDocument(null); setUnits({}); setJob(null); setOriginal(false); setBusy(null); setNotice('');
+      setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null); setNotice('');
       clearLocation();
     }
   }
@@ -219,7 +262,7 @@ function ReaderApp() {
     if (file.size > MAX_UPLOAD_BYTES) { setError({ key: 'fileTooLarge' }); return; }
     const { generation, signal } = beginAction();
     void cancelPrevious();
-    setBusy('upload'); setError(''); setNotice(''); setJob(null); setOriginal(false); setMobileSidebar(false);
+    setBusy('upload'); setError(''); setNotice(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>('/api/documents', {
         method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
@@ -341,11 +384,14 @@ function ReaderApp() {
   const demo = health?.provider.kind === 'demo';
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
       <input ref={fileInput} className="visually-hidden" type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
       <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
-        <a className="brand" href="/" aria-label={t('home')}><BrandMark size={28} /></a>
+        <div className="sidebar-head">
+          <a className="brand" href="/" aria-label={t('home')}><BrandMark size={28} /></a>
+          <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
+        </div>
         <nav className="nav">
           <button className="nav-item active" aria-current={document || busy ? undefined : 'page'} onClick={showImport}><FileText size={22} /><span>{t('documents')}</span></button>
         </nav>
@@ -370,12 +416,11 @@ function ReaderApp() {
       <main className="main-workspace">
         <header className="topbar page-heading">
           <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><MenuIcon size={20} /></button>
+          {collapsed && <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={20} /></button>}
           <h1>{t('documents')}</h1>
           <div className="topbar-right">
-            <div className="language-switch" role="group" aria-label={t('interfaceLanguage')}>
-              <button type="button" data-testid="ui-language-zh" aria-pressed={locale === 'zh'} lang="zh-CN" onClick={() => setLocale('zh')}>中</button>
-              <button type="button" data-testid="ui-language-en" aria-pressed={locale === 'en'} lang="en" onClick={() => setLocale('en')}>EN</button>
-            </div>
+            <button type="button" role="switch" className="switch" aria-checked={theme === 'dark'} aria-label={t('darkMode')} title={t(theme === 'dark' ? 'toLightMode' : 'toDarkMode')} onClick={toggleTheme}><span className={`switch-knob ${theme === 'dark' ? '' : 'end'}`}><ThemeGlyph dark={theme === 'dark'} /></span></button>
+            <button type="button" role="switch" className="switch" data-testid="ui-language" aria-checked={locale === 'zh'} aria-label={t('chineseInterface')} title={t('switchLanguage')} onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}><span className={`switch-knob ${locale === 'zh' ? '' : 'end'}`} lang={locale === 'zh' ? 'zh-CN' : 'en'}>{locale === 'zh' ? '中' : 'EN'}</span></button>
           </div>
         </header>
 
@@ -410,10 +455,10 @@ function ReaderApp() {
                     {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
                     {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
                   </select>
-                  <div className="segmented-control" role="group" aria-label={t('readingMode')}>{([['bilingual', 'bilingual'], ['translated', 'translation'], ['source', 'source']] as const).map(([value, label]) => <button key={value} className={mode === value ? 'selected' : ''} aria-pressed={mode === value} onClick={() => setMode(value)}>{t(label)}</button>)}</div>
+                  <Segmented label={t('readingMode')} value={mode} onChange={setMode} options={[['bilingual', t('bilingual')], ['translated', t('translation')], ['source', t('source')]]} />
                 </div>
                 <div className="toolbar-actions">
-                  {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original ? 'selected' : ''}`} aria-pressed={original} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={() => setOriginal(!original)}><Columns2 size={17} /></button>}
+                  {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original && !originalClosing ? 'selected' : ''}`} aria-pressed={original && !originalClosing} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={toggleOriginal}><Columns2 size={17} /></button>}
                   <Menu className="download-menu" label={t('download')} title={t('download')} disabled={exporting || running || translatedCount === 0} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
                     {(close) => (['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
                   </Menu>
@@ -425,8 +470,8 @@ function ReaderApp() {
               {document.parsing && <div className="formula-note reading-note" role="status"><span><LoaderCircle className="spin" size={14} aria-hidden="true" />{t('readingPages', { pages: document.parsing.pages, total: document.parsing.total })}</span></div>}
               {pendingFormulas > 0 && !document.parsing && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span></div>}
               {document.warnings.length > 0 && <details className="document-warnings"><summary>{t('documentNotes', { count: document.warnings.length })}</summary><ul>{document.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
-              <div className={`reading-layout ${original ? 'with-original' : ''}`}>
-                {original && <div className="original-preview"><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
+              <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>
+                {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
                 <article className={`paper mode-${mode}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{document.name}</h1><p>{languageName(target)}</p></div>
                   {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} onSave={saveUnit} />)}

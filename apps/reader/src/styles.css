@@ -1,21 +1,23 @@
+/* Each colour is light-dark(light, dark). The system theme decides until the reader picks one
+   with the toggle, which sets data-theme on the root (see theme.tsx). */
 :root {
-  --bg: #ffffff;
-  --bg-subtle: #f7f9f9;
-  --bg-hover: rgba(15, 20, 25, .06);
-  --bg-backdrop: rgba(255, 255, 255, .85);
-  --text: #0f1419;
-  --text-secondary: #536471;
-  --border: #eff3f4;
-  --border-strong: #cfd9de;
-  --primary: #0f1419;
-  --primary-hover: #272c30;
-  --on-primary: #ffffff;
+  --bg: light-dark(#ffffff, #000000);
+  --bg-subtle: light-dark(#f7f9f9, #16181c);
+  --bg-hover: light-dark(rgba(15, 20, 25, .06), rgba(231, 233, 234, .1));
+  --bg-backdrop: light-dark(rgba(255, 255, 255, .85), rgba(0, 0, 0, .65));
+  --text: light-dark(#0f1419, #e7e9ea);
+  --text-secondary: light-dark(#536471, #71767b);
+  --border: light-dark(#eff3f4, #2f3336);
+  --border-strong: light-dark(#cfd9de, #3e4144);
+  --primary: light-dark(#0f1419, #eff3f4);
+  --primary-hover: light-dark(#272c30, #d7dbdc);
+  --on-primary: light-dark(#ffffff, #0f1419);
   --danger: #f4212e;
   --success: #00ba7c;
   --warning: #ffad1f;
   --focus: #1d9bf0;
   --overlay: rgba(91, 112, 131, .4);
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23536471' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%2371767b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
   --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: light dark;
@@ -28,22 +30,8 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #000000;
-    --bg-subtle: #16181c;
-    --bg-hover: rgba(231, 233, 234, .1);
-    --bg-backdrop: rgba(0, 0, 0, .65);
-    --text: #e7e9ea;
-    --text-secondary: #71767b;
-    --border: #2f3336;
-    --border-strong: #3e4144;
-    --primary: #eff3f4;
-    --primary-hover: #d7dbdc;
-    --on-primary: #0f1419;
-    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%2371767b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
-  }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); }
@@ -56,6 +44,14 @@ code { font-family: var(--mono); font-size: .9em; }
 .visually-hidden { clip: rect(0, 0, 0, 0); clip-path: inset(50%); height: 1px; width: 1px; position: absolute; overflow: hidden; white-space: nowrap; }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* Motion: things that appear fade and rise a little, layout changes slide, as the switches do. */
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes menu-down { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@keyframes menu-up { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+@media (prefers-reduced-motion: no-preference) {
+  .theme-changing, .theme-changing *, .theme-changing *::before, .theme-changing *::after { transition: background-color .3s ease, border-color .3s ease, color .3s ease, fill .3s ease, box-shadow .3s ease, transform .2s ease !important; }
+}
 
 /* Controls */
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 16px; border: 1px solid transparent; border-radius: 9999px; background: transparent; font-size: 15px; font-weight: 700; line-height: 1; white-space: nowrap; text-decoration: none; transition: background-color .15s; }
@@ -71,6 +67,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 
 /* Menus */
 .menu-anchor { position: relative; }
+.menu { animation: menu-down .14s ease; transform-origin: top right; }
 .menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; min-width: 180px; max-height: min(420px, 70vh); overflow-y: auto; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); box-shadow: 0 8px 28px rgba(15, 20, 25, .14), 0 1px 3px rgba(15, 20, 25, .08); }
 .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px 8px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 14px; font-weight: 600; text-align: left; }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--bg-hover); outline: none; }
@@ -85,7 +82,17 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 
 /* Shell */
 .app-shell { display: flex; min-height: 100vh; }
-.sidebar { position: sticky; top: 0; display: flex; flex-direction: column; width: 275px; flex-shrink: 0; height: 100vh; padding: 4px 12px 12px; border-right: 1px solid var(--border); }
+.sidebar { position: sticky; top: 0; display: flex; flex-direction: column; width: 275px; flex-shrink: 0; height: 100vh; padding: 4px 12px 12px; border-right: 1px solid var(--border); transition: margin-left .25s ease, visibility 0s; }
+.sidebar-head { display: flex; align-items: center; justify-content: space-between; }
+.sidebar-toggle, .sidebar-expand { color: var(--text-secondary); }
+.sidebar-toggle:hover, .sidebar-expand:hover { color: var(--text); }
+.sidebar-expand { display: none; margin-left: -8px; }
+/* A collapsed sidebar gives the document the whole window; the top bar can bring it back. */
+@media not all and (max-width: 1000px) {
+  /* It slides out to the left, then hides so it can't take focus; it slides back in on expand. */
+  .sidebar-collapsed .sidebar { margin-left: -275px; visibility: hidden; transition: margin-left .25s ease, visibility 0s .25s; }
+  .sidebar-collapsed .sidebar-expand { display: inline-flex; animation: fade-in .2s ease; }
+}
 .brand { display: inline-flex; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: 9999px; color: var(--text); }
 .brand:hover { background: var(--bg-hover); }
 .nav { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 20px; }
@@ -104,10 +111,10 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .library-item:hover .library-delete, .library-item.selected .library-delete, .library-delete:focus-visible { opacity: 1; }
 .library-delete:hover { color: var(--danger); }
 .provider-switch { margin-top: 12px; }
-.provider-switch .menu { top: auto; right: 0; bottom: calc(100% + 6px); left: 0; }
+.provider-switch .menu { top: auto; right: 0; bottom: calc(100% + 6px); left: 0; animation-name: menu-up; transform-origin: bottom left; }
 .provider-card { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px; border: 0; border-radius: 9999px; background: transparent; text-align: left; }
 .provider-card:hover, .provider-card.selected { background: var(--bg-hover); }
-.provider-card > svg { flex-shrink: 0; color: var(--text-secondary); }
+.provider-card > svg { flex-shrink: 0; color: var(--text); }
 .provider-card > span:last-child { min-width: 0; }
 .provider-card strong, .provider-card small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .provider-card strong { font-size: 15px; font-weight: 700; }
@@ -120,9 +127,12 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .topbar h1 { flex: 1; margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -.01em; }
 .topbar-right { display: flex; align-items: center; gap: 8px; }
 .mobile-menu { display: none; }
-.language-switch { display: inline-flex; padding: 2px; border: 1px solid var(--border-strong); border-radius: 9999px; }
-.language-switch button { min-width: 32px; padding: 4px 10px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 700; }
-.language-switch button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
+/* Two-state switches (day/night, 中/EN): a pill whose white knob slides from one end to the other.
+   The track is light grey by day and black by night. */
+.switch { display: inline-flex; flex-shrink: 0; align-items: center; width: 54px; height: 30px; padding: 0 3px; border: 1px solid; border-color: light-dark(transparent, #3e4144); border-radius: 9999px; background: light-dark(#eceff1, #000000); transition: background-color .2s; }
+.switch:hover { background: light-dark(#e1e5e8, #16181c); }
+.switch-knob { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #fff; color: #0f1419; box-shadow: 0 1px 3px rgba(15, 20, 25, .28); font-size: 11px; font-weight: 800; line-height: 1; transition: transform .2s; }
+.switch-knob.end { transform: translateX(22px); }
 
 /* Messages */
 .message { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--border); font-size: 15px; }
@@ -148,9 +158,11 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .translation-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 0 16px 12px; border-bottom: 1px solid var(--border); }
 .language-group, .toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .toolbar-actions { gap: 12px; }
-.segmented-control { display: inline-flex; padding: 2px; border: 1px solid var(--border-strong); border-radius: 9999px; }
-.segmented-control > button { padding: 6px 14px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); font-size: 14px; font-weight: 600; }
-.segmented-control > button.selected { background: var(--primary); color: var(--on-primary); }
+.segmented-control { position: relative; display: inline-flex; padding: 2px; border: 1px solid var(--border-strong); border-radius: 9999px; }
+.segment-indicator { position: absolute; top: 2px; bottom: 2px; left: var(--indicator-left, 2px); width: var(--indicator-width, 0); border-radius: 9999px; background: var(--primary); }
+.segmented-control[data-ready] .segment-indicator { transition: left .22s ease, width .22s ease; }
+.segmented-control > button { position: relative; padding: 6px 14px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); font-size: 14px; font-weight: 600; transition: color .22s ease; }
+.segmented-control > button.selected { color: var(--on-primary); }
 .translation-progress { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
 .progress-track { flex: 1; height: 2px; overflow: hidden; border-radius: 2px; background: var(--border); }
 .progress-track > div { height: 100%; min-width: 2px; background: var(--text); transition: width .3s; }
@@ -160,12 +172,26 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 
 .reading-layout { display: flex; }
 /* Full screen shows the document alone; its toolbar stays at the top so full screen can be left. */
-.reader-card:fullscreen { overflow-y: auto; background: var(--bg); }
+.reader-card:fullscreen { overflow-y: auto; background: var(--bg); animation: fade-in .3s ease; }
+/* While full screen fades in, the page behind shows through instead of a black backdrop. */
+.reader-card::backdrop { background: transparent; }
 .reader-card:fullscreen .translation-toolbar { position: sticky; top: 0; z-index: 10; padding-top: 12px; background: var(--bg-backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .reader-card:fullscreen .original-preview iframe { top: 76px; height: calc(100vh - 92px); }
-.original-preview { width: 50%; min-width: 0; padding: 16px; border-right: 1px solid var(--border); }
+/* The original grows in from the left and shrinks away on close, while the paper eases to its new width.
+   clip, not hidden, so the sticky preview inside still follows the page as it scrolls. */
+.original-preview { width: 50%; min-width: 0; padding: 16px; border-right: 1px solid var(--border); overflow: clip; animation: pane-open .28s ease; }
+.original-preview.closing { animation: pane-close .24s ease forwards; }
+@keyframes pane-open { from { width: 0; padding-inline: 0; opacity: 0; } }
+@keyframes pane-close { to { width: 0; padding-inline: 0; opacity: 0; } }
 .original-preview iframe { position: sticky; top: 69px; width: 100%; height: calc(100vh - 85px); border: 1px solid var(--border); border-radius: 12px; background: var(--bg-subtle); }
-.paper { width: 100%; min-width: 0; max-width: 880px; margin: 0 auto; padding: 32px 48px 96px; }
+.paper { width: 100%; min-width: 0; max-width: 880px; margin: 0 auto; padding: 32px 48px 96px; transition: width .28s ease, padding .28s ease; }
+/* Changing the reading mode cross-fades the text; each mode has its own name so the fade restarts. */
+.paper.mode-bilingual { animation: mode-a .22s ease; }
+.paper.mode-translated { animation: mode-b .22s ease; }
+.paper.mode-source { animation: mode-c .22s ease; }
+@keyframes mode-a { from { opacity: .35; } }
+@keyframes mode-b { from { opacity: .35; } }
+@keyframes mode-c { from { opacity: .35; } }
 .with-original .paper { width: 50%; padding: 24px 40px 96px 24px; }
 /* Offscreen blocks skip layout and paint until they near the viewport, so a
    5,000-block paper scrolls like a short one. Unlike windowing, every block stays
@@ -223,7 +249,8 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .print-title, .saved-print { display: none; }
 
 /* Dialog */
-.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 5vh 16px; background: var(--overlay); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 5vh 16px; background: var(--overlay); animation: fade-in .18s ease; }
+.settings-modal { animation: rise-in .22s ease; }
 .settings-modal { width: 600px; max-width: 100%; max-height: 90vh; overflow-y: auto; padding: 0 32px 32px; border-radius: 16px; background: var(--bg); box-shadow: 0 0 15px rgba(101, 119, 134, .2), 0 0 3px 1px rgba(101, 119, 134, .15); }
 .settings-modal:focus { outline: none; }
 .modal-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 -32px 8px; padding: 12px 16px 12px 32px; background: var(--bg-backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
@@ -263,7 +290,8 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .sidebar-scrim { position: fixed; inset: 0; z-index: 40; display: block; border: 0; background: var(--overlay); }
   .mobile-menu { display: inline-flex; margin-left: -8px; }
   .reading-layout.with-original { flex-direction: column; }
-  .original-preview { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); }
+  .original-preview { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); animation-name: fade-in; }
+  .original-preview.closing { display: none; }
   .original-preview iframe { position: static; height: 60vh; }
   .with-original .paper { width: 100%; padding: 24px 48px 96px; }
 }

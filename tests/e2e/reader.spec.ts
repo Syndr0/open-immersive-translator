@@ -60,6 +60,46 @@ test('import, translate, edit, persist and export a bilingual document', async (
   expect(errors).toEqual([]);
 });
 
+test('the sidebar collapses from its corner, stays collapsed after a reload, and expands again', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toBeFocused();
+  await page.reload();
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
+  await expect(page.locator('.sidebar')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Collapse sidebar', exact: true })).toBeFocused();
+});
+
+test('the theme toggle switches between light and dark and remembers the choice', async ({ page }) => {
+  const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.goto('/');
+  expect(await background()).toBe('rgb(255, 255, 255)');
+  const toggle = page.getByRole('switch', { name: 'Dark mode', exact: true });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect.poll(background).toBe('rgb(0, 0, 0)');
+  // The saved choice applies from the first paint after a reload.
+  await page.reload();
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+  await expect.poll(background).toBe('rgb(0, 0, 0)');
+  await page.getByRole('switch', { name: 'Dark mode', exact: true }).click();
+  await expect.poll(background).toBe('rgb(255, 255, 255)');
+});
+
+test('without a choice the reader follows the system theme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/');
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(0, 0, 0)');
+  await expect(page.getByRole('switch', { name: 'Dark mode', exact: true })).toBeChecked();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(255, 255, 255)');
+  await expect(page.getByRole('switch', { name: 'Dark mode', exact: true })).not.toBeChecked();
+});
+
 test('mobile layout, settings and language changes remain usable', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
