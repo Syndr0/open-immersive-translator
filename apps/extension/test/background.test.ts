@@ -14,12 +14,13 @@ function background(fetcher: () => Promise<unknown> = async () => ({ ok: true, p
   const sent: Array<{ tabId: number; message: { type: string; settings?: { backendUrl: string; targetLanguage: string } }; frameId: number }> = [];
   const injections: unknown[] = [], styles: unknown[] = [];
   const session: Record<string, unknown> = {};
+  const local: Record<string, unknown> = {};
   const frameStates = new Map<number, PageStatus>();
   let fetches = 0;
   const chrome = {
     runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } },
     storage: {
-      local: { async get() { return { settings: { targetLanguage: 'fr' } }; }, async set() {} },
+      local: { async get() { return { settings: { targetLanguage: 'fr' } }; }, async set(values: Record<string, unknown>) { Object.assign(local, plain(values)); } },
       session: { async get(key: string) { return { [key]: session[key] }; }, async set(values: Record<string, unknown>) { Object.assign(session, plain(values)); }, async remove(key: string) { delete session[key]; } },
     },
     scripting: {
@@ -33,7 +34,7 @@ function background(fetcher: () => Promise<unknown> = async () => ({ ok: true, p
     const body = await fetcher();
     return { ok: true, json: async () => body };
   } });
-  return { sent, injections, styles, session, frameStates, fetches: () => fetches,
+  return { sent, injections, styles, session, local, frameStates, fetches: () => fetches,
     send: (message: unknown, sender: unknown) => new Promise<Partial<PageStatus> & { error?: string; ok?: boolean; frames?: number }>(resolve => { assert.equal(listener(message, sender, value => resolve(value as never)), true); }),
   };
 }
@@ -137,4 +138,21 @@ test('a tab cannot use the launcher permission to send arbitrary popup commands'
   for (const type of ['oit:start-tab', 'oit:restore-tab', 'oit:save-settings', 'oit:reader', 'oit:health']) assert.match((await worker.send({ type, tabId: 999 }, sender)).error!, /only in the extension popup/);
   assert.deepEqual(worker.sent, []);
   assert.equal(worker.fetches(), 0);
+});
+
+test('the first valid health reply is remembered so the popup can tell "stopped" from "never set up"', async () => {
+  let online = false;
+  const worker = background(async () => {
+    if (!online) throw new TypeError('Failed to fetch');
+    return { ok: true, provider: { configured: false } };
+  });
+  assert.match((await worker.send({ type: 'oit:health' }, {})).error!, /offline/);
+  assert.deepEqual(worker.local, {});
+  online = true;
+  assert.equal((await worker.send({ type: 'oit:health' }, {})).ok, true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(typeof worker.local.serviceReachedAt, 'number');
+  const invalid = background(async () => ({ ok: true }));
+  assert.match((await invalid.send({ type: 'oit:health' }, {})).error!, /not a working/);
+  assert.deepEqual(invalid.local, {});
 });
