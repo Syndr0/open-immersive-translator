@@ -62,6 +62,13 @@ test('MinerU blocks map onto reading blocks: math, boxes, tables, figures, refer
   ]);
 });
 
+test('math MinerU wraps in escaped dollars is read as math, so it is protected from translation', () => {
+  const { blocks } = mineruBlocks({ pages: [{ page_idx: 0, blocks: [
+    { type: 'text', content: 'Step 1: \\$v^{\\pi} \\leq \\hat{v}\\$ for all $\\pi$. A ticket costs \\$5.' },
+  ] }] }, {});
+  assert.deepEqual(blocks.map(block => block.text), ['Step 1: $v^{\\pi} \\leq \\hat{v}$ for all $\\pi$. A ticket costs \\$5.']);
+});
+
 test('the result archive is read without extracting anything to disk', () => {
   const archive = zipSync({ 'structured_content.json': strToU8(JSON.stringify(result)), 'images/page_0_equation_9.jpg': jpeg, 'images/page_0_image_8.jpg': jpeg, 'images/../escape.jpg': jpeg, 'markdown.md': strToU8('# ignored') });
   const read = readMineruArchive(archive);

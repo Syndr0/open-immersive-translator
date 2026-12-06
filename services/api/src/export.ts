@@ -1,11 +1,11 @@
 import katex from 'katex';
-import { isTranslatable, parseTable, splitMath, type DocumentBlock } from '@oit/core';
+import { displayTaggedMath, isTranslatable, repairLatex, parseTable, splitMath, type DocumentBlock } from '@oit/core';
 import type { DocumentRecord } from './store.ts';
 
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
 
 /** Exports are standalone files, so formulas become MathML that browsers render without fonts. */
-const math = (latex: string, displayMode: boolean) => katex.renderToString(latex, { displayMode, throwOnError: false, output: 'mathml' });
+const math = (latex: string, displayMode: boolean) => katex.renderToString(repairLatex(latex), { displayMode, throwOnError: false, output: 'mathml' });
 const rich = (text: string) => splitMath(text).map(part => part.kind === 'text' ? escapeHtml(part.value).replace(/\n/g, '<br>') : math(part.value, part.display)).join('');
 
 function tableHtml(text: string, translation?: string) {
@@ -46,10 +46,13 @@ export function exportDocument(record: DocumentRecord, language: string, format:
   if (format === 'md') {
     return `# ${record.document.name}\n\n` + record.document.blocks.map(block => {
       const image = block.asset ? images.get(block.asset) : undefined;
-      const render = (text: string) => block.type === 'heading' ? `${'#'.repeat(block.level || 2)} ${text}`
-        : block.type === 'code' ? `\`\`\`\n${text}\n\`\`\`` : block.type === 'formula' ? (text.trim() ? `$$\n${text}\n$$` : image ? `![](${image})` : '')
+      const render = (source: string) => {
+        const text = block.type === 'code' || block.type === 'formula' ? source : displayTaggedMath(source);
+        return block.type === 'heading' ? `${'#'.repeat(block.level || 2)} ${text}`
+        : block.type === 'code' ? `\`\`\`\n${text}\n\`\`\`` : block.type === 'formula' ? (text.trim() ? `$$\n${repairLatex(text)}\n$$` : image ? `![](${image})` : '')
         : block.type === 'figure' ? (image ? `![](${image})` : '')
         : block.type === 'list' ? `${block.marker ?? '-'} ${text}` : text;
+      };
       if (!isTranslatable(block)) return render(block.text);
       const target = translation?.units[block.id];
       return bilingual ? `${render(block.text)}${target ? `\n\n${render(target)}` : '\n\n[Untranslated source]'}` : target !== undefined ? render(target) : `${render(block.text)}\n\n[Untranslated source]`;

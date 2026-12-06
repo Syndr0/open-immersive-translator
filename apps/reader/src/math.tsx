@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import { splitMath } from '@oit/core/document';
+import { repairLatex, splitMath } from '@oit/core/document';
 
 // KaTeX escapes its input and runs without `trust`, so its markup is safe to mount.
 // Rendering is the slow part of a paper, and the same formulas come back on every
@@ -12,7 +12,7 @@ export function render(latex: string, displayMode: boolean): string {
   const key = (displayMode ? 'D' : 'I') + latex;
   const hit = cache.get(key);
   if (hit !== undefined) { cache.delete(key); cache.set(key, hit); return hit; }
-  const html = katex.renderToString(latex, { displayMode, throwOnError: false, output: 'htmlAndMathml' });
+  const html = katex.renderToString(repairLatex(latex), { displayMode, throwOnError: false, output: 'htmlAndMathml' });
   cache.set(key, html);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return html;
