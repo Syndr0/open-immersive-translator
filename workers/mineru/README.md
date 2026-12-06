@@ -34,7 +34,7 @@ PARSER=mineru
 
 The API starts MinerU's own local service (`mineru-kit api-server`, bound to 127.0.0.1) when it starts, keeps its models loaded, and stops it on shutdown. If that service crashes, the next import starts it again.
 
-A PDF is read in parts: the first 2 pages, then 4 pages at a time. The upload returns as soon as the first part is read, and the reader shows the remaining pages as they arrive ("2 of 10 pages read"). Translation and formula repair open once every page is in. Reading in parts costs about 2% extra time on math-heavy notes and 1–2 s on light papers. If MinerU fails partway, the pages already read are kept and the rest come from the PDF text layer, with a note.
+A PDF is read in parts: the first 2 pages, then 4 pages at a time. The upload returns as soon as the first part is read, and the reader shows the remaining pages as they arrive ("2 of 10 pages read"). Translate can be pressed as soon as the first pages show: the pages already read are translated first, and the rest as they arrive. Formula repair opens once every page is in. Reading in parts costs about 2% extra time on math-heavy notes and 1–2 s on light papers. If MinerU fails partway, the pages already read are kept and the rest come from the PDF text layer, with a note.
 
 The file's SHA-256 is checked before parsing. Uploading a file that was already read completely with the same parser and tier reuses that result, including formulas an agent has repaired since, so nothing is parsed twice.
 

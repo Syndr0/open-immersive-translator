@@ -376,7 +376,7 @@ function ReaderApp() {
                 </div>
                 {running
                   ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                  : <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0 || !!document.parsing} title={document.parsing ? t('translateWhenRead') : undefined}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
+                  : <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
               </div>
               <div className="translation-toolbar">
                 <div className="language-group">

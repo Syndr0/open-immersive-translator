@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
-import type { Provider } from '@oit/core';
+import { isTranslatable, type Provider } from '@oit/core';
 import { createApp } from '../src/app.ts';
 
 const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
@@ -34,7 +34,7 @@ function pagesPdf(lines: string[]): Buffer {
  * A stand-in for MinerU's task API that reads only the requested pages. The first
  * task finishes at once; later ones wait until released, or fail when told to.
  */
-async function fakeMineru(total: number, options: { failFrom?: number } = {}) {
+async function fakeMineru(total: number, options: { failFrom?: number; runOnto?: number } = {}) {
   const ranges: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -71,8 +71,9 @@ async function fakeMineru(total: number, options: { failFrom?: number } = {}) {
         for (let page = start; page <= end; page++) {
           files[`images/page_${page - 1}_equation_1.jpg`] = jpeg;
           pages.push({ page_idx: page - 1, blocks: [
-            { type: 'text', content: `MinerU text of page ${page}.` },
-            { type: 'equation', content: `x_{${page}}`, image_source: `images/page_${page - 1}_equation_1.jpg` },
+            { type: 'text', content: page === options.runOnto ? `continued on page ${page}.` : page + 1 === options.runOnto ? `MinerU text of page ${page} that is` : `MinerU text of page ${page}.` },
+            // A paragraph that runs onto the next page ends its page.
+            ...(page + 1 === options.runOnto ? [] : [{ type: 'equation', content: `x_{${page}}`, image_source: `images/page_${page - 1}_equation_1.jpg` }]),
           ] });
         }
         files['structured_content.json'] = strToU8(JSON.stringify({ metadata: { document: { page_count: total } }, pages }));
@@ -113,9 +114,6 @@ test('a long PDF answers after its first pages and the rest arrive in the backgr
     assert.deepEqual(document.parsing, { pages: 2, total: 9 });
     assert.deepEqual(texts(document), ['MinerU text of page 1.', 'MinerU text of page 2.']);
     assert.equal(document.pageCount, 9);
-    const translate = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) });
-    assert.equal(translate.status, 409);
-
     mineru.release();
     const finished = (await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing)).document;
     assert.deepEqual(mineru.ranges, ['1-2', '3-6', '7-9']);
@@ -161,5 +159,34 @@ test('deleting a document while it is being read stops the reading', async () =>
     assert.equal(await api.store.load(document.id), undefined);
     assert.deepEqual(await api.store.list(), []);
     assert.ok(mineru.ranges.length <= 2, 'no further pages are requested');
+  } finally { mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});
+
+test('a PDF can be translated while it is still being read, and a paragraph that runs onto the next page is translated whole', async () => {
+  const mineru = await fakeMineru(5, { runOnto: 3 });
+  const { base, stop } = await serve(mineru.url);
+  try {
+    const { document } = await (await upload(base, pagesPdf(['One', 'Two', 'Three', 'Four', 'Five']))).json();
+    assert.deepEqual(document.parsing, { pages: 2, total: 5 });
+    const started = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) });
+    assert.equal(started.status, 202);
+    const { jobId } = await started.json();
+    const job = () => fetch(`${base}/api/jobs/${jobId}`).then(r => r.json());
+    // Page 1 is translated now; the last paragraph read so far waits, as it may go on.
+    const translated = await until(() => fetch(`${base}/api/documents/${document.id}?targetLanguage=fr`).then(r => r.json()), body => Object.keys(body.translations?.units ?? {}).length > 0);
+    assert.deepEqual(Object.values(translated.translations.units), ['MinerU text of page 1.']);
+    assert.equal((await job()).status, 'running');
+
+    mineru.release();
+    const finished = await until(job, value => value.status !== 'running' && value.status !== 'queued');
+    assert.equal(finished.status, 'completed');
+    const { document: full, translations } = await (await fetch(`${base}/api/documents/${document.id}?targetLanguage=fr`)).json();
+    assert.equal(full.parsing, undefined);
+    const blocks = full.blocks.filter(isTranslatable);
+    assert.equal(finished.total, blocks.length);
+    assert.equal(finished.completed, blocks.length);
+    // The fixture provider echoes its input, so each translation is the block's final text.
+    assert.deepEqual(blocks.map((block: { id: string }) => translations.units[block.id]), blocks.map((block: { text: string }) => block.text));
+    assert.ok(blocks.some((block: { text: string }) => block.text === 'MinerU text of page 2 that is continued on page 3.'));
   } finally { mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
 });
