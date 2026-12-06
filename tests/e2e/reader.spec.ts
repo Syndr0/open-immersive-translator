@@ -26,7 +26,9 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await page.reload();
   await expect(page.getByText('人工编辑：开放工具促进可复现研究。', { exact: true })).toBeVisible();
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'HTML', exact: true }).click();
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Markdown', 'HTML']);
+  await page.getByRole('menuitem', { name: 'HTML', exact: true }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(/reading-notes-zh-Hans\.html$/);
   const path = await download.path();
@@ -40,6 +42,13 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await page.emulateMedia({ media: 'print' });
   await expect(page.locator('.sidebar')).toBeHidden();
   await expect(page.locator('.paper')).toBeVisible();
+
+  // The library shows only the format, and Documents returns to the import screen.
+  await page.emulateMedia({ media: 'screen' });
+  await expect(page.locator('.library-item.selected small')).toHaveText('MD');
+  await page.getByRole('button', { name: 'Documents', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Drop a document here' })).toBeVisible();
+  await expect(page).not.toHaveURL(/document=/);
   expect(errors).toEqual([]);
 });
 
@@ -47,12 +56,9 @@ test('mobile layout, settings and language changes remain usable', async ({ page
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
-  await page.getByRole('button', { name: 'Website translation', exact: false }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Translate websites' })).toBeVisible();
-  await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
-  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Website translation', exact: false })).toHaveCount(0);
   await page.locator('.provider-card').click();
+  await page.getByRole('menuitem', { name: 'Translation settings' }).click();
   await expect(page.getByRole('heading', { name: 'Translation service' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);

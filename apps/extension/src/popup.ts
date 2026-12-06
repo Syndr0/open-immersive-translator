@@ -16,6 +16,8 @@ const language = element<HTMLSelectElement>('language');
 const translate = element<HTMLButtonElement>('translate');
 const error = element('error');
 const connection = element('connection');
+const service = element<HTMLButtonElement>('service');
+const serviceMenu = element('service-menu');
 const status = element('status');
 const offline = element('service-offline');
 const stoppedStatus = element('stopped-status');
@@ -49,12 +51,23 @@ async function updateStatus(): Promise<void> {
   ].filter(Boolean).join(' · ');
 }
 
+const serviceName = (kind?: string) => kind ? t.services[kind] ?? kind : t.localServer;
+const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') => {
+  const value = document.createElement(tag);
+  if (className) value.className = className;
+  if (text) value.textContent = text;
+  return value;
+};
+
 function render(state: ServiceState, health: Health | undefined): void {
   serviceReady = state === 'ready';
   connection.classList.toggle('ok', serviceReady);
-  connection.textContent = state === 'ready'
-    ? health?.provider?.kind === 'demo' ? t.demo : `${health?.provider?.kind ?? t.localServer} · ${health?.provider?.model ?? t.connected}`
-    : state === 'needs-provider' ? t.needsProvider : state === 'stopped' ? t.stopped(host) : t.notSetUp(host);
+  const kind = health?.provider?.kind;
+  if (state === 'ready' && kind !== 'demo') connection.replaceChildren(node('strong', '', serviceName(kind)), node('small', '', health?.provider?.model ?? t.connected));
+  else connection.textContent = state === 'ready' ? t.demo : state === 'needs-provider' ? t.needsProvider : state === 'stopped' ? t.stopped(host) : t.notSetUp(host);
+  // The service can be switched only while the local service answers.
+  service.disabled = !serviceReady;
+  if (!serviceReady) closeServiceMenu();
   // Both offline states need the service started; only a first run also needs the setup guide.
   offline.hidden = state !== 'stopped' && state !== 'not-set-up';
   setupGuide.hidden = state !== 'not-set-up';
@@ -84,6 +97,66 @@ async function action(task: () => Promise<unknown>): Promise<void> {
   catch (cause) { error.textContent = cause instanceof Error ? cause.message : t.requestFailed; }
   finally { actionPending = false; updateTranslate(); }
 }
+
+interface Choices { active: { kind: string; model?: string }; services: Array<{ kind: string; model: string; configured: boolean }>; models: string[] }
+const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+function closeServiceMenu(): void {
+  serviceMenu.hidden = true;
+  service.setAttribute('aria-expanded', 'false');
+}
+function menuItem(label: string, detail: string, selected: boolean, choose: () => void): HTMLButtonElement {
+  const item = node('button', 'menu-item');
+  item.type = 'button';
+  item.setAttribute('role', 'menuitemradio');
+  item.setAttribute('aria-checked', String(selected));
+  const check = node('span', 'menu-check');
+  if (selected) check.innerHTML = CHECK;
+  const text = node('span', 'menu-label');
+  text.append(node('span', '', label));
+  if (detail) text.append(node('small', '', detail));
+  item.append(check, text);
+  item.addEventListener('click', () => { if (selected) closeServiceMenu(); else choose(); });
+  return item;
+}
+/** Services already set up in the app, and the models the active one lists. */
+function renderChoices(choices: Choices): void {
+  const items: HTMLElement[] = [node('div', 'menu-heading', t.serviceHeading)];
+  for (const option of choices.services.filter(option => option.configured)) {
+    items.push(menuItem(serviceName(option.kind), option.model, option.kind === choices.active.kind, () => { void switchService({ kind: option.kind }); }));
+  }
+  if (choices.models.length > 1) {
+    items.push(node('div', 'menu-heading', t.modelHeading));
+    for (const model of choices.models) items.push(menuItem(model, '', model === choices.active.model, () => { void switchService({ kind: choices.active.kind, model }); }));
+  }
+  serviceMenu.replaceChildren(...items);
+  serviceMenu.querySelector<HTMLElement>('button')?.focus();
+}
+async function openServiceMenu(): Promise<void> {
+  serviceMenu.hidden = false;
+  service.setAttribute('aria-expanded', 'true');
+  serviceMenu.replaceChildren(node('p', 'menu-note', t.loading));
+  try { renderChoices(await send({ type: 'oit:services' }) as Choices); }
+  catch (cause) { serviceMenu.replaceChildren(node('p', 'menu-note error', cause instanceof Error ? cause.message : t.requestFailed)); }
+}
+async function switchService(choice: { kind: string; model?: string }): Promise<void> {
+  for (const item of serviceMenu.querySelectorAll('button')) item.disabled = true;
+  try {
+    await send({ type: 'oit:switch-service', ...choice });
+    closeServiceMenu();
+    await updateConnection();
+  } catch (cause) {
+    serviceMenu.append(node('p', 'menu-note error', cause instanceof Error ? cause.message : t.requestFailed));
+    for (const item of serviceMenu.querySelectorAll('button')) item.disabled = false;
+  }
+}
+service.addEventListener('click', () => { if (serviceMenu.hidden) void openServiceMenu(); else closeServiceMenu(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !serviceMenu.hidden) { event.preventDefault(); closeServiceMenu(); service.focus(); }
+});
+document.addEventListener('click', event => {
+  if (!serviceMenu.hidden && !serviceMenu.contains(event.target as Node) && !service.contains(event.target as Node)) closeServiceMenu();
+});
 
 language.addEventListener('change', () => { void action(() => send({ type: 'oit:save-settings', settings: { targetLanguage: language.value } })); });
 translate.addEventListener('click', () => { void action(async () => {

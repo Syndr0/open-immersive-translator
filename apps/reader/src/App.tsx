@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, Check, Columns2, FileText, Globe2, Languages, LoaderCircle,
-  Menu, Plus, Printer, RefreshCw, Trash2, Upload, X,
+  AlertCircle, ArrowDownToLine, Check, Columns2, FileText, Languages, LoaderCircle,
+  Menu as MenuIcon, Plus, Printer, RefreshCw, Trash2, Upload, X,
 } from 'lucide-react';
 import {
   type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
@@ -10,9 +10,10 @@ import {
 } from './api';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
-import { type Panel, ReaderPanel, preloadSettings } from './reader-panel';
+import { Menu } from './menu';
+import { ProviderMenu } from './provider-menu';
+import { ReaderPanel, preloadSettings } from './reader-panel';
 import { type Mode, ReadingBlock } from './reading-block';
-import { SERVICE_NAMES } from './service-names';
 import { isPendingFormula, isTranslatable } from '@oit/core/document';
 
 const LANGUAGES = [
@@ -41,7 +42,7 @@ function ReaderApp() {
   const [error, setError] = useState<UiMessage>(initialLink.invalid ? { key: 'invalidDocumentLink' } : '');
   const [notice, setNotice] = useState<UiMessage>('');
   const [dragging, setDragging] = useState(false);
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [original, setOriginal] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -130,7 +131,7 @@ function ReaderApp() {
   }, []);
 
   useEffect(() => {
-    globalThis.document.title = document ? `${document.name} · ${t('appName')}` : t('appName');
+    globalThis.document.title = document ? `${document.name} - ${t('appName')}` : t('appName');
   }, [document, t]);
 
 
@@ -163,6 +164,21 @@ function ReaderApp() {
     } finally { if (generation === epoch.current) setBusy(null); }
   }
 
+  function clearLocation() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('document'); url.searchParams.delete('targetLanguage');
+    window.history.replaceState(window.history.state, '', url);
+  }
+
+  /** Documents opens the import screen; the library stays in the sidebar. */
+  function showImport() {
+    beginAction();
+    void cancelPrevious();
+    setDocument(null); setUnits({}); setJob(null); setOriginal(false); setBusy(null);
+    setError(''); setNotice(''); setMobileSidebar(false);
+    clearLocation();
+  }
+
   async function removeDocument(item: DocumentSummary) {
     if (!window.confirm(t('confirmDelete', { name: item.name }))) return;
     const current = document?.id === item.id;
@@ -177,9 +193,7 @@ function ReaderApp() {
     writeRecentIds(readRecentIds().filter((id) => id !== item.id));
     if (current) {
       setDocument(null); setUnits({}); setJob(null); setOriginal(false); setBusy(null); setNotice('');
-      const url = new URL(window.location.href);
-      url.searchParams.delete('document'); url.searchParams.delete('targetLanguage');
-      window.history.replaceState(window.history.state, '', url);
+      clearLocation();
     }
   }
 
@@ -299,7 +313,7 @@ function ReaderApp() {
     finally { setExporting(false); }
   }
 
-  const openPanel = (next: Panel) => { setPanel(next); setMobileSidebar(false); };
+  const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
   const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
   const totalCount = document?.blocks.filter(isTranslatable).length ?? 0;
   const running = isRunning(job);
@@ -307,7 +321,6 @@ function ReaderApp() {
   const progress = job?.total ? Math.min(100, Math.round(job.completed / job.total * 100)) : 0;
   const offline = !health && !healthLoading;
   const demo = health?.provider.kind === 'demo';
-  const providerName = health ? SERVICE_NAMES[health.provider.kind] ? t(SERVICE_NAMES[health.provider.kind]) : health.provider.kind : '';
 
   return (
     <div className="app-shell">
@@ -316,8 +329,7 @@ function ReaderApp() {
       <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
         <a className="brand" href="/" aria-label={t('home')}><Languages size={26} strokeWidth={2} /></a>
         <nav className="nav">
-          <button className="nav-item active" aria-current="page" onClick={() => setMobileSidebar(false)}><FileText size={22} /><span>{t('documents')}</span></button>
-          <button className="nav-item" onClick={() => openPanel('extension')}><Globe2 size={22} /><span>{t('websiteTranslation')}</span></button>
+          <button className="nav-item active" aria-current={document || busy ? undefined : 'page'} onClick={showImport}><FileText size={22} /><span>{t('documents')}</span></button>
         </nav>
         <div className="library-heading">
           <span>{t('library')}</span>
@@ -328,21 +340,18 @@ function ReaderApp() {
             <li key={item.id} className={`library-item ${document?.id === item.id ? 'selected' : ''}`}>
               <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={document?.id === item.id ? 'true' : undefined}>
                 <strong>{item.name}</strong>
-                <small>{item.format.toUpperCase()}{item.pageCount ? ` · ${t('pages', { count: item.pageCount })}` : ''}</small>
+                <small>{item.format.toUpperCase()}</small>
               </button>
               <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
             </li>
           ))}
         </ul>
-        <button className="provider-card" onClick={() => openPanel('settings')} title={t('translationSettings')}>
-          <span className={`status-dot ${offline ? 'offline' : demo || (health && !health.provider.configured) ? 'warning' : healthLoading ? '' : 'online'}`} />
-          <span><strong>{healthLoading ? t('connecting') : offline ? t('serverOffline') : providerName}</strong>{health?.provider.model && <small>{health.provider.model}</small>}</span>
-        </button>
+        <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth()} onSettings={openSettings} />
       </aside>
 
       <main className="main-workspace">
         <header className="topbar page-heading">
-          <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><Menu size={20} /></button>
+          <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><MenuIcon size={20} /></button>
           <h1>{t('documents')}</h1>
           <div className="topbar-right">
             <div className="language-switch" role="group" aria-label={t('interfaceLanguage')}>
@@ -354,7 +363,7 @@ function ReaderApp() {
 
         <div className="workspace-content">
           {offline && <div className="message warning"><AlertCircle size={18} /><span>{t('serverOfflineTitle')}</span><button className="text-button" onClick={() => void refreshHealth()}><RefreshCw size={14} />{t('reconnect')}</button></div>}
-          {demo && <div className="message warning"><AlertCircle size={18} /><span>{t('demoTitle')}</span><button className="text-button" onClick={() => setPanel('settings')}>{t('setupProvider')}</button></div>}
+          {demo && <div className="message warning"><AlertCircle size={18} /><span>{t('demoTitle')}</span><button className="text-button" onClick={openSettings}>{t('setupProvider')}</button></div>}
           {error && <div className="message error" role="alert"><AlertCircle size={18} /><span>{showMessage(error, t)}</span><button className="icon-button" aria-label={t('dismissError')} onClick={() => setError('')}><X size={16} /></button></div>}
           {notice && <div className="message success" role="status"><Check size={18} /><span>{showMessage(notice, t)}</span><button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setNotice('')}><X size={16} /></button></div>}
 
@@ -372,7 +381,6 @@ function ReaderApp() {
               <div className="document-toolbar">
                 <div className="document-title">
                   <h2 title={document.name}>{document.name}</h2>
-                  <p>{document.format.toUpperCase()}{document.pageCount ? ` · ${t('pages', { count: document.pageCount })}` : ''} · {t('translatedCount', { completed: translatedCount, total: totalCount })}</p>
                 </div>
                 {running
                   ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
@@ -388,8 +396,9 @@ function ReaderApp() {
                 </div>
                 <div className="toolbar-actions">
                   {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original ? 'selected' : ''}`} aria-pressed={original} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={() => setOriginal(!original)}><Columns2 size={17} /></button>}
-                  <button className="text-button" disabled={exporting || running || translatedCount === 0} onClick={() => void download('md')}><ArrowDownToLine size={15} />Markdown</button>
-                  <button className="text-button" disabled={exporting || running || translatedCount === 0} onClick={() => void download('html')}><ArrowDownToLine size={15} />HTML</button>
+                  <Menu className="download-menu" label={t('download')} title={t('download')} disabled={exporting || running || translatedCount === 0} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
+                    {(close) => (['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
+                  </Menu>
                   <button className="icon-button" disabled={running} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => window.print()}><Printer size={17} /></button>
                 </div>
               </div>
@@ -409,7 +418,7 @@ function ReaderApp() {
         </div>
       </main>
 
-      {panel && <ReaderPanel panel={panel} target={target} onClose={() => setPanel(null)} onProviderChanged={() => void refreshHealth()} />}
+      {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth()} />}
     </div>
   );
 }
