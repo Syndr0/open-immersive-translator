@@ -1,9 +1,11 @@
 import { getSettings, type Settings } from './settings';
 import type { PageStatus } from './engine';
 import { FrameRegistry } from './frames';
+import { rememberServiceReached } from './service-state';
 
 const frames = new FrameRegistry(chrome.storage.session);
 const statuses = new Map<number, Map<number, PageStatus>>();
+let serviceReached = false;
 
 async function request(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<unknown> {
   const settings = await getSettings();
@@ -25,6 +27,11 @@ async function health(): Promise<{ ok: true; provider: { configured: boolean; ki
   const value = await request('/api/health', {}, 5_000) as { ok?: boolean; provider?: { configured?: boolean; kind?: string; model?: string } } | null;
   if (value?.ok !== true || typeof value.provider?.configured !== 'boolean') {
     throw new Error('The selected service is not a working Open Immersive Translator backend. Use Copy for your agent to check the connection.');
+  }
+  if (!serviceReached) {
+    // Lets the popup later say "start the service" rather than "set it up".
+    serviceReached = true;
+    void rememberServiceReached(chrome.storage.local).catch(() => { serviceReached = false; });
   }
   return value as { ok: true; provider: { configured: boolean; kind?: string; model?: string } };
 }
