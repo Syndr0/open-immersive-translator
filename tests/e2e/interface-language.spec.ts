@@ -2,51 +2,47 @@ import { expect, test } from '@playwright/test';
 
 test('interface language switches independently and survives a reload', async ({ page }) => {
   await page.goto('/');
-  const english = page.getByTestId('ui-language-en');
-  const chinese = page.getByTestId('ui-language-zh');
+  // One switch, drawn like the day/night switch: its knob shows the current language.
+  const language = page.getByTestId('ui-language');
   const heading = page.locator('.page-heading h1');
 
   await expect(heading).toHaveText('Documents');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(english).toHaveAttribute('aria-pressed', 'true');
-  await expect(chinese).toHaveAttribute('aria-pressed', 'false');
+  await expect(language).toHaveAttribute('role', 'switch');
+  await expect(language).not.toBeChecked();
+  await expect(language).toHaveText('EN');
 
-  await chinese.click();
+  await language.click();
   await expect(heading).toHaveText('文档');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-  await expect(chinese).toHaveAttribute('aria-pressed', 'true');
-  await expect(english).toHaveAttribute('aria-pressed', 'false');
+  await expect(language).toBeChecked();
+  await expect(language).toHaveText('中');
   expect(await page.evaluate(() => localStorage.getItem('oit.interface-language.v1'))).toBeTruthy();
 
   await page.reload();
   await expect(heading).toHaveText('文档');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-  await expect(chinese).toHaveAttribute('aria-pressed', 'true');
+  await expect(language).toBeChecked();
 
-  await english.click();
+  await language.click();
   await expect(heading).toHaveText('Documents');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(english).toHaveAttribute('aria-pressed', 'true');
-  await expect(chinese).toHaveAttribute('aria-pressed', 'false');
+  await expect(language).not.toBeChecked();
 });
 
 test('interface language controls stay visible without horizontal overflow on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  const english = page.getByTestId('ui-language-en');
-  const chinese = page.getByTestId('ui-language-zh');
+  const language = page.getByTestId('ui-language');
 
-  await expect(english).toBeVisible();
-  await expect(chinese).toBeVisible();
-  await expect(english).toBeInViewport();
-  await expect(chinese).toBeInViewport();
-  await chinese.click();
+  await expect(language).toBeVisible();
+  await expect(language).toBeInViewport();
+  await language.click();
   await expect(page.locator('.page-heading h1')).toHaveText('文档');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await expect(english).toBeInViewport();
-  await expect(chinese).toBeInViewport();
+  await expect(language).toBeInViewport();
 
-  await english.click();
+  await language.click();
   await expect(page.locator('.page-heading h1')).toHaveText('Documents');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -90,14 +86,14 @@ test('changing interface language preserves document, target, translations and a
   const unsaved = 'UNSAVED DRAFT — keep this wording while changing the interface.';
   await draft.fill(unsaved);
 
-  await page.getByTestId('ui-language-zh').click();
+  await page.getByTestId('ui-language').click();
   await expect(page.locator('.page-heading h1')).toHaveText('文档');
   await expect(target).toHaveValue('es');
   await expect(draft).toHaveValue(unsaved);
   await expect(page.locator('.source-content')).toHaveText(originalSource);
   await expect(page.locator('.translated-content')).toHaveCount(3);
 
-  await page.getByTestId('ui-language-en').click();
+  await page.getByTestId('ui-language').click();
   await expect(page.locator('.page-heading h1')).toHaveText('Documents');
   await expect(draft).toHaveValue(unsaved);
   await expect(target).toHaveValue('es');

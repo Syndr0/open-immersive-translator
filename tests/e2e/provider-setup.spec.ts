@@ -34,7 +34,7 @@ test('services are listed in both interface languages with the active one select
   await expect(key).toHaveAttribute('placeholder', 'Saved. Leave blank to keep it.');
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
 
-  await page.getByTestId('ui-language-zh').click();
+  await page.getByTestId('ui-language').click();
   await expect(page.locator('.provider-card')).toContainText('Google 云翻译');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
@@ -82,7 +82,7 @@ test('the free Google service is identified as unofficial next to a configured C
   await expect(dialog.locator('.field')).toHaveCount(0);
 
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
-  await page.getByTestId('ui-language-zh').click();
+  await page.getByTestId('ui-language').click();
   await expect(page.locator('.provider-card')).toContainText('Codex 翻译');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();

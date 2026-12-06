@@ -10,14 +10,14 @@ const html = (await readFile(new URL('../public/popup.html', import.meta.url), '
 const ready = { ok: true, provider: { configured: true, kind: 'ollama', model: 'qwen' } };
 const guide = 'https://github.com/Syndr0/open-immersive-translator/blob/main/docs/setup.md';
 
-interface Options { reachedBefore?: boolean; online?: boolean; uiLanguage?: string; clipboard?: 'ok' | 'denied' }
+interface Options { reachedBefore?: boolean; online?: boolean; uiLanguage?: string; clipboard?: 'ok' | 'denied'; storedLanguage?: 'en' | 'zh' }
 
 function popup(t: TestContext, options: Options = {}) {
   const dom = new JSDOM(html, { url: 'chrome-extension://test/popup.html', runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(() => dom.window.close());
   const state = { online: options.online ?? false, healthChecks: 0, kind: 'ollama', model: 'qwen', switches: [] as unknown[] };
   const copied: string[] = [];
-  const local: Record<string, unknown> = options.reachedBefore ? { serviceReachedAt: 1 } : {};
+  const local: Record<string, unknown> = { ...(options.reachedBefore ? { serviceReachedAt: 1 } : {}), ...(options.storedLanguage ? { interfaceLanguage: options.storedLanguage } : {}) };
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async writeText(text: string) { if (options.clipboard === 'denied') throw new Error('denied'); copied.push(text); } } });
   Object.assign(dom.window, { chrome: {
     i18n: { getUILanguage: () => options.uiLanguage ?? 'en-US' },
@@ -152,4 +152,33 @@ test('the service row cannot be opened while the local service is unreachable', 
   const { $, until } = popup(t, { reachedBefore: true });
   await until(() => !$('service-offline').hidden);
   assert.equal($<HTMLButtonElement>('service').disabled, true);
+});
+
+test('the 中/EN switch changes the popup language at once and remembers it', async t => {
+  const { document, $, until, local } = popup(t, { online: true });
+  await until(() => $('connection').classList.contains('ok'));
+  assert.equal($('ui-language').getAttribute('aria-checked'), 'false');
+  assert.equal($('ui-language-knob').textContent, 'EN');
+  $('ui-language').click();
+  assert.equal($('translate').textContent, '翻译此页面');
+  assert.equal($('restore').textContent, '显示原文');
+  assert.equal(document.querySelector('h1')?.textContent, '沉浸式翻译');
+  assert.equal($('connection').querySelector('strong')?.textContent, 'Ollama（本地模型）');
+  assert.equal($('ui-language').getAttribute('aria-checked'), 'true');
+  assert.equal($('ui-language-knob').textContent, '中');
+  assert.equal($('ui-language').getAttribute('aria-label'), '中文界面');
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  await until(() => local.interfaceLanguage === 'zh');
+  $('ui-language').click();
+  assert.equal($('translate').textContent, 'Translate this page');
+  assert.equal($('ui-language-knob').textContent, 'EN');
+  assert.equal(document.querySelector('h1')?.textContent, 'Open Immersive Translator');
+  await until(() => local.interfaceLanguage === 'en');
+});
+
+test("a saved popup language wins over Chrome's language", async t => {
+  const { $, until } = popup(t, { online: true, uiLanguage: 'zh-CN', storedLanguage: 'en' });
+  await until(() => $('translate').textContent === 'Translate this page');
+  assert.equal($('ui-language').getAttribute('aria-checked'), 'false');
+  await until(() => $('connection').querySelector('strong')?.textContent === 'Ollama (local model)');
 });

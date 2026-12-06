@@ -47,7 +47,7 @@ export function ProviderMenu({ health, loading, onChanged, onSettings }: {
 
   return <Menu className="provider-switch" buttonClassName="provider-card" label={t('switchService')} title={t('switchService')} onOpen={() => void load()}
     button={() => <>
-      <ChevronsUpDown size={18} aria-hidden="true" />
+      <ChevronsUpDown size={20} strokeWidth={2.6} aria-hidden="true" />
       <span><strong>{loading ? t('connecting') : !health ? t('serverOffline') : name(health.provider.kind)}</strong>{health?.provider.model && <small>{health.provider.model}</small>}</span>
     </>}>
     {(close) => <>

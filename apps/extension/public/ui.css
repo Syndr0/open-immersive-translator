@@ -12,6 +12,12 @@
   --oit-danger: #f4212e;
   --oit-success: #00ba7c;
   --oit-focus: #1d9bf0;
+  --oit-field: #f1f3f4;
+  --oit-field-hover: #e4e7e9;
+  --oit-switch: #eceff1;
+  --oit-switch-hover: #e1e5e8;
+  --oit-switch-border: transparent;
+  --oit-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23536471' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
   color-scheme: light dark;
   font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--oit-text);
@@ -30,27 +36,41 @@
     --oit-primary: #eff3f4;
     --oit-primary-hover: #d7dbdc;
     --oit-on-primary: #0f1419;
+    --oit-field: #16181c;
+    --oit-field-hover: #24272c;
+    --oit-switch: #000;
+    --oit-switch-hover: #16181c;
+    --oit-switch-border: #3e4144;
+    --oit-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238b98a5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--oit-background); }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--oit-focus); outline-offset: 2px; }
-.popup { width: 320px; }
+.popup { width: 360px; }
 header { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; }
 .logo { flex-shrink: 0; width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 h1 { margin: 0; font-size: 17px; font-weight: 800; }
+.popup h1 { flex: 1; min-width: 0; font-size: 15px; }
+/* The 中/EN switch, drawn like the reader's day/night switch: a white knob sliding in a pill. */
+.switch { display: inline-flex; flex-shrink: 0; align-items: center; width: 54px; height: 30px; min-height: 0; padding: 0 3px; border: 1px solid var(--oit-switch-border); border-radius: 9999px; background: var(--oit-switch); transition: background-color .2s; }
+.switch:hover { background: var(--oit-switch-hover); }
+.switch-knob { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #fff; color: #0f1419; box-shadow: 0 1px 3px rgba(15, 20, 25, .28); font-size: 11px; font-weight: 800; line-height: 1; transition: transform .2s; }
+.switch-knob.end { transform: translateX(22px); }
 main { padding: 0 16px 16px; }
-.service { display: flex; align-items: center; gap: 10px; width: calc(100% + 16px); min-height: 0; margin: 0 -8px; padding: 8px; border-radius: 12px; font-weight: 400; text-align: left; }
+.service { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 0; padding: 10px 12px; border: 1px solid var(--oit-border-strong); border-radius: 12px; font-weight: 400; text-align: left; }
 .service:hover:not(:disabled), .service[aria-expanded="true"] { background: var(--oit-hover); }
 .service:disabled { opacity: 1; cursor: default; }
 .service:disabled .switch-icon { display: none; }
 .switch-icon, .service-menu svg { flex-shrink: 0; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.switch-icon { color: var(--oit-muted); }
+.switch-icon { width: 20px; height: 20px; stroke-width: 2.6; color: var(--oit-text); }
 .connection { display: flex; flex-direction: column; min-width: 0; color: var(--oit-muted); font-size: 13px; overflow-wrap: anywhere; }
 .connection.ok { color: var(--oit-text); }
 .connection strong { font-size: 14px; font-weight: 700; }
 .connection small { color: var(--oit-muted); font-size: 12px; }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
+.service-menu { animation: menu-in .14s ease; }
 .service-menu { margin: 6px 0 0; padding: 6px; border: 1px solid var(--oit-border); border-radius: 12px; background: var(--oit-background); }
 .service-menu .menu-heading { padding: 6px 10px 2px 34px; color: var(--oit-muted); font-size: 12px; font-weight: 700; }
 .service-menu .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 0; padding: 7px 10px 7px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left; }
@@ -62,10 +82,15 @@ main { padding: 0 16px 16px; }
 .service-menu .menu-note.error { color: var(--oit-danger); }
 label { display: block; margin: 16px 0 6px; color: var(--oit-muted); font-size: 13px; font-weight: 600; }
 input, select { width: 100%; min-height: 40px; padding: 0 14px; border: 1px solid var(--oit-border-strong); border-radius: 9999px; background: var(--oit-background); color: var(--oit-text); font: inherit; }
+/* A filled light-grey field that darkens on hover, with its own arrow set in from the edge. */
+select { appearance: none; -webkit-appearance: none; padding: 0 40px 0 16px; border-color: transparent; background: var(--oit-field) var(--oit-chevron) no-repeat right 16px center / 12px 12px; cursor: pointer; }
+select:hover { background-color: var(--oit-field-hover); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--oit-focus); box-shadow: 0 0 0 1px var(--oit-focus); }
 button { cursor: pointer; min-height: 40px; padding: 0 16px; border: 0; border-radius: 9999px; font: inherit; font-weight: 700; color: inherit; background: transparent; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 .primary { width: 100%; margin-top: 12px; background: var(--oit-primary); color: var(--oit-on-primary); }
+.actions { display: flex; gap: 8px; margin-top: 12px; }
+.actions button { flex: 1 1 auto; width: auto; margin: 0; padding: 0 12px; font-size: 14px; white-space: nowrap; }
 .primary:hover:not(:disabled) { background: var(--oit-primary-hover); }
 .secondary { width: 100%; margin-top: 8px; border: 1px solid var(--oit-border-strong); }
 .secondary:hover:not(:disabled) { background: var(--oit-hover); }
