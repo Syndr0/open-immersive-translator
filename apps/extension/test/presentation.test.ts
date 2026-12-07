@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { createTranslationPresentation, presentationFingerprint } from '../src/presentation';
+import { createRunPresentation, createTranslationPresentation, presentationFingerprint } from '../src/presentation';
 import { renderTranslation, serializeParagraph } from '../src/dom';
 
 const documentFor = (html: string) => new JSDOM(html, { url: 'https://example.com/' }).window.document;
@@ -71,4 +71,35 @@ test('presentation signatures exclude dimensions and position changed by inserte
   assert.deepEqual(presentationFingerprint(host), initial);
   host.style.fontSize = '20px';
   assert.notDeepEqual(presentationFingerprint(host), initial);
+});
+
+test('a negative source margin never pulls the translation over its source', () => {
+  // Hacker News comment headers: margin-top:2px; margin-bottom:-10px, then a <br>.
+  const document = documentFor('<div id="pulled" style="margin-top:2px;margin-bottom:-10px">user 6 hours ago</div><div id="raised" style="margin:-20px 0 4px">Raised block</div><div id="both" style="margin:-6px 0 -3px">Both negative</div><p id="plain" style="margin:12px 0 8px">Plain paragraph</p>');
+  const margins = (id: string) => {
+    const { element } = createTranslationPresentation(document.getElementById(id)!);
+    return [element.style.marginTop, element.style.marginBottom];
+  };
+  // The top margin cancels the source's pull, and the bottom one keeps the page's spacing after it.
+  assert.deepEqual(margins('pulled'), ['10px', '-10px']);
+  assert.deepEqual(margins('raised'), ['0px', '4px']);
+  assert.deepEqual(margins('both'), ['3px', '-3px']);
+  assert.deepEqual(margins('plain'), ['12px', '8px']);
+});
+
+test('a run translation is a block spaced like the block beside its run', () => {
+  const document = documentFor('<div id="host" style="font-size:12px;color:rgb(0,0,0);margin:30px 40px">Lead text.<p style="margin-top:8px;margin-bottom:2px">Second.</p><pre style="margin-top:-5px">x</pre></div>');
+  const host = document.querySelector('#host')!;
+  const [paragraph, pre] = [document.querySelector('p')!, document.querySelector('pre')!];
+  const lead = createRunPresentation(host, paragraph, null);
+  assert.equal(lead.tagName, 'DIV');
+  assert.equal(lead.style.display, 'block');
+  assert.equal(lead.getAttribute('data-oit-layout'), 'block');
+  assert.equal(lead.style.fontSize, '12px');
+  assert.equal(lead.style.color, 'rgb(0, 0, 0)');
+  // Never the host's own margins: the translation sits inside the host.
+  assert.deepEqual([lead.style.marginTop, lead.style.marginRight, lead.style.marginBottom, lead.style.marginLeft], ['8px', '0px', '0px', '0px']);
+  assert.equal(createRunPresentation(host, null, paragraph).style.marginTop, '2px');
+  assert.equal(createRunPresentation(host, pre, null).style.marginTop, '0px');
+  assert.equal(createRunPresentation(host, null, null).style.marginTop, '0px');
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { paragraphCandidates, paragraphOwner, renderTranslation, scanParagraphs, serializeParagraph } from '../src/dom';
+import { paragraphCandidates, paragraphOwner, renderTranslation, runBoundary, scanParagraphs, segmentsOf, serializeParagraph, serializeSegment, translatable } from '../src/dom';
 import { loopbackUrl } from '../src/settings';
 
 const documentFor = (html: string) => new JSDOM(html, { url: 'https://example.com/' }).window.document;
@@ -188,4 +188,81 @@ test('body prose and later attached paragraphs remain eligible after outside-roo
   document.body.append(detached);
   assert.equal(paragraphOwner(detached.firstChild!), detached);
   assert.deepEqual(scanParagraphs(document.documentElement).map(element => serializeParagraph(element).sourceText), ['Bare body prose.', 'New body paragraph.']);
+});
+
+test('bare text beside block children becomes one segment per run, each placed before the next block', () => {
+  // Hacker News comment text: the first paragraph is bare text before the <p> elements.
+  const document = documentFor('<div id="host">First <a href="/x">linked</a> paragraph.<p>Second paragraph.</p><pre>npm start</pre>Trailing <em>words</em>.</div>');
+  const host = document.querySelector('#host')!;
+  const segments = segmentsOf(host);
+  assert.deepEqual(segments.map(segment => serializeSegment(segment).text), ['First [[OIT_OPEN_0]]linked[[OIT_CLOSE_0]] paragraph.', 'Trailing [[OIT_OPEN_0]]words[[OIT_CLOSE_0]].']);
+  assert.deepEqual(segments.map(segment => segment.start), [host.firstChild, document.querySelector('pre')!.nextSibling]);
+  const first = runBoundary(host, segments[0]!.start!);
+  assert.equal(first.last.textContent, ' paragraph.');
+  assert.equal(first.next, document.querySelector('p'));
+  assert.equal(first.previous, null);
+  const trailing = runBoundary(host, segments[1]!.start!);
+  assert.equal(trailing.last, host.lastChild);
+  assert.equal(trailing.next, null);
+  assert.equal(trailing.previous, document.querySelector('pre'));
+  // The <p> stays its own paragraph and the whole-host text is unchanged.
+  assert.deepEqual(segmentsOf(document.querySelector('p')!).map(segment => serializeSegment(segment).sourceText), ['Second paragraph.']);
+  assert.deepEqual(scanParagraphs(document.body), [host, document.querySelector('p')]);
+});
+
+test('text without a flow-breaking child stays one whole-block segment', () => {
+  const document = documentFor(`<div id="inline">Text <span style="display:inline-block">badge</span> <div style="display:inline">inline div</div> <img src="x.png" alt=""><br>more.</div>
+    <div id="float"><div style="float:left">Float</div>Wrapped text.</div>
+    <div id="positioned">Text <div style="position:absolute">Overlay</div> continues.</div>
+    <div id="hidden">Text <div style="display:none">gone</div> continues.</div>
+    <div id="flex" style="display:flex">Label<div>Value</div></div>`);
+  for (const id of ['inline', 'float', 'positioned', 'hidden', 'flex']) {
+    const host = document.getElementById(id)!;
+    assert.deepEqual(segmentsOf(host), [{ host }], id);
+  }
+});
+
+test('injected translations never split a run, and a removed run start empties its text', () => {
+  const document = documentFor('<div id="host">Lead text.<p>Paragraph.</p></div>');
+  const host = document.querySelector('#host')!;
+  const wrapper = document.createElement('div'); wrapper.setAttribute('data-oit-owned', 'translation'); wrapper.textContent = 'Translation';
+  host.firstChild!.after(wrapper);
+  const segments = segmentsOf(host);
+  assert.equal(segments.length, 1);
+  assert.equal(serializeSegment(segments[0]!).sourceText, 'Lead text.');
+  assert.equal(runBoundary(host, segments[0]!.start!).last, host.firstChild);
+  const start = segments[0]!.start!;
+  start.remove();
+  assert.equal(translatable(serializeSegment({ host, start })), false);
+});
+
+test('a run in a hidden or excluded host has no text', () => {
+  const document = documentFor('<div id="host" style="visibility:hidden">Lead text.<p>Paragraph.</p></div><div id="skip" translate="no">Lead text.<p>Paragraph.</p></div>');
+  for (const id of ['host', 'skip']) {
+    const host = document.getElementById(id)!;
+    const [run] = segmentsOf(host);
+    assert.ok(run?.start, id);
+    assert.equal(serializeSegment(run!).sourceText, '', id);
+  }
+});
+
+const hackerNewsComment = `<table><tr class="athing comtr"><td class="default"><div style="margin-top:2px; margin-bottom:-10px;"><span class="comhead">
+  <a href="user?id=thetrustworthy" class="hnuser">thetrustworthy</a> <span class="age" title="2026-12-06T19:00:00"><a href="item?id=2">6 hours ago</a></span>
+  <span class="navs"> | <a href="#3" class="clicky">next</a> <a class="togg clicky" href="javascript:void(0)">[–]</a></span></span></div><br>
+  <div class="comment"><div class="commtext c00">First paragraph of the comment.<p>Second paragraph.</p></div>
+  <div class="reply"><p><font size="1"><u><a href="reply?id=2">reply</a></u></font></p></div></div></td></tr></table>
+  <table><tr><td class="subtext"><span class="subline"><span class="score">128 points</span> by <a href="user?id=thetrustworthy" class="hnuser">thetrustworthy</a> <span class="age"><a href="item?id=1">6 hours ago</a></span> | <a href="hide?id=1">hide</a></span></td></tr></table>`;
+
+test('on Hacker News, usernames, meta lines and reply links are never picked', () => {
+  const document = new JSDOM(hackerNewsComment, { url: 'https://news.ycombinator.com/item?id=1' }).window.document;
+  const picked = scanParagraphs(document.body).flatMap(segmentsOf).map(segment => serializeSegment(segment).sourceText);
+  assert.deepEqual(picked, ['First paragraph of the comment.', 'Second paragraph.']);
+});
+
+test('the Hacker News rule applies to that host only', () => {
+  const document = new JSDOM(hackerNewsComment, { url: 'https://example.com/item?id=1' }).window.document;
+  const picked = scanParagraphs(document.body).map(element => serializeParagraph(element).sourceText.replace(/\s+/g, ' '));
+  assert.ok(picked.some(text => text.startsWith('thetrustworthy 6 hours ago')), picked.join(' / '));
+  assert.ok(picked.includes('reply'));
+  assert.ok(picked.some(text => text.startsWith('128 points by thetrustworthy')));
 });

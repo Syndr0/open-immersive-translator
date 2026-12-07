@@ -1,5 +1,5 @@
-import { OWNED, owned, paragraphCandidates, paragraphOwner, renderTranslation, scanParagraphs, serializeParagraph, type Serialization } from './dom';
-import { createTranslationPresentation } from './presentation';
+import { OWNED, owned, paragraphCandidates, paragraphOwner, renderTranslation, runBoundary, scanParagraphs, segmentsOf, serializeSegment, translatable, type Segment, type Serialization } from './dom';
+import { createRunPresentation, createTranslationPresentation } from './presentation';
 
 export interface TranslationReply {
   results: Array<{ id: string; text: string }>;
@@ -12,20 +12,25 @@ export interface EngineOptions {
   translate: (segments: Array<{ id: string; text: string }>, signal: AbortSignal, onProgress?: (reply: TranslationReply) => void) => Promise<TranslationReply>;
   onStatus?: (status: PageStatus) => void;
 }
-interface Paragraph {
+interface Paragraph extends Segment {
   id: string;
-  host: Element;
+  key: string;
   source: Serialization;
   status: 'queued' | 'pending' | 'translated' | 'skipped' | 'failed';
   visible: boolean;
   wrapper?: Element;
   error?: string;
 }
-interface ScanTask { generation: number; iterator: Generator<Element | null>; candidates: Set<Element>; timer?: ReturnType<typeof setTimeout> }
+interface ScanTask { generation: number; iterator: Generator<Element | null>; candidates: Set<string>; timer?: ReturnType<typeof setTimeout> }
 
 /** One frame owns this engine, its DOM references and cancellation generation. */
 export class PageTranslator {
-  private records = new Map<Element, Paragraph>();
+  /** Keyed by segment: a whole block, or one run of a block's own text. */
+  private records = new Map<string, Paragraph>();
+  /** Hosts observed for visibility, with how many records share each. */
+  private observed = new Map<Element, number>();
+  private nodeIds = new WeakMap<Node, number>();
+  private nextNodeId = 0;
   private generation = 0;
   private nextId = 0;
   private enabled = false;
@@ -50,9 +55,11 @@ export class PageTranslator {
     const window = this.document.defaultView!;
     if (typeof window.IntersectionObserver === 'function') {
       this.intersections = new window.IntersectionObserver(entries => {
-        for (const entry of entries) {
-          const record = this.records.get(entry.target);
-          if (record) record.visible = entry.isIntersecting;
+        // Runs of one block share its visibility; a later entry is the newer state.
+        const visible = new Map(entries.map(entry => [entry.target, entry.isIntersecting]));
+        for (const record of this.records.values()) {
+          const value = visible.get(record.host);
+          if (value !== undefined) record.visible = value;
         }
         this.schedule(); this.report();
       }, { rootMargin: '1200px 0px' });
@@ -107,6 +114,7 @@ export class PageTranslator {
     // Host applications can clone/replace a subtree containing our injected nodes.
     for (const element of this.document.querySelectorAll(`[${OWNED}="translation"],[${OWNED}="controls"]`)) element.remove();
     this.records.clear();
+    this.observed.clear();
     this.busy = false;
     this.pausedError = undefined;
     this.report();
@@ -124,9 +132,7 @@ export class PageTranslator {
   }
 
   private removeDetached(): void {
-    for (const [host, record] of this.records) {
-      if (!this.inBody(host)) { record.wrapper?.remove(); this.records.delete(host); this.intersections?.unobserve(host); }
-    }
+    for (const [key, record] of this.records) if (!this.attached(record)) this.forget(key);
     const registered = new Set([...this.records.values()].map(record => record.wrapper).filter(Boolean));
     for (const element of this.document.querySelectorAll(`[${OWNED}="translation"]`)) if (!registered.has(element)) element.remove();
     this.report();
@@ -161,24 +167,24 @@ export class PageTranslator {
           this.scans.delete(root);
           // A concurrent, smaller dirty-root scan may have discovered a new source.
           // Recheck absent owners before removing their current record.
-          for (const [host, record] of this.records) {
-            if ((root === host || root.contains(host)) && !task.candidates.has(host) && !scanParagraphs(host).includes(host)) {
-              record.wrapper?.remove(); this.records.delete(host); this.intersections?.unobserve(host);
-            }
+          for (const [key, record] of this.records) {
+            if ((root === record.host || root.contains(record.host)) && !task.candidates.has(key) && !this.stillTranslatable(record)) this.forget(key);
           }
           this.schedule(); this.report();
           return;
         }
         const host = item.value;
         if (host && this.inBody(host)) {
-          const source = serializeParagraph(host);
-          if (source.sourceText.length >= 2 && /\p{L}/u.test(source.sourceText)) {
-            task.candidates.add(host);
-            const previous = this.records.get(host);
+          for (const segment of segmentsOf(host)) {
+            const source = serializeSegment(segment);
+            if (!translatable(source)) continue;
+            const key = this.key(segment);
+            task.candidates.add(key);
+            const previous = this.records.get(key);
             if (previous?.source.signature !== source.signature) {
-              previous?.wrapper?.remove();
-              const record: Paragraph = { id: `p${this.nextId++}`, host, source, status: 'queued', visible: true };
-              this.records.set(host, record); this.intersections?.observe(host);
+              if (previous) this.forget(key);
+              const record: Paragraph = { ...segment, id: `p${this.nextId++}`, key, source, status: 'queued', visible: true };
+              this.remember(record);
               fresh.push(record);
             }
           }
@@ -210,7 +216,8 @@ export class PageTranslator {
       let score = box.top >= (this.document.defaultView?.innerHeight ?? 800) || box.bottom < 0 ? 100 : 0;
       if (host.closest('main,article,[role="main"]')) score -= 10;
       if (/^H[1-6]$/.test(host.tagName)) score -= 5;
-      else if (host.matches('p,blockquote,figcaption')) score -= 3;
+      // A run of text between blocks is prose, like the <p> elements beside it.
+      else if (record.start || host.matches('p,blockquote,figcaption')) score -= 3;
       if (host.closest('nav,header,footer,aside,[role="navigation"],[role="banner"],[role="contentinfo"]')) score += 20;
       if (record.source.sourceText.length < 20 && !/^H[1-6]$/.test(host.tagName)) score += 3;
       return score;
@@ -283,8 +290,8 @@ export class PageTranslator {
   }
 
   private current(record: Paragraph): boolean {
-    if (!this.inBody(record.host) || this.records.get(record.host) !== record) return false;
-    if (serializeParagraph(record.host).signature !== record.source.signature) {
+    if (!this.inBody(record.host) || this.records.get(record.key) !== record) return false;
+    if (!this.attached(record) || serializeSegment(record).signature !== record.source.signature) {
       this.refresh(record.host);
       return false;
     }
@@ -294,19 +301,28 @@ export class PageTranslator {
   private wrapper(record: Paragraph): Element {
     // A document permits only one root element. Never insert a sibling beside
     // <html>, head metadata, or a portal another extension moved outside body.
-    if (!this.inBody(record.host)) throw new Error('The source paragraph is outside the page body.');
+    if (!this.attached(record)) throw new Error('The source paragraph is outside the page body.');
     if (record.wrapper?.isConnected) {
       record.wrapper.removeAttribute('data-oit-pending'); record.wrapper.removeAttribute('aria-busy');
       record.wrapper.replaceChildren();
       return record.wrapper;
     }
-    const { element, placement } = createTranslationPresentation(record.host);
+    let element: HTMLElement, insert: (element: Element) => void;
+    if (record.start) {
+      // Inside the host, between this run and the block that follows it.
+      const { last, next, previous } = runBoundary(record.host, record.start);
+      element = createRunPresentation(record.host, next, previous);
+      insert = element => last.after(element);
+    } else {
+      const presentation = createTranslationPresentation(record.host);
+      element = presentation.element;
+      insert = element => presentation.placement === 'append' ? record.host.append(element) : record.host.after(element);
+    }
     element.setAttribute(OWNED, 'translation');
     element.className = `oit-translation oit-${this.options?.theme ?? 'subtle'}`;
     element.setAttribute('lang', this.options?.targetLanguage ?? '');
     element.setAttribute('dir', /^(ar|he|fa|ur)(-|$)/.test(this.options?.targetLanguage ?? '') ? 'rtl' : 'auto');
-    if (placement === 'append') record.host.append(element);
-    else record.host.after(element);
+    insert(element);
     record.wrapper = element;
     return element;
   }
@@ -323,6 +339,42 @@ export class PageTranslator {
   private inBody(host: Element): boolean {
     const body = this.document.body;
     return host.isConnected && !!body && (host === body || body.contains(host));
+  }
+
+  /** The host is in the body and, for a run, its first node is still the host's child. */
+  private attached(record: Paragraph): boolean {
+    return this.inBody(record.host) && (!record.start || record.start.parentNode === record.host);
+  }
+
+  /** Whether a record the last scan did not reach still matches its host's current segments. */
+  private stillTranslatable(record: Paragraph): boolean {
+    if (!scanParagraphs(record.host).includes(record.host)) return false;
+    return segmentsOf(record.host).some(segment => segment.start === record.start && translatable(serializeSegment(segment)));
+  }
+
+  /** Stable per segment while its node lives; blocks and runs never share a key. */
+  private key(segment: Segment): string {
+    const node = segment.start ?? segment.host;
+    let id = this.nodeIds.get(node);
+    if (id === undefined) { id = this.nextNodeId++; this.nodeIds.set(node, id); }
+    return `${segment.start ? 'run' : 'block'}:${id}`;
+  }
+
+  private remember(record: Paragraph): void {
+    this.records.set(record.key, record);
+    const count = this.observed.get(record.host) ?? 0;
+    if (!count) this.intersections?.observe(record.host);
+    this.observed.set(record.host, count + 1);
+  }
+
+  private forget(key: string): void {
+    const record = this.records.get(key);
+    if (!record) return;
+    record.wrapper?.remove();
+    this.records.delete(key);
+    const count = (this.observed.get(record.host) ?? 1) - 1;
+    if (count > 0) this.observed.set(record.host, count);
+    else { this.observed.delete(record.host); this.intersections?.unobserve(record.host); }
   }
 
   private report(): void { this.options?.onStatus?.(this.status()); }

@@ -450,3 +450,78 @@ test('a late fatal error after Restore cannot recreate errors, overlays or faile
   assert.equal(engine.status().failed, 0); assert.equal(engine.status().error, undefined);
   engine.restore(); window.close();
 });
+
+const layout = (host: Element) => [...host.childNodes].map(node => node.nodeType === 3 ? `text:${node.textContent}`
+  : (node as Element).matches('[data-oit-owned]') ? `translation:${node.textContent}` : (node as Element).id || (node as Element).tagName);
+
+test('a bare first paragraph is translated right below itself, not after the whole block', async () => {
+  // Hacker News comment text: the first paragraph is bare text before the <p> elements.
+  const window = new JSDOM('<main><div id="comment">First paragraph of a <a href="/c">comment</a>.<p id="second">Second paragraph.</p><pre id="code">npm start</pre><p id="third">Third paragraph.</p></div></main>', { url: 'https://example.com/' }).window;
+  const host = window.document.querySelector('#comment')!;
+  const original = host.outerHTML;
+  const requests: string[] = [];
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => {
+    requests.push(...segments.map(segment => segment.text));
+    return { results: fixtureResults(segments), errors: [] };
+  } });
+  await waitFor(() => engine.status().state === 'ready');
+  assert.deepEqual(engine.status(), { state: 'ready', total: 3, translated: 3, failed: 0, pending: 0 });
+  assert.deepEqual(requests.sort(), ['First paragraph of a [[OIT_OPEN_0]]comment[[OIT_CLOSE_0]].', 'Second paragraph.', 'Third paragraph.']);
+  assert.deepEqual(layout(host), ['text:First paragraph of a ', 'A', 'text:.', 'translation:Fixture: First paragraph of a comment.', 'second', 'translation:Fixture: Second paragraph.', 'code', 'third', 'translation:Fixture: Third paragraph.']);
+  assert.equal(host.querySelector('[data-oit-owned] a')?.getAttribute('href'), '/c');
+  assert.equal(host.nextSibling, null);
+  engine.restore();
+  assert.equal(host.outerHTML, original);
+  window.close();
+});
+
+test('an edited run is translated again in place, and a block that loses its blocks becomes one segment', async () => {
+  const window = new JSDOM('<main><div id="comment">Lead paragraph.<p id="second">Second paragraph.</p></div></main>').window;
+  const host = window.document.querySelector('#comment')!;
+  const requests: string[] = [];
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => {
+    requests.push(...segments.map(segment => segment.text));
+    return { results: fixtureResults(segments), errors: [] };
+  } });
+  await waitFor(() => engine.status().translated === 2);
+  (host.firstChild as Text).data = 'Edited lead paragraph.';
+  await waitFor(() => layout(host)[1] === 'translation:Fixture: Edited lead paragraph.');
+  assert.deepEqual(layout(host), ['text:Edited lead paragraph.', 'translation:Fixture: Edited lead paragraph.', 'second', 'translation:Fixture: Second paragraph.']);
+  assert.equal(requests.length, 3);
+  host.querySelector('p')!.remove();
+  await waitFor(() => host.nextElementSibling?.textContent === 'Fixture: Edited lead paragraph.');
+  assert.deepEqual(layout(host), ['text:Edited lead paragraph.']);
+  assert.deepEqual(engine.status(), { state: 'ready', total: 1, translated: 1, failed: 0, pending: 0 });
+  engine.restore();
+  assert.equal(window.document.querySelector('[data-oit-owned]'), null);
+  window.close();
+});
+
+test('runs of one block share its visibility and keep it observed until the last run goes', async () => {
+  const window = new JSDOM('<main><p id="near">Near paragraph.</p><div id="far">Far lead text.<p id="far-p">Far paragraph.</p>Far trailing text.</div></main>').window;
+  const far = window.document.querySelector('#far')!, farParagraph = window.document.querySelector('#far-p')!;
+  for (const element of [far, farParagraph]) element.getBoundingClientRect = () => new window.DOMRect(0, 5000, 300, 20);
+  let intersect!: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void;
+  const observed: Element[] = [], unobserved: Element[] = [];
+  Object.assign(window, { IntersectionObserver: class {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe(target: Element) { observed.push(target); } unobserve(target: Element) { unobserved.push(target); } disconnect() {}
+  } });
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => ({ results: fixtureResults(segments), errors: [] }) });
+  await waitFor(() => engine.status().state === 'waiting');
+  assert.deepEqual(engine.status(), { state: 'waiting', total: 4, translated: 1, failed: 0, pending: 3 });
+  assert.equal(observed.filter(target => target === far).length, 1);
+  intersect([{ target: far, isIntersecting: true }, { target: farParagraph, isIntersecting: true }]);
+  await waitFor(() => engine.status().state === 'ready');
+  assert.deepEqual(layout(far), ['text:Far lead text.', 'translation:Fixture: Far lead text.', 'far-p', 'translation:Fixture: Far paragraph.', 'text:Far trailing text.', 'translation:Fixture: Far trailing text.']);
+  far.lastChild!.previousSibling!.remove();
+  await waitFor(() => engine.status().total === 3);
+  assert.equal(unobserved.includes(far), false);
+  far.remove();
+  await waitFor(() => engine.status().total === 1);
+  assert.equal(unobserved.filter(target => target === far).length, 1);
+  engine.restore(); window.close();
+});

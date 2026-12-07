@@ -1,4 +1,5 @@
 import { copyTypography, presentationFingerprint } from './presentation';
+import { siteSkipSelector } from './sites';
 
 export const OWNED = 'data-oit-owned';
 const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'FIGCAPTION', 'TD', 'TH', 'DD', 'DT', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'BODY']);
@@ -19,6 +20,17 @@ export interface Serialization {
   tokens: string[];
 }
 
+/** One unit of translation: a block's own text, or one run of it. */
+export interface Segment {
+  /** The nearest layout block of the text. */
+  host: Element;
+  /**
+   * Set when block children split host's own inline content into runs: the
+   * first child node of this run. The run ends before the next such block.
+   */
+  start?: ChildNode;
+}
+
 export function owned(node: Node | null): boolean {
   const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
   return !!element?.closest(`[${OWNED}]`);
@@ -30,8 +42,19 @@ function inDocumentBody(node: Node): boolean {
   return !!body && !!element && element.tagName !== 'HTML' && !element.closest('head') && (node === body || body.contains(node));
 }
 
+const skipSelectors = new WeakMap<Document, string>();
+/** Generic exclusions plus the page chrome of a known site (see sites.ts). */
+function skipSelector(document: Document): string {
+  let selector = skipSelectors.get(document);
+  if (selector === undefined) {
+    selector = [SKIP, OTHER_TRANSLATOR, siteSkipSelector(document.location?.hostname ?? '')].filter(Boolean).join(',');
+    skipSelectors.set(document, selector);
+  }
+  return selector;
+}
+
 function excluded(element: Element): boolean {
-  return owned(element) || !!element.closest(`${SKIP},${OTHER_TRANSLATOR}`);
+  return owned(element) || !!element.closest(skipSelector(element.ownerDocument));
 }
 
 function isBlock(element: Element): boolean {
@@ -124,14 +147,84 @@ export function* paragraphCandidates(root: Element): Generator<Element | null> {
   }
 }
 
+/** Worth a provider request: at least two characters, including a letter. */
+export function translatable(source: Serialization): boolean {
+  const value = source.sourceText.trim();
+  return value.length >= 2 && /\p{L}/u.test(value);
+}
+
 export function scanParagraphs(root: Element): Element[] {
-  return [...paragraphCandidates(root)].filter((element): element is Element => !!element).filter(element => {
-    const value = serializeParagraph(element).sourceText.trim();
-    return value.length >= 2 && /\p{L}/u.test(value);
-  });
+  return [...paragraphCandidates(root)].filter((element): element is Element => !!element).filter(element => translatable(serializeParagraph(element)));
+}
+
+// Display types that start their own lines inside a block container.
+const BLOCK_LEVEL = new Set(['block', 'list-item', 'table', 'flex', 'grid', 'flow-root']);
+
+/**
+ * A child on its own lines in normal flow: its parent's text before and after
+ * it reads as separate paragraphs. Floats and positioned boxes leave that text
+ * in one flow; owned translations are not page content.
+ */
+function breaksFlow(node: Node): boolean {
+  if (node.nodeType !== 1 || owned(node)) return false;
+  const style = (node as Element).ownerDocument.defaultView?.getComputedStyle(node as Element);
+  return !!style && BLOCK_LEVEL.has(style.display) && !/^(left|right|inline-start|inline-end)$/.test(style.getPropertyValue('float'))
+    && !['absolute', 'fixed'].includes(style.position);
+}
+
+/** First nodes of the runs of host's own inline content, when its block children split it. */
+function runStarts(host: Element): ChildNode[] | undefined {
+  // Flex and grid children are laid out as items; a block between them would change that layout.
+  if (/flex|grid/.test(host.ownerDocument.defaultView?.getComputedStyle(host).display ?? '')) return undefined;
+  const starts: ChildNode[] = [];
+  let split = false, open = false;
+  for (const child of host.childNodes) {
+    if (child.nodeType === 1 && owned(child)) continue;
+    if (breaksFlow(child)) { split = true; open = false; }
+    else if (!open) { starts.push(child); open = true; }
+  }
+  return split ? starts : undefined;
+}
+
+/**
+ * Host's own text as one segment, or one segment per run when block children
+ * split it: Hacker News puts a comment's first paragraph as bare text before its
+ * <p> elements, and that paragraph's translation belongs right below it.
+ */
+export function segmentsOf(host: Element): Segment[] {
+  return runStarts(host)?.map(start => ({ host, start })) ?? [{ host }];
+}
+
+/** The run from start up to the next block child; owned nodes are not part of it. */
+function runNodes(host: Element, start: ChildNode): ChildNode[] {
+  const nodes: ChildNode[] = [];
+  if (start.parentNode !== host) return nodes;
+  for (let node: ChildNode | null = start; node && !breaksFlow(node); node = node.nextSibling) {
+    if (node.nodeType !== 1 || !owned(node)) nodes.push(node);
+  }
+  return nodes;
+}
+
+/** A run's translation goes right after its last node; the blocks beside the run set its spacing. */
+export function runBoundary(host: Element, start: ChildNode): { last: ChildNode; next: Element | null; previous: Element | null } {
+  const last = runNodes(host, start).at(-1) ?? start;
+  let next = last.nextSibling;
+  while (next && !breaksFlow(next)) next = next.nextSibling;
+  let previous = start.previousSibling;
+  while (previous && !breaksFlow(previous)) previous = previous.previousSibling;
+  return { last, next: next as Element | null, previous: previous as Element | null };
+}
+
+export function serializeSegment(segment: Segment): Serialization {
+  return segment.start ? serialize(segment.host, runNodes(segment.host, segment.start)) : serialize(segment.host);
 }
 
 export function serializeParagraph(host: Element): Serialization {
+  return serialize(host);
+}
+
+/** The whole host, or only the given run of its child nodes. */
+function serialize(host: Element, run?: Node[]): Serialization {
   if (!inDocumentBody(host)) return { text: '', sourceText: '', signature: 'outside-document-body', templates: new Map(), protectedNodes: new Map(), tokens: [] };
   let next = 0;
   let sourceText = '';
@@ -158,7 +251,8 @@ export function serializeParagraph(host: Element): Serialization {
     }
     return content();
   };
-  const text = visit(host).trim();
+  // A run's top-level text nodes have no element of their own to check: check the host.
+  const text = (!run ? visit(host) : excluded(host) || hidden(host, styles) ? '' : run.map(visit).join('')).trim();
   const signature = JSON.stringify([
     text,
     ['hidden', 'aria-hidden', 'translate', 'contenteditable', 'class', 'style'].map(name => [name, host.getAttribute(name)]),
