@@ -352,12 +352,18 @@ export class PageTranslator {
     return segmentsOf(record.host).some(segment => segment.start === record.start && translatable(serializeSegment(segment)));
   }
 
-  /** Stable per segment while its node lives; blocks and runs never share a key. */
+  /**
+   * Stable per segment while its nodes live; blocks and runs never share a key.
+   * A run's key includes its host: a site may move the run's nodes into a new
+   * element, and that new host needs its own record and translation.
+   */
   private key(segment: Segment): string {
-    const node = segment.start ?? segment.host;
-    let id = this.nodeIds.get(node);
-    if (id === undefined) { id = this.nextNodeId++; this.nodeIds.set(node, id); }
-    return `${segment.start ? 'run' : 'block'}:${id}`;
+    const id = (node: Node) => {
+      let value = this.nodeIds.get(node);
+      if (value === undefined) { value = this.nextNodeId++; this.nodeIds.set(node, value); }
+      return value;
+    };
+    return segment.start ? `run:${id(segment.host)}:${id(segment.start)}` : `block:${id(segment.host)}`;
   }
 
   private remember(record: Paragraph): void {

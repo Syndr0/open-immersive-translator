@@ -266,3 +266,55 @@ test('the Hacker News rule applies to that host only', () => {
   assert.ok(picked.includes('reply'));
   assert.ok(picked.some(text => text.startsWith('128 points by thetrustworthy')));
 });
+
+test('text in a caption, a flow-root container or a display:table child stays in its block\'s paragraph', () => {
+  // These children start their own lines but do not own their text (isBlock), so it belongs to the parent.
+  const document = documentFor(`<style>legend{display:table}</style>
+    <div id="wrap"><table><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table></div>
+    <div id="article"><p>Intro paragraph.</p><table id="table"><caption>Dates and amounts</caption><tr><td>12</td></tr></table><p>Closing paragraph.</p></div>
+    <header><nav style="display:flow-root"><a href="/">Home</a> <a href="/about">About us</a></nav></header>
+    <div id="post"><p>Body text of the post.</p><a href="/more" style="display:table;margin:0 auto">Read more</a></div>
+    <form><fieldset><legend>Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>`);
+  const picked = scanParagraphs(document.body).flatMap(segmentsOf).map(segment => serializeSegment(segment).sourceText);
+  for (const text of ['Population by year', 'Dates and amounts', 'Home About us', 'Read more', 'Shipping addressStreet name']) assert.ok(picked.includes(text), `${text} in ${JSON.stringify(picked)}`);
+  // A caption between two paragraphs is a run of its own, translated right after its table.
+  const article = document.getElementById('article')!;
+  const caption = segmentsOf(article).find(segment => serializeSegment(segment).sourceText === 'Dates and amounts');
+  assert.equal(runBoundary(article, caption!.start!).last, document.getElementById('table'));
+});
+
+test('the runs of a block hold all of its own text', () => {
+  const document = documentFor(`<div id="mixed">Lead<p>Para</p><table><caption>Caption</caption></table>Trailing <a href="/x" style="display:table">link</a><ul><li>Item</li></ul><nav style="display:flow-root">Nav text</nav><hr>After rule<pre><code>npm start</code></pre>Tail <span style="display:flow-root">clearfix</span></div>`);
+  const hosts = scanParagraphs(document.body);
+  assert.ok(hosts.includes(document.getElementById('mixed')!));
+  for (const host of hosts) {
+    const whole = serializeParagraph(host).sourceText.replace(/\s+/g, '');
+    const runs = segmentsOf(host).map(segment => serializeSegment(segment).sourceText).join('').replace(/\s+/g, '');
+    assert.equal(runs, whole, host.id || host.tagName);
+  }
+  // Lead | <p> | caption, Trailing link | <ul> | Nav text | <hr> | After rule | <pre> | Tail clearfix
+  assert.equal(segmentsOf(document.getElementById('mixed')!).length, 5);
+});
+
+test('display math, block images and icons stay inside their sentence; a code block still splits', () => {
+  // KaTeX and MathJax display math, and Tailwind's base styles (every img and svg a block).
+  const document = documentFor(`<style>.katex-display{display:block} img,svg,video{display:block}</style>
+    <p id="mathjax">We have <mjx-container class="MathJax" display="true" style="display:block"><mjx-math>E=mc2</mjx-math></mjx-container> which implies that mass is energy.</p>
+    <p id="katex">Then the integral <span class="katex-display"><span class="katex">∫ f dx</span></span> converges for every bounded function.</p>
+    <div id="mathjax2">Since <div class="MathJax_Display"><span class="MathJax">x &gt; 0</span></div> the sum converges.</div>
+    <p id="image">Click the <img src="gear.png" alt=""> icon to open the settings.</p>
+    <p id="icon">Press <svg viewBox="0 0 8 8"><text>+</text></svg> to add a row.</p>
+    <div id="video">Watch the clip <video src="clip.mp4">No video support.</video> before you start.</div>
+    <div id="code">Run this command:<pre><code>npm start</code></pre>Then open the page.</div>`);
+  for (const id of ['mathjax', 'katex', 'mathjax2', 'image', 'icon', 'video']) {
+    const host = document.getElementById(id)!;
+    assert.deepEqual(segmentsOf(host), [{ host }], id);
+  }
+  assert.equal(serializeParagraph(document.getElementById('mathjax')!).sourceText, 'We have  which implies that mass is energy.');
+  assert.deepEqual(segmentsOf(document.getElementById('code')!).map(segment => serializeSegment(segment).sourceText), ['Run this command:', 'Then open the page.']);
+});
+
+test('on Hacker News, the signed-in user\'s own name in the top bar is not picked either', () => {
+  const document = new JSDOM('<table><tr><td><span class="pagetop"><a id="me" href="user?id=quietgardener">quietgardener</a> (1234) | <a id="logout" href="logout?goto=news">logout</a></span></td></tr></table>', { url: 'https://news.ycombinator.com/news' }).window.document;
+  assert.deepEqual(scanParagraphs(document.body).map(element => serializeParagraph(element).sourceText), ['(1234) | logout']);
+});

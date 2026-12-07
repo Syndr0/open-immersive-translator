@@ -164,12 +164,33 @@ const BLOCK_LEVEL = new Set(['block', 'list-item', 'table', 'flex', 'grid', 'flo
  * A child on its own lines in normal flow: its parent's text before and after
  * it reads as separate paragraphs. Floats and positioned boxes leave that text
  * in one flow; owned translations are not page content.
+ *
+ * Only a child that owns its text (isBlock, as paragraphOwner sees it) may
+ * split: text under any other child (a <table> caption, a flow-root <nav>, a
+ * display:table link) belongs to the parent and must stay in one of its runs.
+ * Display math and block images sit inside a sentence, so they do not split
+ * it either; a <pre> code block does.
  */
 function breaksFlow(node: Node): boolean {
   if (node.nodeType !== 1 || owned(node)) return false;
-  const style = (node as Element).ownerDocument.defaultView?.getComputedStyle(node as Element);
-  return !!style && BLOCK_LEVEL.has(style.display) && !/^(left|right|inline-start|inline-end)$/.test(style.getPropertyValue('float'))
-    && !['absolute', 'fixed'].includes(style.position);
+  const element = node as Element;
+  const style = element.ownerDocument.defaultView?.getComputedStyle(element);
+  if (!style || !isBlock(element) || !BLOCK_LEVEL.has(style.display)) return false;
+  if (/^(left|right|inline-start|inline-end)$/.test(style.getPropertyValue('float')) || ['absolute', 'fixed'].includes(style.position)) return false;
+  return !embeddedOnly(element);
+}
+
+// Embedded content: what Tailwind's base styles make blocks, and rendered math.
+const EMBEDDED = 'audio,canvas,embed,iframe,img,math,object,picture,svg,video,.katex,.MathJax,mjx-container';
+
+/** Display math, or an image or video shown as a block: no text outside that embedded content. */
+function embeddedOnly(element: Element): boolean {
+  if (element.matches(EMBEDDED)) return true;
+  const walker = element.ownerDocument.createTreeWalker(element, 4);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.textContent?.trim() && !text.parentElement?.closest(EMBEDDED)) return false;
+  }
+  return !!element.querySelector(EMBEDDED);
 }
 
 /** First nodes of the runs of host's own inline content, when its block children split it. */

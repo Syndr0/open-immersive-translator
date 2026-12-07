@@ -7,10 +7,11 @@
 interface SiteRule { hosts: string[]; skip: string[] }
 
 const RULES: SiteRule[] = [{
-  // Usernames, the story's "points by … | hide | past" line, each comment's
-  // "user 6 hours ago | parent | next [–]" header and its reply link.
+  // Usernames (#me is the signed-in user's own, in the top bar), the story's
+  // "points by … | hide | past" line, each comment's "user 6 hours ago |
+  // parent | next [–]" header and its reply link.
   hosts: ['news.ycombinator.com'],
-  skip: ['.hnuser', '.subtext', '.comhead', '.reply'],
+  skip: ['.hnuser', '#me', '.subtext', '.comhead', '.reply'],
 }];
 
 /** Selectors this host never translates, joined for `closest()`; empty on other sites. */

@@ -139,6 +139,47 @@ test('built website translation retains page typography and safe identities whil
   expect(await page.locator('#abstract-summary').innerHTML()).toBe(original);
 });
 
+test('captions, flow-root and display:table text is translated, and display math or a block image keeps its sentence whole', async ({ page }) => {
+  // Children that start their own lines without owning their text, and embedded blocks inside a sentence.
+  const inputs: string[] = [];
+  await page.route('**/api/translation-jobs', async route => {
+    inputs.push(...route.request().postDataJSON().segments.map((segment: { text: string }) => segment.text));
+    await route.continue();
+  });
+  await page.route('**/block-children-fixture', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="en"><head><style>
+    legend { display: table; } img { display: block; } .katex-display { display: block; margin: 1em 0; text-align: center; }
+  </style></head><body>
+    <header id="site-header"><nav style="display:flow-root"><a href="/">Home</a> <a href="/about">About us</a></nav></header>
+    <main>
+      <div id="article"><p>Intro paragraph of the article.</p><table id="figures"><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table><p>Closing paragraph of the article.</p></div>
+      <div id="post"><p>Body text of the post.</p><a id="more" href="/more" style="display:table;margin:0 auto">Read more</a></div>
+      <form><fieldset id="shipping"><legend>Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>
+      <p id="math">Then the integral <span class="katex-display"><span class="katex">&#8747; f dx</span></span> converges for every bounded function.</p>
+      <p id="image">Click the <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt=""> icon to open the settings.</p>
+    </main>
+  </body></html>` }));
+  await installChromeTransport(page);
+  await page.goto('/block-children-fixture');
+  const content = page.locator('#site-header, main');
+  const original = await content.evaluateAll(elements => elements.map(element => element.outerHTML));
+  await startBuiltTranslator(page);
+  const after = (selector: string) => page.locator(`${selector} + [data-oit-owned="translation"]`);
+  await expect(after('#figures')).toHaveText('[Demo · zh-Hans] Population by year');
+  await expect(after('#site-header')).toHaveText('[Demo · zh-Hans] Home About us');
+  await expect(after('#more')).toHaveText('[Demo · zh-Hans] Read more');
+  await expect(after('#shipping')).toContainText('Shipping address');
+  await expect(after('#math')).toHaveText(/^\[Demo · zh-Hans\] Then the integral\s+converges for every bounded function\.$/);
+  await expect(after('#image')).toHaveText(/^\[Demo · zh-Hans\] Click the\s+icon to open the settings\.$/);
+  await expect(page.locator('[data-oit-pending="true"]')).toHaveCount(0);
+  await expect(page.locator('#math [data-oit-owned], #image [data-oit-owned]')).toHaveCount(0);
+  expect(inputs).toEqual(expect.arrayContaining([expect.stringMatching(/^Then the integral\s+converges for every bounded function\.$/), expect.stringMatching(/^Click the\s+icon to open the settings\.$/)]));
+  expect(inputs).not.toContain('Then the integral');
+  expect(inputs).not.toContain('Click the');
+  await page.getByRole('button', { name: 'Restore original page' }).click();
+  await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
+  expect(await content.evaluateAll(elements => elements.map(element => element.outerHTML))).toEqual(original);
+});
+
 test('built website translation shows partial progress and Restore cancels before late output', async ({ page }) => {
   let segments: Array<{ id: string; text: string }> = [];
   let releaseFinal!: () => void;

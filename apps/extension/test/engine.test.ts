@@ -525,3 +525,44 @@ test('runs of one block share its visibility and keep it observed until the last
   assert.equal(unobserved.filter(target => target === far).length, 1);
   engine.restore(); window.close();
 });
+
+test('a table caption between paragraphs is translated right after its table', async () => {
+  const window = new JSDOM('<main><div id="article"><p id="intro">Intro paragraph.</p><table id="table"><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table><p id="closing">Closing paragraph.</p></div></main>').window;
+  const host = window.document.querySelector('#article')!;
+  const requests: string[] = [];
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => {
+    requests.push(...segments.map(segment => segment.text));
+    return { results: fixtureResults(segments), errors: [] };
+  } });
+  await waitFor(() => engine.status().state === 'ready');
+  assert.deepEqual(requests.sort(), ['Closing paragraph.', 'Intro paragraph.', 'Population by year', 'Year']);
+  assert.deepEqual(layout(host), ['intro', 'translation:Fixture: Intro paragraph.', 'table', 'translation:Fixture: Population by year', 'closing', 'translation:Fixture: Closing paragraph.']);
+  engine.restore(); window.close();
+});
+
+test('a block re-created around the same nodes is translated again', async () => {
+  for (const lead of ['Lead text of the comment.', '<a href="/u">Author</a> wrote this lead text.']) {
+    const window = new JSDOM(`<main><div class="body" id="old">${lead}<p>Second paragraph.</p></div></main>`, { url: 'https://example.com/' }).window;
+    const document = window.document;
+    const engine = new PageTranslator(document);
+    const requests: string[] = [];
+    engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => {
+      requests.push(...segments.map(segment => segment.text));
+      return { results: fixtureResults(segments), errors: [] };
+    } });
+    await waitFor(() => engine.status().translated === 2);
+    // A site re-wraps the comment: a new element with the same class takes the old one's children.
+    const old = document.getElementById('old')!;
+    const fresh = document.createElement('div'); fresh.className = 'body';
+    fresh.append(...old.childNodes); old.replaceWith(fresh);
+    const leadText = old.ownerDocument.createRange().createContextualFragment(lead).textContent!;
+    await waitFor(() => engine.status().state === 'ready' && fresh.querySelectorAll('[data-oit-owned]').length === 2 && requests.length === 3);
+    assert.deepEqual(engine.status(), { state: 'ready', total: 2, translated: 2, failed: 0, pending: 0 }, lead);
+    assert.equal(fresh.querySelector('[data-oit-owned]')!.textContent, `Fixture: ${leadText}`, lead);
+    assert.equal(fresh.querySelector('[data-oit-owned]')!.nextElementSibling?.tagName, 'P', lead);
+    engine.restore();
+    assert.equal(document.querySelector('[data-oit-owned]'), null);
+    window.close();
+  }
+});
