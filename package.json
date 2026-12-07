@@ -16,6 +16,8 @@
     "dev": "concurrently -k -n api,reader -c cyan,green \"npm run dev --workspace @oit/api\" \"npm run dev --workspace @oit/reader\"",
     "build": "npm run build --workspace @oit/reader && npm run build --workspace @oit/extension",
     "start": "npm run start --workspace @oit/api",
+    "desktop": "npm run start --workspace @oit/desktop",
+    "desktop:package": "npm run package --workspace @oit/desktop",
     "agent": "node scripts/agent-service.mjs",
     "install-skills": "node scripts/install-skills.mjs",
     "check": "tsc --noEmit",

@@ -1,0 +1,87 @@
+export type Locale = 'en' | 'zh';
+
+/** Target languages, the same list the reader offers. */
+export const LANGUAGES = [
+  ['zh-Hans', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'],
+  ['ko', '한국어'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'],
+  ['pt', 'Português'], ['it', 'Italiano'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
+] as const;
+
+const STRINGS = {
+  en: {
+    appName: 'Open Immersive Translator',
+    starting: 'Starting the local service…',
+    offline: 'The local service is not running',
+    translateFile: 'Translate a File…',
+    dropHint: 'Or drop files on this icon',
+    dropTitle: 'Drop documents here',
+    dropRelease: 'Release to translate',
+    chooseDocuments: 'Choose Documents',
+    openLabel: 'Open',
+    showPanel: 'Show Panel',
+    translateInto: 'Translate Into',
+    service: 'Service',
+    model: 'Model',
+    noOtherModels: 'No other models',
+    openDocuments: 'Open Documents',
+    open: (name: string) => `Open ${name}`,
+    clearFinished: 'Clear Finished',
+    quit: 'Quit',
+    uploading: 'Uploading',
+    reading: 'Reading',
+    translating: (done: number, total: number) => total ? `Translating ${done}/${total}` : 'Translating',
+    done: 'Done',
+    failed: 'Failed',
+    chooseFiles: 'Choose documents to translate',
+    translated: 'Translated',
+    translationFailed: 'Translation failed',
+    unsupported: 'Choose a PDF, DOCX, Markdown, TXT or HTML document.',
+    tooLarge: 'Choose a file of 25 MB or less.',
+    startFailed: 'The local service did not start',
+    startFailedDetail: (log: string) => `See ${log} for details, or start it with npm start in the project folder.`,
+    services: {
+      'google-free': 'Google Translate (free web)', google: 'Google Cloud Translation', ollama: 'Ollama (local model)',
+      compatible: 'OpenAI-compatible API', codex: 'Codex translation', demo: 'Demo provider',
+    } as Record<string, string>,
+  },
+  zh: {
+    appName: '沉浸式翻译',
+    starting: '正在启动本地服务…',
+    offline: '本地服务未运行',
+    translateFile: '翻译文件…',
+    dropHint: '也可以把文件拖到这个图标上',
+    dropTitle: '将文档拖放到这里',
+    dropRelease: '松开即可翻译',
+    chooseDocuments: '选择文档',
+    openLabel: '打开',
+    showPanel: '显示面板',
+    translateInto: '翻译为',
+    service: '翻译服务',
+    model: '模型',
+    noOtherModels: '没有其他模型',
+    openDocuments: '打开文档',
+    open: (name: string) => `打开 ${name}`,
+    clearFinished: '清除已完成',
+    quit: '退出',
+    uploading: '上传中',
+    reading: '读取中',
+    translating: (done: number, total: number) => total ? `翻译中 ${done}/${total}` : '翻译中',
+    done: '已完成',
+    failed: '失败',
+    chooseFiles: '选择要翻译的文档',
+    translated: '翻译完成',
+    translationFailed: '翻译失败',
+    unsupported: '请选择 PDF、DOCX、Markdown、TXT 或 HTML 文档。',
+    tooLarge: '请选择不超过 25 MB 的文件。',
+    startFailed: '本地服务未能启动',
+    startFailedDetail: (log: string) => `详情见 ${log}，或在项目文件夹中运行 npm start。`,
+    services: {
+      'google-free': 'Google 翻译（免费网页接口）', google: 'Google 云翻译', ollama: 'Ollama（本地模型）',
+      compatible: 'OpenAI 兼容接口', codex: 'Codex 翻译', demo: '演示翻译服务',
+    } as Record<string, string>,
+  },
+};
+
+export type Strings = typeof STRINGS.en;
+export const localeOf = (language = ''): Locale => /^zh\b/i.test(language) ? 'zh' : 'en';
+export const stringsFor = (locale: Locale): Strings => STRINGS[locale];

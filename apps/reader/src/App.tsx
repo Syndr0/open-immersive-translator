@@ -436,7 +436,6 @@ function ReaderApp() {
               <Upload size={28} strokeWidth={1.6} aria-hidden="true" />
               <h2>{dragging ? t('dropHere') : t('dropDocument')}</h2>
               <button className="button primary" onClick={() => fileInput.current?.click()}>{t('chooseDocument')}</button>
-              <p>{t('supportedFormats')}</p>
             </section>
           ) : busy ? (
             <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{busy === 'upload' ? t('preparingDocument') : t('openingDocument')}</span></section>
