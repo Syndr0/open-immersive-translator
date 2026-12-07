@@ -72,7 +72,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v3';
+const PARSER_VERSION = 'parser-v4';
 export const sourceHash = (input: Buffer) => hash(input);
 
 /**

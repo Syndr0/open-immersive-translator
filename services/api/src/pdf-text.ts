@@ -102,6 +102,7 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
     if (above.page === below.page && above.column === below.column && Math.abs(below.size - body) < 0.6 && gap > 0 && gap < body * 3) pitches.push(gap);
   }
   const pitch = median(pitches) || body * 1.2;
+  const small = (size: number) => size <= body * 0.92;
   const blocks: Block[] = [];
   let open: (Block & { last: Fragment }) | undefined;
   let inReferences = false;
@@ -125,7 +126,7 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
     for (const line of lines) {
       const text = line.text;
       const larger = line.size >= body * 1.12;
-      const smaller = line.size <= body * 0.92;
+      const smaller = small(line.size);
       const heading = text.length <= 120 && !SENTENCE_END.test(text.replace(/\s*\.$/, ''))
         && (NAMED_HEADING.test(text) || (larger && text.length > 1) || (NUMBERED_HEADING.test(text) && text.length <= 80 && !/[,;]$/.test(text) && line.size >= body * 0.98));
       if (heading && !(open?.type === 'heading' && open.last.page === page && Math.abs(open.last.size - line.size) < 0.5 && open.last.y - line.y < line.size * 1.8)) {
@@ -157,10 +158,13 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
         blocks.splice(index, 1);
         open = resumable; lastProse = undefined;
       }
+      // Smaller type, such as an abstract, a caption or a footnote, runs on while its size holds;
+      // a change to or from it starts a block, so a footnote stays apart from the text above it.
+      const resized = !!open && (smaller || small(open.last.size)) && Math.abs(line.size - open.last.size) > body * 0.05;
       const newBlock = !open || open.type === 'heading' || CAPTION.test(text) || startsList || startsReference
         || (columnJump && !continuesColumn)
         || (!continuesPage && (open.last.page !== page || gap > Math.max(pitch * 1.3, open.last.size * 1.15) || (indented && !inReferences && SENTENCE_END.test(open.text))))
-        || (smaller !== (open.type === 'footnote'));
+        || resized;
       if (newBlock && !continuesPage) {
         close();
         const type: Block['type'] = CAPTION.test(text) ? 'caption' : smaller && line.y < height * 0.25 ? 'footnote' : startsReference || inReferences ? 'reference' : startsList ? 'list' : 'paragraph';

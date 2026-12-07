@@ -55,3 +55,36 @@ test('captions keep sub-items; lists, references and footnotes are separate bloc
     ['footnote', null, '1 https://example.com/footnote'],
   ]);
 });
+
+test('text set smaller than the body stays one block per paragraph, and footnotes stay apart', () => {
+  const blocks = layoutBlocks([
+    page([
+      ...lines(['Abstract'], 280, 320),
+      // An abstract one point smaller than the body.
+      ...lines(['We study how readers move between a text', 'and its translation when both are shown', 'as aligned paragraphs.'], 100, 302, 9, 11),
+      ...lines(['1 Introduction'], 72, 250),
+      ...lines([
+        'Bilingual reading tools place a translation next to each paragraph of',
+        'the original. They depend on knowing where paragraphs begin and end,',
+        'which a PDF does not record: its text layer is a list of positioned',
+        'lines, and type size is one of the few hints about structure it keeps.',
+      ], 72, 230),
+      // A footnote at the page bottom, right under the text.
+      ...lines(['1 Readers were students of two universities.'], 72, 182, 8),
+    ]),
+    page([
+      ...lines(['Figure 1: The reader with the translation', 'under each source paragraph.'], 72, 130, 9, 11),
+      // Footnotes are smaller still, so one stays apart even right under a smaller caption.
+      ...lines(['2 The survey questions are in the appendix.'], 72, 108, 8),
+    ]),
+  ]);
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['heading', 'Abstract'],
+    ['paragraph', 'We study how readers move between a text and its translation when both are shown as aligned paragraphs.'],
+    ['heading', '1 Introduction'],
+    ['paragraph', 'Bilingual reading tools place a translation next to each paragraph of the original. They depend on knowing where paragraphs begin and end, which a PDF does not record: its text layer is a list of positioned lines, and type size is one of the few hints about structure it keeps.'],
+    ['footnote', '1 Readers were students of two universities.'],
+    ['caption', 'Figure 1: The reader with the translation under each source paragraph.'],
+    ['footnote', '2 The survey questions are in the appendix.'],
+  ]);
+});
