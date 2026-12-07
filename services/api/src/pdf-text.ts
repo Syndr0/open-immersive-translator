@@ -4,7 +4,8 @@ import type { DocumentBlock } from '@oit/core';
 export interface PdfTextItem { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean }
 export interface PdfPage { width: number; height: number; items: PdfTextItem[] }
 
-interface Fragment { page: number; x0: number; x1: number; y: number; size: number; text: string; column: 'full' | 'left' | 'right' }
+/** A line of text; `mark` when it opens with a short run set smaller and raised, as footnote marks are ("¹The…"). */
+interface Fragment { page: number; x0: number; x1: number; y: number; size: number; text: string; column: 'full' | 'left' | 'right'; mark?: boolean }
 type Block = Omit<DocumentBlock, 'id'>;
 
 const SENTENCE_END = /[.!?:;。！？：；)\]]["'”’]?$/;
@@ -15,7 +16,7 @@ const BULLET = /^([•◦▪‣∙·\-–—*])\s+/;
 const ENUMERATED = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)])\s+/;
 const REFERENCE_START = /^\[\d{1,3}\]\s/;
 // A footnote's mark: a symbol, or its number right before a capital or a link, as in "1The…" or "2 https://…".
-const FOOTNOTE_MARK = /^(?:[*∗†‡]|(\d{1,3})\s?(?=\p{Lu}|https?:|www\.))/u;
+const FOOTNOTE_MARK = /^(?:[*∗†‡⋆]|(\d{1,3})\s?(?=\p{Lu}|https?:|www\.))/u;
 const median = (values: number[]) => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)] ?? 0; };
 
 /** Lines of upright text, split at wide gaps so two columns never merge. */
@@ -32,16 +33,21 @@ function fragments(pages: PdfPage[]): Fragment[] {
     }
     for (const row of rows) {
       row.sort((a, b) => a.x - b.x);
-      let current: Fragment | undefined;
+      let current: Fragment | undefined, lead: typeof row[number] | undefined;
       for (const item of row) {
         const size = Math.max(...row.map(entry => entry.size));
         if (current && item.x - current.x1 < size * 2.5) {
           const gap = item.x - current.x1;
+          // A short first run, smaller than the text after it and raised above it, is a footnote mark;
+          // the line's baseline is its text's, so the gap to the footnote's next line is measured right.
+          if (lead && lead.text.trim().length <= 3 && lead.size <= item.size * 0.8 && lead.y - item.y >= item.size * 0.15) { current.mark = true; current.y = item.y; }
+          lead = undefined;
           current.text += gap > size * 0.15 && !/\s$/.test(current.text) && !/^\s/.test(item.text) ? ` ${item.text}` : item.text;
           current.x1 = Math.max(current.x1, item.x + item.width);
           current.size = Math.max(current.size, item.size);
         } else {
           current = { page: index + 1, x0: item.x, x1: item.x + item.width, y: item.y, size: item.size, text: item.text, column: 'full' };
+          lead = item;
           output.push(current);
         }
       }
@@ -81,15 +87,28 @@ function repeatedMargins(lines: Fragment[], pageCount: number): Set<string> {
 }
 
 /**
- * Whether `text` opens a new footnote right after the footnote `previous`: footnotes follow one
- * another at normal spacing, so only the mark tells them apart. A number has to be the next one,
- * so a line of the same footnote that begins "8 GPUs…" carries on.
+ * Whether `text` opens a new footnote where marks are not set raised: footnotes follow one another
+ * at normal spacing, so only the mark's text tells them apart. A number has to follow `last`, the
+ * last footnote's, so a line of the same footnote that begins "8 GPUs…" or "973 Program…" carries on.
  */
-function nextFootnote(previous: string, text: string): boolean {
+function nextFootnote(text: string, last: number): boolean {
   const mark = FOOTNOTE_MARK.exec(text);
-  if (!mark) return false;
-  const before = FOOTNOTE_MARK.exec(previous);
-  return !mark[1] || (!!before && (!before[1] || Number(mark[1]) === Number(before[1]) + 1));
+  return !!mark && (!mark[1] || Number(mark[1]) === last + 1);
+}
+
+/**
+ * Where full lines end on a page, for each column: the 80th percentile of where body lines end,
+ * from at least five of them. A page whose body lines mostly span its middle has one edge.
+ */
+function rightEdges(lines: Fragment[], body: number): Partial<Record<Fragment['column'], number>> {
+  const bodyLines = lines.filter(line => Math.abs(line.size - body) < 0.6);
+  const edge = (column: Fragment['column']) => {
+    const ends = bodyLines.filter(line => line.column === column).map(line => line.x1).sort((a, b) => a - b);
+    return ends.length >= 5 ? ends[Math.floor(ends.length * 0.8)] : undefined;
+  };
+  const full = edge('full');
+  if (bodyLines.filter(line => line.column === 'full').length * 2 > bodyLines.length) return { full, left: full, right: full };
+  return { full, left: edge('left'), right: edge('right') };
 }
 
 function join(previous: string, next: string): string {
@@ -120,6 +139,8 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
   const blocks: Block[] = [];
   let open: (Block & { last: Fragment }) | undefined;
   let inReferences = false;
+  // Whether the open footnote's mark was set raised, so the next footnote's will be too; the last footnote number.
+  let raisedMarks = false, footnoteNumber = 0;
   // The last body block, so a paragraph broken by a page footer or footnote can resume.
   let lastProse: (Block & { last: Fragment }) | undefined, lastProseIndex = -1;
   const close = () => {
@@ -137,6 +158,7 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       if (margin && /^(?:\d{1,4}|[ivxl]{1,6}|Page \d+( of \d+)?)$/i.test(line.text)) return false;
       return !(margin && margins.has(`${Math.round(line.y / 4)}:${line.text.replace(/\d+/g, '#')}`));
     });
+    const edges = rightEdges(lines, body);
     for (const line of lines) {
       const text = line.text;
       const larger = line.size >= body * 1.12;
@@ -162,9 +184,18 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       // Sub-items such as "(d) …" inside a caption stay part of it.
       const startsList = BULLET.exec(text) ?? (!inReferences && open?.type !== 'caption' ? ENUMERATED.exec(text) : null);
       const startsReference = inReferences && REFERENCE_START.test(text);
-      const startsFootnote = open?.type === 'footnote' && nextFootnote(open.text, text);
+      // A small line that opens with a raised mark starts a footnote. Where the open footnote's mark was not raised,
+      // the next one is told by its text.
+      const startsFootnote = smaller && (!!line.mark || (open?.type === 'footnote' && !raisedMarks && nextFootnote(text, footnoteNumber)));
+      // A caption ends with a line that had room left for the next word, unless the next line carries on an unfinished
+      // sentence. So a table under the caption, in the same small type, is not taken in.
+      const edge = open && edges[open.last.column];
+      const captionEnds = open?.type === 'caption' && edge !== undefined && open.last.page === page && gap > 0
+        && open.last.x1 + (line.x1 - line.x0) * (text.split(' ')[0]!.length + 1) / text.length < edge
+        && (SENTENCE_END.test(open.text) || !/^[\p{Ll}(,]/u.test(text));
+      // A block the line can carry on from an earlier page: unfinished, and in the line's type size.
       const resumable = [open && ['paragraph', 'list', 'reference'].includes(open.type) ? open : undefined, lastProse]
-        .find(candidate => candidate && candidate.last.page !== page && !SENTENCE_END.test(candidate.text));
+        .find(candidate => candidate && candidate.last.page !== page && !SENTENCE_END.test(candidate.text) && Math.abs(candidate.last.size - line.size) <= body * 0.05);
       const continuesPage = !!resumable && (!open || open.last.page !== page) && /^[\p{Ll}(,]/u.test(text);
       if (continuesPage && resumable !== open) {
         // Reopen the interrupted block; the footer or footnote between stays before it.
@@ -175,17 +206,26 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       }
       // Smaller type, such as an abstract, a caption or a footnote, runs on while its size holds;
       // a change to or from it starts a block, so a footnote stays apart from the text above it.
-      const resized = !!open && (smaller || small(open.last.size)) && Math.abs(line.size - open.last.size) > body * 0.05;
-      const newBlock = !open || open.type === 'heading' || CAPTION.test(text) || startsList || startsReference || startsFootnote
+      // Inside a footnote, small text of another size (a link set smaller) carries on; marks start footnotes.
+      const resized = !!open && (smaller || small(open.last.size)) && Math.abs(line.size - open.last.size) > body * 0.05
+        && !(open.type === 'footnote' && smaller);
+      const newBlock = !open || open.type === 'heading' || CAPTION.test(text) || startsList || startsReference || startsFootnote || captionEnds
         || (columnJump && !continuesColumn)
         || (!continuesPage && (open.last.page !== page || gap > Math.max(pitch * 1.3, open.last.size * 1.15) || (indented && !inReferences && SENTENCE_END.test(open.text))))
         || resized;
       if (newBlock && !continuesPage) {
         close();
-        // Small text at the page bottom is a footnote; among the references, only one with a mark is.
-        const footnote = smaller && line.y < height * 0.25 && (!inReferences || FOOTNOTE_MARK.test(text));
+        // Small text at the page bottom is a footnote, and so is small text below mid-page that opens with a raised
+        // mark, as footnotes do in a tall footnote area. Among the references, only one with a mark is.
+        const marked = !!line.mark || FOOTNOTE_MARK.test(text);
+        const footnote = smaller && (line.y < height * 0.25 || (!!line.mark && line.y < height * 0.5)) && (!inReferences || marked);
         const type: Block['type'] = CAPTION.test(text) ? 'caption' : footnote ? 'footnote' : startsReference || inReferences ? 'reference' : startsList ? 'list' : 'paragraph';
         open = { type, text: startsList && type === 'list' ? text.slice(startsList[0].length) : text, page, last: line, ...(type === 'list' ? { marker: startsList![1] } : {}) };
+        if (type === 'footnote') {
+          raisedMarks = !!line.mark;
+          const number = line.mark ? /^\d{1,3}/.exec(text)?.[0] : FOOTNOTE_MARK.exec(text)?.[1];
+          if (number) footnoteNumber = Number(number);
+        }
       } else {
         open!.text = join(open!.text, text); open!.last = line;
       }
