@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, displayTaggedMath, documentContext, formatTable, isTranslatable, parseTable, repairLatex, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, displayTaggedMath, documentContext, emphasisPairs, formatTable, isTranslatable, parseTable, repairLatex, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -87,6 +87,13 @@ test('Markdown bold, italic and escapes from a parser become formatting and plai
   assert.deepEqual(splitRich('so $[T^{*}v](s)$ holds'), [{ kind: 'text', value: 'so ' }, { kind: 'math', value: '[T^{*}v](s)', display: false }, { kind: 'text', value: ' holds' }]);
   // Stars that are not emphasis stay as written.
   for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
+});
+
+test('emphasis pairs are the stars splitRich turns into bold and italic, by offset', () => {
+  assert.deepEqual(emphasisPairs('**Ashish Vaswani**∗ Google'), [[{ start: 0, end: 2 }, { start: 16, end: 18 }]]);
+  // `***` opens bold then italic; a lone star, an escaped one and stars in math have no pair.
+  assert.deepEqual(emphasisPairs('***Both*** $a*b$ *x \\*y*'), [[{ start: 0, end: 2 }, { start: 8, end: 10 }], [{ start: 2, end: 3 }, { start: 7, end: 8 }], [{ start: 17, end: 18 }, { start: 23, end: 24 }]]);
+  for (const plain of ['5*3*2 = 30', 'a * b * c', '**** rule', '[**x**](https://x.org)']) assert.deepEqual(emphasisPairs(plain), []);
 });
 
 test('document context carries the title and abstract only', () => {

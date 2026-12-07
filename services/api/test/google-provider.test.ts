@@ -62,12 +62,13 @@ test('Google maps both explicit Chinese language variants without sending auto a
   assert.equal(inputs[1]!.target, 'fr');
 });
 
-test('Google integrates with the broker to restore math, code, URLs and browser inline markers', async context => {
+test('Google integrates with the broker to restore bold, math, code, URLs and browser inline markers', async context => {
   context.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
     const input = JSON.parse(String(init?.body)) as { q: string[] };
+    assert.equal(input.q[0]!.includes('*'), false);
     return json(valid(`Traduit: ${input.q[0]!.replace(/⟪/g, '&#10218;').replace(/⟫/g, '&#10219;')}`));
   });
-  const source = 'Keep $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
+  const source = 'Keep **bold**, $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
   const result = await new TranslationBroker(google()).translate({ segments: [{ id: 'prose', text: source }], targetLanguage: 'fr' });
   assert.deepEqual(result.errors, []);
   assert.equal(result.results[0]!.text, `Traduit: ${source}`);

@@ -73,22 +73,28 @@ export function repairLatex(latex: string): string {
 
 /** Splits prose into text and `$…$` / `$$…$$` math, the form parsers emit for formulas. */
 export function splitMath(text: string): InlinePart[] {
-  const parts: InlinePart[] = [];
+  return mathParts(text).map(({ part }) => part);
+}
+
+/** splitMath's parts, each with the offset where it starts in the text. */
+function mathParts(text: string): Array<{ part: InlinePart; start: number }> {
+  const parts: Array<{ part: InlinePart; start: number }> = [];
   // Escaped dollars around LaTeX commands (`\$\hat{v}\$`) are math a parser escaped by mistake.
   const pattern = /\\\$(?!\s)([^$\n]*?\\[A-Za-z][^$\n]*?)(?<!\s)\\\$|\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
-    if (match.index > last) parts.push({ kind: 'text', value: text.slice(last, match.index) });
+    if (match.index > last) parts.push({ part: { kind: 'text', value: text.slice(last, match.index) }, start: last });
     const inline = match[1] ?? match[3];
-    parts.push(inline === undefined ? { kind: 'math', value: match[2]!.trim(), display: true } : { kind: 'math', value: inline, display: TAGGED.test(inline) });
+    parts.push({ part: inline === undefined ? { kind: 'math', value: match[2]!.trim(), display: true } : { kind: 'math', value: inline, display: TAGGED.test(inline) }, start: match.index });
     last = match.index + match[0].length;
   }
-  if (last < text.length) parts.push({ kind: 'text', value: text.slice(last) });
+  if (last < text.length) parts.push({ part: { kind: 'text', value: text.slice(last) }, start: last });
   return parts;
 }
 
 export type RichPart = InlinePart & { strong?: boolean; em?: boolean; href?: string };
-type Delimiter = { kind: 'delimiter'; value: '*' | '**'; open: boolean; close: boolean; matched?: 'open' | 'close' };
+/** `start` is the offset in the text; a matched opener knows its closer. */
+type Delimiter = { kind: 'delimiter'; value: '*' | '**'; start: number; open: boolean; close: boolean; matched?: 'open' | 'close'; closer?: Delimiter };
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 const WORD = /[\p{L}\p{N}]/u;
 /** `[text](url)`, for web and mail addresses only. */
@@ -103,9 +109,40 @@ const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
  * (`5*3*2`) is not italic.
  */
 export function splitRich(text: string): RichPart[] {
-  const parts = splitMath(text);
+  const output: RichPart[] = [];
+  let strong = 0, em = 0;
+  for (const token of inlineTokens(text)) {
+    if (token.kind === 'delimiter' && token.matched) {
+      const step = token.matched === 'open' ? 1 : -1;
+      if (token.value === '**') strong += step; else em += step;
+      continue;
+    }
+    const part: RichPart = token.kind === 'delimiter' ? { kind: 'text', value: token.value } : { ...token };
+    if (strong) part.strong = true;
+    if (em) part.em = true;
+    const previous = output.at(-1);
+    if (part.kind === 'text' && previous?.kind === 'text' && !part.href && !previous.href && !previous.strong === !part.strong && !previous.em === !part.em) previous.value += part.value;
+    else output.push(part);
+  }
+  return output;
+}
+
+export interface TextRange { start: number; end: number }
+
+/**
+ * The `*` and `**` marks splitRich shows as italic and bold, as [opening, closing] ranges
+ * of the text in reading order. Stars it shows as written are not included.
+ */
+export function emphasisPairs(text: string): Array<[TextRange, TextRange]> {
+  const range = (mark: Delimiter): TextRange => ({ start: mark.start, end: mark.start + mark.value.length });
+  return inlineTokens(text).flatMap(token => token.kind === 'delimiter' && token.closer ? [[range(token), range(token.closer)] as [TextRange, TextRange]] : []);
+}
+
+/** Text, math and links, with each `*` run as delimiters paired the way splitRich shows them. */
+function inlineTokens(text: string): Array<InlinePart | Delimiter> {
+  const parts = mathParts(text);
   const tokens: Array<InlinePart | Delimiter> = [];
-  parts.forEach((part, index) => {
+  parts.forEach(({ part, start }, index) => {
     if (part.kind === 'math') { tokens.push(part); return; }
     const value = part.value;
     // Next to a formula counts as next to a character; the ends of the text as space.
@@ -124,7 +161,11 @@ export function splitRich(text: string): RichPart[] {
       const open = !/\s/.test(after), close = !/\s/.test(before);
       flush();
       const pieces: Array<'*' | '**'> = run === 3 ? (open && !close ? ['**', '*'] : ['*', '**']) : [run === 2 ? '**' : '*'];
-      for (const piece of pieces) tokens.push({ kind: 'delimiter', value: piece, open: open && (piece === '**' || !WORD.test(before)), close: close && (piece === '**' || !WORD.test(after)) });
+      let at = start + i;
+      for (const piece of pieces) {
+        tokens.push({ kind: 'delimiter', value: piece, start: at, open: open && (piece === '**' || !WORD.test(before)), close: close && (piece === '**' || !WORD.test(after)) });
+        at += piece.length;
+      }
       i = end;
     }
     flush();
@@ -136,26 +177,11 @@ export function splitRich(text: string): RichPart[] {
     if (token.close) {
       let at = stack.length - 1;
       while (at >= 0 && stack[at]!.value !== token.value) at--;
-      if (at >= 0) { stack[at]!.matched = 'open'; token.matched = 'close'; stack.length = at; continue; }
+      if (at >= 0) { stack[at]!.matched = 'open'; stack[at]!.closer = token; token.matched = 'close'; stack.length = at; continue; }
     }
     if (token.open) stack.push(token);
   }
-  const output: RichPart[] = [];
-  let strong = 0, em = 0;
-  for (const token of tokens) {
-    if (token.kind === 'delimiter' && token.matched) {
-      const step = token.matched === 'open' ? 1 : -1;
-      if (token.value === '**') strong += step; else em += step;
-      continue;
-    }
-    const part: RichPart = token.kind === 'delimiter' ? { kind: 'text', value: token.value } : { ...token };
-    if (strong) part.strong = true;
-    if (em) part.em = true;
-    const previous = output.at(-1);
-    if (part.kind === 'text' && previous?.kind === 'text' && !part.href && !previous.href && !previous.strong === !part.strong && !previous.em === !part.em) previous.value += part.value;
-    else output.push(part);
-  }
-  return output;
+  return tokens;
 }
 
 /**

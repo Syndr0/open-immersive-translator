@@ -121,15 +121,16 @@ test('codex CLI receives isolated read-only configuration and source only throug
   assert.equal(await cli.runs(), 1);
 });
 
-test('codex broker restores protected math, code and website formatting identities', async t => {
+test('codex broker restores protected bold, math, code and website formatting identities', async t => {
   const cli = await fixture(t);
-  const source = 'Keep $E=mc^2$ and `code()` and [[OIT_OPEN_0]]a link[[OIT_CLOSE_0]] to https://example.com/.';
+  const source = 'Keep **bold**, $E=mc^2$ and `code()` and [[OIT_OPEN_0]]a link[[OIT_CLOSE_0]] to https://example.com/.';
   const result = await new TranslationBroker(cli.provider()).translate({ segments: [{ id: 'sentence', text: source }], targetLanguage: 'fr' });
   assert.deepEqual(result.errors, []);
   assert.equal(result.results[0]!.text, `Traduit: ${source}`);
   const audit = await cli.audit();
   assert.match(audit.input.segments[0]!.text, /⟪OIT_\d+⟫/);
   assert.equal(audit.input.segments[0]!.text.includes('code()'), false);
+  assert.equal(audit.input.segments[0]!.text.includes('*'), false);
 });
 
 for (const [mode, expected] of [

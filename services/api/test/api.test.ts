@@ -109,7 +109,7 @@ test('agent translation batches validate protected text atomically and export wi
   await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
-    const source = '# Research\n\nKeep $E=mc^2$, `code()` and https://example.com.\n\n```js\nconst source = 1;\n```';
+    const source = '# Research\n\nKeep **Ashish Vaswani**∗, $E=mc^2$, `code()` and https://example.com.\n\n```js\nconst source = 1;\n```';
     const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'agent-notes.md' }, body: source }).then(response => response.json());
     const [heading, prose, code] = document.blocks;
     const save = (segments: Array<{ id: string; text: string }>) => fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans', segments }) });
@@ -117,6 +117,7 @@ test('agent translation batches validate protected text atomically and export wi
     assert.equal((await fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: '__proto__', segments: [{ id: heading.id, text: 'Invalid language key' }] }) })).status, 400);
     assert.deepEqual((await api.store.load(document.id))!.translations, {});
     const translated = protect(prose.text).text.replace('Keep', '保留');
+    assert.equal(translated.includes('*'), false);
     const result = await save([{ id: heading.id, text: '研究 <script>alert(1)</script>' }, { id: prose.id, text: translated }]);
     assert.equal(result.status, 200);
     assert.deepEqual(await result.json(), { documentId: document.id, targetLanguage: 'zh-Hans', method: 'agent', saved: 2, translated: 2, total: 2, complete: true });
@@ -126,6 +127,7 @@ test('agent translation batches validate protected text atomically and export wi
     assert.equal(record.translations['zh-Hans']!.units[code.id], undefined);
     const exported = await fetch(`${base}/api/documents/${document.id}/export?format=html&targetLanguage=zh-Hans`).then(response => response.text());
     assert.ok(exported.includes('研究 &lt;script&gt;'));
+    assert.ok(exported.includes('保留 <strong>Ashish Vaswani</strong>∗'));
     // Formulas are exported as MathML that keeps the original LaTeX as an annotation.
     assert.ok(exported.includes('<annotation encoding="application/x-tex">E=mc^2</annotation>'));
     assert.ok(exported.includes('const source = 1;'));

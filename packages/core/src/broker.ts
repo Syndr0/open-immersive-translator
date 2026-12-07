@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { protect, restore, splitText } from './protection.ts';
+import { isEmphasis, protect, restore, splitText } from './protection.ts';
 import type { Provider, ProviderResult, TranslationCache, TranslationRequest, TranslationResponse, TranslationResult } from './types.ts';
 
 export class MemoryCache implements TranslationCache {
@@ -55,12 +55,15 @@ export class TranslationBroker {
       try {
         signal.throwIfAborted();
         if (!segment.text.trim()) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
-        const key = createHash('sha256').update(JSON.stringify(['v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model, request.sourceLanguage ?? 'auto', request.targetLanguage, segment.text])).digest('hex');
+        const encoded = protect(segment.text);
+        // Bold and italic stars reach providers as tokens from key v2 on, so text with them never gets a
+        // translation cached from bare stars. Text without them is sent as before and keeps its v1 key.
+        const version = encoded.values.some(isEmphasis) ? 'v2' : 'v1';
+        const key = createHash('sha256').update(JSON.stringify([version, this.provider.cacheNamespace ?? this.provider.kind, this.provider.model, request.sourceLanguage ?? 'auto', request.targetLanguage, segment.text])).digest('hex');
         const cached = this.cache.get(key);
         if (cached !== undefined) { results.set(segment.id, { id: segment.id, text: cached, cached: true }); emit(); continue; }
         const existing = workByKey.get(key);
         if (existing) { existing.aliases.push(segment.id); continue; }
-        const encoded = protect(segment.text);
         const parts = splitText(encoded.text, Math.min(3500, maxCharacters));
         const work: Work = { key, aliases: [segment.id], encoded, parts, translated: new Array(parts.length), remaining: parts.length, settled: false };
         workByKey.set(key, work);

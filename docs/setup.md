@@ -11,7 +11,7 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 - **Agent help:** attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
 - **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
 - **Providers:** free Google web translation without a key, Google Cloud Translation, local Ollama, an installed Codex CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
-- **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
+- **Shared core:** protected bold/italic, code, math and link tokens, identified results, bounded requests, caching and explicit per-segment failures.
 - **Papers:** with the [MinerU parser](../workers/mineru/README.md), PDFs keep inline and display math as LaTeX (rendered with KaTeX), tables (each cell translated beside its source), figures, captions, footnotes and references. Docling is a lighter alternative and the fallback. The built-in parser needs no Python: it recovers headings, lists, captions and references from the text layer, but not math, figures or table grids.
 
 Documents are reflowed into a bilingual reading view, not redrawn at the original PDF coordinates. Parser and translation quality depend on the chosen engines; for papers, an LLM provider (Codex or a 7B+ local model) handles terminology better than the free Google endpoint. See [architecture and limits](architecture.md).

@@ -58,7 +58,7 @@ export function createAgentServer(config: AgentConfig = loadConfig()): McpServer
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async (input, context) => safely(() => service.getDocument(input, context.mcpReq.signal)));
   server.registerTool('save_translations', {
-    description: 'Save translations supplied by this agent’s own language model; no separate backend provider/model is needed. Use get_document.translationInput, preserve protected markers exactly, and send original block IDs. The API validates all units atomically and restores math/code/link values. Results are labeled agent-provided.',
+    description: 'Save translations supplied by this agent’s own language model; no separate backend provider/model is needed. Use get_document.translationInput, preserve protected markers exactly, and send original block IDs. The API validates all units atomically and restores bold/italic, math, code and link values. Results are labeled agent-provided.',
     inputSchema: z.object({ documentId, targetLanguage: language, segments: z.array(z.object({ id: z.string().min(1).max(200), text: z.string().min(1).max(100_000) }).strict()).min(1).max(100) }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, async (input, context) => safely(() => service.saveTranslations(input, context.mcpReq.signal)));

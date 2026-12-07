@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
+import { createHash } from 'node:crypto';
+import { MemoryCache, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
 
 test('protected code, math, links and extension identities survive valid output', () => {
   const source = 'Read [[OIT_OPEN_0]]this[[OIT_CLOSE_0]] and `x=1`, $a+b$, https://example.test/a.';
@@ -8,6 +9,42 @@ test('protected code, math, links and extension identities survive valid output'
   assert.equal(restore(encoded.text, encoded), source);
   assert.throws(() => restore(encoded.text.replace('⟪OIT_0⟫', ''), encoded), /protected/);
   assert.throws(() => restore(`${encoded.text} ⟪OIT_0⟫`, encoded), /protected/);
+});
+
+test('bold and italic stars travel as tokens; stars the reader shows as written stay text', () => {
+  const author = '**Ashish Vaswani**∗ Google Brain avaswani@google.com';
+  const encoded = protect(author);
+  assert.deepEqual(encoded, { text: '⟪OIT_0⟫Ashish Vaswani⟪OIT_1⟫∗ Google Brain avaswani@google.com', values: ['**', '**'] });
+  assert.equal(restore(encoded.text, encoded), author);
+  assert.deepEqual(protect('***Both*** and *one*, not $x*y$ or `*z*`'), {
+    text: '⟪OIT_0⟫⟪OIT_1⟫Both⟪OIT_2⟫⟪OIT_3⟫ and ⟪OIT_4⟫one⟪OIT_5⟫, not ⟪OIT_6⟫ or ⟪OIT_7⟫', values: ['**', '*', '*', '**', '*', '*', '$x*y$', '`*z*`'],
+  });
+  for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*', '(EditCode)\\*, \\*\\*x\\*\\*']) assert.deepEqual(protect(plain), { text: plain, values: [] });
+});
+
+test('a space left inside bold or a pair emptied by translation does not bring the stars back', () => {
+  const author = protect('**Ashish Vaswani**∗ Google Brain');
+  const back = (text: string) => restore(text, author);
+  assert.equal(back('⟪OIT_0⟫ 阿希什·瓦斯瓦尼 ⟪OIT_1⟫∗ 谷歌大脑'), '**阿希什·瓦斯瓦尼** ∗ 谷歌大脑');
+  assert.equal(back('谷歌大脑的⟪OIT_0⟫ Ashish⟪OIT_1⟫'), '谷歌大脑的 **Ashish**');
+  assert.equal(back('⟪OIT_1⟫阿希什⟪OIT_0⟫∗ 谷歌大脑'), '**阿希什**∗ 谷歌大脑');
+  assert.equal(back('⟪OIT_0⟫⟪OIT_1⟫阿希什∗ 谷歌大脑'), '阿希什∗ 谷歌大脑');
+  const both = protect('***Both*** here');
+  assert.equal(restore('⟪OIT_0⟫⟪OIT_1⟫ 两者 ⟪OIT_2⟫⟪OIT_3⟫这里', both), '***两者*** 这里');
+  assert.equal(restore('⟪OIT_0⟫⟪OIT_1⟫⟪OIT_2⟫⟪OIT_3⟫两者这里', both), '两者这里');
+});
+
+test('bold text is keyed anew, so a translation cached from bare stars is not reused', async () => {
+  const cache = new MemoryCache();
+  const key = (text: string) => createHash('sha256').update(JSON.stringify(['v1', 'fixture', 'v1', 'auto', 'zh-Hans', text])).digest('hex');
+  cache.set(key('**Ashish Vaswani**∗ Google Brain'), '**Ashish Vaswani****** 谷歌大脑');
+  cache.set(key('Google Brain'), '谷歌大脑');
+  const sent: string[] = [];
+  const provider: Provider = { kind: 'fixture', model: 'v1', configured: true,
+    async translate(segments) { sent.push(...segments.map(s => s.text)); return segments.map(s => ({ id: s.id, text: s.text.replace('Google Brain', '谷歌大脑') })); } };
+  const result = await new TranslationBroker(provider, cache).translate({ segments: [{ id: 'author', text: '**Ashish Vaswani**∗ Google Brain' }, { id: 'plain', text: 'Google Brain' }], targetLanguage: 'zh-Hans' });
+  assert.deepEqual(sent, ['⟪OIT_0⟫Ashish Vaswani⟪OIT_1⟫∗ Google Brain']);
+  assert.deepEqual(result.results, [{ id: 'author', text: '**Ashish Vaswani**∗ 谷歌大脑', cached: false }, { id: 'plain', text: '谷歌大脑', cached: true }]);
 });
 
 test('long strings split losslessly without cutting protected IDs or Unicode pairs', () => {

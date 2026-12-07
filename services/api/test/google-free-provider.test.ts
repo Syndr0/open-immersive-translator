@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TranslationBroker } from '@oit/core';
+import { TranslationBroker, splitRich } from '@oit/core';
 import { providerFromEnv } from '../src/provider.ts';
 
 const provider = () => providerFromEnv({ TRANSLATION_PROVIDER: 'google-free' });
@@ -51,7 +51,7 @@ test('free Google broker batches many identified segments and restores code/math
     const queries = new URLSearchParams(String(init?.body)).getAll('q'); batches.push(queries);
     return json(queries.map(text => [`Traduit: ${text}`, 'en']));
   });
-  const source = 'Keep $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
+  const source = 'Keep **bold**, $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
   const segments = Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, text: `${i}: ${source}` }));
   const result = await new TranslationBroker(provider()).translate({ segments, targetLanguage: 'fr' });
   assert.deepEqual(batches.map(batch => batch.length), [32, 32, 16]);
@@ -59,6 +59,33 @@ test('free Google broker batches many identified segments and restores code/math
   assert.equal(result.results.length, 80);
   assert.equal(result.results[0]!.text, `Traduit: 0: ${source}`);
   assert.equal(result.results[79]!.id, 'p79');
+});
+
+test('free Google keeps an author name bold when a footnote symbol follows it', async context => {
+  // Attention Is All You Need, parsed by MinerU. The endpoint multiplied bare stars beside ∗
+  // and sometimes left spaces inside what it was given; this stand-in does both.
+  const endpoint = (html: string) => html.replace('**∗', '******').replace('Google Brain', '谷歌大脑').replace('Illia Polosukhin', ' 伊利亚·波洛苏欣 ');
+  assert.equal(endpoint('**Ashish Vaswani**∗ Google Brain avaswani@google.com'), '**Ashish Vaswani****** 谷歌大脑 avaswani@google.com');
+  const queries: string[][] = [];
+  context.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const sent = new URLSearchParams(String(init?.body)).getAll('q'); queries.push(sent);
+    return json(sent.map(endpoint));
+  });
+  const result = await new TranslationBroker(provider()).translate({ sourceLanguage: 'en', targetLanguage: 'zh-Hans', segments: [
+    { id: 'vaswani', text: '**Ashish Vaswani**∗ Google Brain avaswani@google.com' },
+    { id: 'polosukhin', text: '**Illia Polosukhin**∗ ‡ illia.polosukhin@gmail.com' },
+  ] });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.results.map(item => item.text), ['**Ashish Vaswani**∗ 谷歌大脑 avaswani@google.com', '**伊利亚·波洛苏欣** ∗ ‡ illia.polosukhin@gmail.com']);
+  assert.deepEqual(result.results.map(item => splitRich(item.text)), [
+    [{ kind: 'text', value: 'Ashish Vaswani', strong: true }, { kind: 'text', value: '∗ 谷歌大脑 avaswani@google.com' }],
+    [{ kind: 'text', value: '伊利亚·波洛苏欣', strong: true }, { kind: 'text', value: ' ∗ ‡ illia.polosukhin@gmail.com' }],
+  ]);
+  // The stars travel as protected tokens, never as bare text.
+  assert.deepEqual(queries, [[
+    '<code translate="no">⟪OIT_0⟫</code>Ashish Vaswani<code translate="no">⟪OIT_1⟫</code>∗ Google Brain avaswani@google.com',
+    '<code translate="no">⟪OIT_0⟫</code>Illia Polosukhin<code translate="no">⟪OIT_1⟫</code>∗ ‡ illia.polosukhin@gmail.com',
+  ]]);
 });
 
 for (const [name, envelope] of [
