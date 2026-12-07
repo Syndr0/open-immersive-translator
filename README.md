@@ -19,4 +19,6 @@ Open **http://127.0.0.1:8787** for documents. For websites, open `chrome://exten
 
 Once installed, choose a language and upload a document, or click **Translate** on a website.
 
+On a Mac, `npm run desktop` opens documents as an app with a menu-bar icon: drop files on it to translate them, and choose the service, model and target language from its menu. `npm run desktop:package` builds the `.app`; see [the desktop app](apps/desktop/README.md).
+
 The free Google option needs no API key or local model. It sends text to Google and uses an unofficial service whose availability can change. To use another translation service, see [setup](docs/setup.md).

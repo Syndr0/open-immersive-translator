@@ -121,6 +121,10 @@ After rebuilding an installed unpacked extension, click **Reload** on its card i
 
 The extension installs its control on HTTP/HTTPS pages and requests site access for that purpose. It scans and submits text only after you choose Translate. Browser-internal pages, inaccessible frames, shadow-root content and canvas/image-only text require further integrations. Website text is sent to your configured backend/provider when you translate.
 
+### Use the desktop app (macOS)
+
+`npm run desktop` opens the document reader as a Mac app with a menu-bar icon. Its panel takes documents dropped on it (or on the icon) or picked with **Choose Documents**, and switches the target language, service and model. It uses the running local service or starts it, and `npm run desktop:package` builds a `.app`. See [the desktop app](../apps/desktop/README.md).
+
 ### Optional MinerU and Docling parsers
 
 For math-heavy PDFs, install the [MinerU parser](../workers/mineru/README.md) and set `PARSER=mineru`; the API starts and stops it for you.
