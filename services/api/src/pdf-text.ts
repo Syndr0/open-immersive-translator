@@ -14,6 +14,8 @@ const NAMED_HEADING = /^(?:Abstract|Introduction|Related Work|Background|Method(
 const BULLET = /^([•◦▪‣∙·\-–—*])\s+/;
 const ENUMERATED = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)])\s+/;
 const REFERENCE_START = /^\[\d{1,3}\]\s/;
+// A footnote's mark: a symbol, or its number right before a capital or a link, as in "1The…" or "2 https://…".
+const FOOTNOTE_MARK = /^(?:[*∗†‡]|(\d{1,3})\s?(?=\p{Lu}|https?:|www\.))/u;
 const median = (values: number[]) => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)] ?? 0; };
 
 /** Lines of upright text, split at wide gaps so two columns never merge. */
@@ -76,6 +78,18 @@ function repeatedMargins(lines: Fragment[], pageCount: number): Set<string> {
     (counts.get(key) ?? counts.set(key, new Set()).get(key)!).add(line.page);
   }
   return new Set([...counts].filter(([, pages]) => pageCount >= 3 && pages.size >= Math.max(3, pageCount * 0.4)).map(([key]) => key));
+}
+
+/**
+ * Whether `text` opens a new footnote right after the footnote `previous`: footnotes follow one
+ * another at normal spacing, so only the mark tells them apart. A number has to be the next one,
+ * so a line of the same footnote that begins "8 GPUs…" carries on.
+ */
+function nextFootnote(previous: string, text: string): boolean {
+  const mark = FOOTNOTE_MARK.exec(text);
+  if (!mark) return false;
+  const before = FOOTNOTE_MARK.exec(previous);
+  return !mark[1] || (!!before && (!before[1] || Number(mark[1]) === Number(before[1]) + 1));
 }
 
 function join(previous: string, next: string): string {
@@ -148,6 +162,7 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       // Sub-items such as "(d) …" inside a caption stay part of it.
       const startsList = BULLET.exec(text) ?? (!inReferences && open?.type !== 'caption' ? ENUMERATED.exec(text) : null);
       const startsReference = inReferences && REFERENCE_START.test(text);
+      const startsFootnote = open?.type === 'footnote' && nextFootnote(open.text, text);
       const resumable = [open && ['paragraph', 'list', 'reference'].includes(open.type) ? open : undefined, lastProse]
         .find(candidate => candidate && candidate.last.page !== page && !SENTENCE_END.test(candidate.text));
       const continuesPage = !!resumable && (!open || open.last.page !== page) && /^[\p{Ll}(,]/u.test(text);
@@ -161,13 +176,15 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       // Smaller type, such as an abstract, a caption or a footnote, runs on while its size holds;
       // a change to or from it starts a block, so a footnote stays apart from the text above it.
       const resized = !!open && (smaller || small(open.last.size)) && Math.abs(line.size - open.last.size) > body * 0.05;
-      const newBlock = !open || open.type === 'heading' || CAPTION.test(text) || startsList || startsReference
+      const newBlock = !open || open.type === 'heading' || CAPTION.test(text) || startsList || startsReference || startsFootnote
         || (columnJump && !continuesColumn)
         || (!continuesPage && (open.last.page !== page || gap > Math.max(pitch * 1.3, open.last.size * 1.15) || (indented && !inReferences && SENTENCE_END.test(open.text))))
         || resized;
       if (newBlock && !continuesPage) {
         close();
-        const type: Block['type'] = CAPTION.test(text) ? 'caption' : smaller && line.y < height * 0.25 ? 'footnote' : startsReference || inReferences ? 'reference' : startsList ? 'list' : 'paragraph';
+        // Small text at the page bottom is a footnote; among the references, only one with a mark is.
+        const footnote = smaller && line.y < height * 0.25 && (!inReferences || FOOTNOTE_MARK.test(text));
+        const type: Block['type'] = CAPTION.test(text) ? 'caption' : footnote ? 'footnote' : startsReference || inReferences ? 'reference' : startsList ? 'list' : 'paragraph';
         open = { type, text: startsList && type === 'list' ? text.slice(startsList[0].length) : text, page, last: line, ...(type === 'list' ? { marker: startsList![1] } : {}) };
       } else {
         open!.text = join(open!.text, text); open!.last = line;

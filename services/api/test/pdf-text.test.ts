@@ -5,6 +5,13 @@ import { layoutBlocks, type PdfPage, type PdfTextItem } from '../src/pdf-text.ts
 const item = (str: string, x: number, y: number, size = 10): PdfTextItem => ({ str, transform: [size, 0, 0, size, x, y], width: str.length * size * 0.5, height: size });
 const page = (items: PdfTextItem[]): PdfPage => ({ width: 612, height: 792, items });
 const lines = (texts: string[], x: number, top: number, size = 10, pitch = 12) => texts.map((text, index) => item(text, x, top - index * pitch, size));
+/** Body text: enough of it that its size, 10, is the page's main one. */
+const prose = [
+  'Bilingual reading tools place a translation next to each paragraph of',
+  'the original. They depend on knowing where paragraphs begin and end,',
+  'which a PDF does not record: its text layer is a list of positioned',
+  'lines, and type size is one of the few hints about structure it keeps.',
+];
 
 test('headings, hyphenation, page numbers, rotated banners and cross-page paragraphs', () => {
   const first = page([
@@ -63,12 +70,7 @@ test('text set smaller than the body stays one block per paragraph, and footnote
       // An abstract one point smaller than the body.
       ...lines(['We study how readers move between a text', 'and its translation when both are shown', 'as aligned paragraphs.'], 100, 302, 9, 11),
       ...lines(['1 Introduction'], 72, 250),
-      ...lines([
-        'Bilingual reading tools place a translation next to each paragraph of',
-        'the original. They depend on knowing where paragraphs begin and end,',
-        'which a PDF does not record: its text layer is a list of positioned',
-        'lines, and type size is one of the few hints about structure it keeps.',
-      ], 72, 230),
+      ...lines(prose, 72, 230),
       // A footnote at the page bottom, right under the text.
       ...lines(['1 Readers were students of two universities.'], 72, 182, 8),
     ]),
@@ -82,9 +84,48 @@ test('text set smaller than the body stays one block per paragraph, and footnote
     ['heading', 'Abstract'],
     ['paragraph', 'We study how readers move between a text and its translation when both are shown as aligned paragraphs.'],
     ['heading', '1 Introduction'],
-    ['paragraph', 'Bilingual reading tools place a translation next to each paragraph of the original. They depend on knowing where paragraphs begin and end, which a PDF does not record: its text layer is a list of positioned lines, and type size is one of the few hints about structure it keeps.'],
+    ['paragraph', prose.join(' ')],
     ['footnote', '1 Readers were students of two universities.'],
     ['caption', 'Figure 1: The reader with the translation under each source paragraph.'],
     ['footnote', '2 The survey questions are in the appendix.'],
+  ]);
+});
+
+test('footnotes that follow one another are separate blocks', () => {
+  const blocks = layoutBlocks([page([
+    ...lines(prose, 72, 400),
+    // LaTeX raises each mark and sets it smaller, flush against the footnote's text.
+    item('∗', 80, 133.3, 6), item('Equal contribution.', 83, 130, 8),
+    item('1', 80, 123.8, 6), item('We trained on a cluster with', 83, 120.5, 8),
+    item('8 NVIDIA A100 GPUs.', 72, 111, 8),
+    item('2', 80, 104.8, 6), item('https://example.com/survey', 83, 101.5, 8),
+  ])]);
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['paragraph', prose.join(' ')],
+    ['footnote', '∗Equal contribution.'],
+    // "8" is not the number after 1, so that line carries on the first footnote.
+    ['footnote', '1We trained on a cluster with 8 NVIDIA A100 GPUs.'],
+    ['footnote', '2https://example.com/survey'],
+  ]);
+});
+
+test('small references at the bottom of a page are references, and one that runs onto the next page is whole', () => {
+  const blocks = layoutBlocks([
+    page([
+      ...lines(prose, 72, 400),
+      ...lines(['References'], 72, 320),
+      ...lines(['[1] A. Author. Reading in two languages. In', 'Proceedings of a Workshop, 2020.', '[2] B. Author. Paragraph recovery from text, a'], 72, 190, 9, 11),
+      // A footnote with a mark is still one, even among the references.
+      item('3 The appendix follows.', 72, 100, 8),
+    ]),
+    page(lines(['study of layouts. Journal of Layout, 2021.', '[3] C. Author. Venue, 2022.'], 72, 720, 9, 11)),
+  ]);
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['paragraph', prose.join(' ')],
+    ['heading', 'References'],
+    ['reference', '[1] A. Author. Reading in two languages. In Proceedings of a Workshop, 2020.'],
+    ['footnote', '3 The appendix follows.'],
+    ['reference', '[2] B. Author. Paragraph recovery from text, a study of layouts. Journal of Layout, 2021.'],
+    ['reference', '[3] C. Author. Venue, 2022.'],
   ]);
 });
