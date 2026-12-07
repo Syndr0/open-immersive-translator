@@ -82,7 +82,7 @@ export class AgentService {
         result.translationInputUnavailable = 'This block exceeds the agent output limit. Split the source into smaller paragraphs and reimport, or use provider-based translate_document. Do not submit a translation of this truncated preview.';
       } else if (isTranslatable(block)) {
         try {
-          const translationInput = protect(block.text).text;
+          const translationInput = protect(block.text, { emphasis: true }).text;
           if (translationInput.length > MAX_FIELD_CHARACTERS) result.translationInputUnavailable = 'Protected input exceeds the agent output limit. Split this source block and reimport.';
           else result.translationInput = translationInput;
         } catch {

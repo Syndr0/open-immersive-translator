@@ -53,7 +53,7 @@ test('free Google broker batches many identified segments and restores code/math
   });
   const source = 'Keep **bold**, $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
   const segments = Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, text: `${i}: ${source}` }));
-  const result = await new TranslationBroker(provider()).translate({ segments, targetLanguage: 'fr' });
+  const result = await new TranslationBroker(provider()).translate({ markdown: true, segments, targetLanguage: 'fr' });
   assert.deepEqual(batches.map(batch => batch.length), [32, 32, 16]);
   assert.deepEqual(result.errors, []);
   assert.equal(result.results.length, 80);
@@ -71,7 +71,7 @@ test('free Google keeps an author name bold when a footnote symbol follows it', 
     const sent = new URLSearchParams(String(init?.body)).getAll('q'); queries.push(sent);
     return json(sent.map(endpoint));
   });
-  const result = await new TranslationBroker(provider()).translate({ sourceLanguage: 'en', targetLanguage: 'zh-Hans', segments: [
+  const result = await new TranslationBroker(provider()).translate({ markdown: true, sourceLanguage: 'en', targetLanguage: 'zh-Hans', segments: [
     { id: 'vaswani', text: '**Ashish Vaswani**∗ Google Brain avaswani@google.com' },
     { id: 'polosukhin', text: '**Illia Polosukhin**∗ ‡ illia.polosukhin@gmail.com' },
   ] });

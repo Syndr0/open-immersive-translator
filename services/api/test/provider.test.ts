@@ -39,7 +39,7 @@ for (const { kind, name, expectedModel, modelOverride, expectedThink } of cases)
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
       const provider = providerFromEnv({ TRANSLATION_PROVIDER: kind, OLLAMA_BASE_URL: base, OLLAMA_MODEL: modelOverride, COMPATIBLE_BASE_URL: `${base}/v1`, COMPATIBLE_MODEL: 'fixture-model', COMPATIBLE_API_KEY: 'test-only-key' });
-      const result = await new TranslationBroker(provider).translate({ segments: [{ id: 'sentence', text: 'Keep **all** of $E=mc^2$ and `code()`.' }], targetLanguage: 'fr' });
+      const result = await new TranslationBroker(provider).translate({ markdown: true, segments: [{ id: 'sentence', text: 'Keep **all** of $E=mc^2$ and `code()`.' }], targetLanguage: 'fr' });
       assert.equal(result.errors.length, 0);
       assert.equal(result.results[0]!.text, 'Bonjour: Keep **all** of $E=mc^2$ and `code()`.');
       assert.equal(provider.model, expectedModel);

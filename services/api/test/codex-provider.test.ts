@@ -125,7 +125,7 @@ test('codex CLI receives isolated read-only configuration and source only throug
 test('codex broker restores protected bold, math, code and website formatting identities', async t => {
   const cli = await fixture(t);
   const source = 'Keep **bold**, $E=mc^2$ and `code()` and [[OIT_OPEN_0]]a link[[OIT_CLOSE_0]] to https://example.com/.';
-  const result = await new TranslationBroker(cli.provider()).translate({ segments: [{ id: 'sentence', text: source }], targetLanguage: 'fr' });
+  const result = await new TranslationBroker(cli.provider()).translate({ markdown: true, segments: [{ id: 'sentence', text: source }], targetLanguage: 'fr' });
   assert.deepEqual(result.errors, []);
   assert.equal(result.results[0]!.text, `Traduit: ${source}`);
   const audit = await cli.audit();
@@ -154,7 +154,7 @@ test('codex loses only the paragraph whose formula went missing; dropped bold co
   assert.deepEqual(lost.results.map(item => [item.id, item.text]), [['first', 'Traduit: Hello $x$.']]);
   assert.deepEqual(lost.errors.map(item => [item.id, item.message]), [['second', 'Provider changed or omitted a protected math/code/link token']]);
   // This one drops the bold placeholders of every paragraph in the batch.
-  const plain = await new TranslationBroker((await fixture(t, 'drop-bold')).provider()).translate({ targetLanguage: 'fr', segments: [{ id: 'first', text: '**Hello** $x$.' }, { id: 'second', text: '**Second** $y$.' }] });
+  const plain = await new TranslationBroker((await fixture(t, 'drop-bold')).provider()).translate({ markdown: true, targetLanguage: 'fr', segments: [{ id: 'first', text: '**Hello** $x$.' }, { id: 'second', text: '**Second** $y$.' }] });
   assert.deepEqual(plain.errors, []);
   assert.deepEqual(plain.results.map(item => item.text), ['Traduit: Hello $x$.', 'Traduit: Second $y$.']);
 });

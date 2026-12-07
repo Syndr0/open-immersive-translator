@@ -89,42 +89,30 @@ test('Markdown bold, italic and escapes from a parser become formatting and plai
   for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
 });
 
-test('a single star between Chinese or Korean letters stays as written; italic against them shows at a boundary', () => {
-  // Masked names, products and equal-contribution stars are not italic.
-  for (const plain of ['体积=长*宽*高', '原告王*明与被告李*华', '张三*和李四*对本文贡献相同。', '당첨자: 김*수, 이*영, 박*호', '张三*，李四*，王五', '张三* 李四*', '长*3*宽', 'a*b*c', 'BERT*模型*很好', 'これは*重要*です']) {
-    assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
-  }
-  // Italic shows where it meets another script, a bracket, a quote or closing punctuation.
-  const italic = (before: string, value: string, after: string) => [...before ? [{ kind: 'text', value: before }] : [], { kind: 'text', value, em: true }, { kind: 'text', value: after }];
-  assert.deepEqual(splitRich('这个*Transformer*模型'), italic('这个', 'Transformer', '模型'));
-  assert.deepEqual(splitRich('使用*GPT-3*模型'), italic('使用', 'GPT-3', '模型'));
-  assert.deepEqual(splitRich('*实现细节。*我们将模型训练 10 个周期。'), italic('', '实现细节。', '我们将模型训练 10 个周期。'));
-  assert.deepEqual(splitRich('我们在这里称之为*“注意力”*机制。'), italic('我们在这里称之为', '“注意力”', '机制。'));
-  assert.deepEqual(splitRich('论文*《注意力就是你所需要的一切》*（2017）提出了它。'), italic('论文', '《注意力就是你所需要的一切》', '（2017）提出了它。'));
-  assert.deepEqual(splitRich('*Transformer*는'), italic('', 'Transformer', '는'));
-  assert.deepEqual(splitRich('设*$x$*为'), [{ kind: 'text', value: '设' }, { kind: 'math', value: 'x', display: false, em: true }, { kind: 'text', value: '为' }]);
+test('stars beside Chinese, Japanese or Korean letters show as written, as they always have', () => {
+  for (const plain of [
+    '体积=长*宽*高', '原告王*明与被告李*华', '张三*和李四*对本文贡献相同。', '당첨자: 김*수, 이*영, 박*호', '长*3*宽', 'BERT*模型*很好',
+    '张三*（通讯作者），李四*，王五', '姓名*（必填）、电话*（必填）', '体积=（长+宽）*2*高', '面积=长*a*高', '总价=单价*（1+税率）*数量',
+    '原告张*（化名）与被告李*（化名）', '피해자 김*(30)씨와 이*(25)씨', '《红楼梦》*和《水浒传》*都是名著', '“预训练”*一词与“微调”*一词',
+    '田中*「部長」と鈴木*「課長」', '张三*[1]，李四*[2]', '王*（男）。后来*', '金额=单价*(1+税率)*数量', '这个*Transformer*模型',
+  ]) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
+  assert.deepEqual(splitRich('金额=单价*$n$*数量'), [{ kind: 'text', value: '金额=单价*' }, { kind: 'math', value: 'n', display: false }, { kind: 'text', value: '*数量' }]);
 });
 
-test('three stars close the inner of bold and italic first, so bold italic shows in mid-sentence', () => {
-  const both = (before: string, value: string, after: string) => [...before ? [{ kind: 'text', value: before }] : [], { kind: 'text', value, strong: true, em: true }, { kind: 'text', value: after }];
-  assert.deepEqual(splitRich('这是***两者***这里。'), both('这是', '两者', '这里。'));
-  assert.deepEqual(splitRich('***两者***这里'), both('', '两者', '这里'));
-  assert.deepEqual(splitRich('a***b***c'), both('a', 'b', 'c'));
-  // A run that closes one kind can open the other.
-  assert.deepEqual(splitRich('**a***b*'), [{ kind: 'text', value: 'a', strong: true }, { kind: 'text', value: 'b', em: true }]);
-  assert.deepEqual(splitRich('*a***b**'), [{ kind: 'text', value: 'a', em: true }, { kind: 'text', value: 'b', strong: true }]);
-});
-
-test('long runs of brackets and of marks are read in linear time', () => {
+test('long runs of brackets, marks and escaped dollars are read in linear time', () => {
   const started = performance.now();
-  for (const text of ['['.repeat(100_000), '**a** $x$ '.repeat(10_000), '*a '.repeat(25_000) + 'b** '.repeat(25_000)]) { splitRich(text); emphasisPairs(text); }
+  for (const text of ['['.repeat(100_000), '**a** $x$ '.repeat(10_000), '*a '.repeat(25_000) + 'b** '.repeat(25_000), '*\\$' + '\\a'.repeat(50_000)]) { splitRich(text); emphasisPairs(text); }
   assert.ok(performance.now() - started < 1000);
 });
 
 test('emphasis pairs are the stars splitRich turns into bold and italic, by offset', () => {
-  assert.deepEqual(emphasisPairs('**Ashish Vaswani**∗ Google'), [[{ start: 0, end: 2 }, { start: 16, end: 18 }]]);
+  const pair = (open: number, close: number, length: number, openRun = [open, open + length], closeRun = [close, close + length]) => ({
+    open: { start: open, end: open + length }, close: { start: close, end: close + length },
+    openRun: { start: openRun[0]!, end: openRun[1]! }, closeRun: { start: closeRun[0]!, end: closeRun[1]! },
+  });
+  assert.deepEqual(emphasisPairs('**Ashish Vaswani**∗ Google'), [pair(0, 16, 2)]);
   // `***` opens bold then italic; a lone star, an escaped one and stars in math have no pair.
-  assert.deepEqual(emphasisPairs('***Both*** $a*b$ *x \\*y*'), [[{ start: 0, end: 2 }, { start: 8, end: 10 }], [{ start: 2, end: 3 }, { start: 7, end: 8 }], [{ start: 17, end: 18 }, { start: 23, end: 24 }]]);
+  assert.deepEqual(emphasisPairs('***Both*** $a*b$ *x \\*y*'), [pair(0, 8, 2, [0, 3], [7, 10]), pair(2, 7, 1, [0, 3], [7, 10]), pair(17, 23, 1)]);
   for (const plain of ['5*3*2 = 30', 'a * b * c', '**** rule', '[**x**](https://x.org)']) assert.deepEqual(emphasisPairs(plain), []);
 });
 

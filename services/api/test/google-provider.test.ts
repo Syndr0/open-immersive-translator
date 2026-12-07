@@ -69,7 +69,7 @@ test('Google integrates with the broker to restore bold, math, code, URLs and br
     return json(valid(`Traduit: ${input.q[0]!.replace(/⟪/g, '&#10218;').replace(/⟫/g, '&#10219;')}`));
   });
   const source = 'Keep **bold**, $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
-  const result = await new TranslationBroker(google()).translate({ segments: [{ id: 'prose', text: source }], targetLanguage: 'fr' });
+  const result = await new TranslationBroker(google()).translate({ markdown: true, segments: [{ id: 'prose', text: source }], targetLanguage: 'fr' });
   assert.deepEqual(result.errors, []);
   assert.equal(result.results[0]!.text, `Traduit: ${source}`);
   assert.equal(result.results[0]!.text.includes('⟪OIT_'), false);
@@ -102,7 +102,7 @@ test('Google fails only a paragraph whose formula is dropped or repeated; droppe
     const [text] = (JSON.parse(String(init?.body)) as { q: string[] }).q;
     return json(valid(replies[text!.split(' ').at(-1)!.replace('.', '')]));
   });
-  const result = await new TranslationBroker(google()).translate({ targetLanguage: 'fr', segments: Object.keys(replies).map(id => ({ id, text: `Keep **this** and $x$ ${id}.` })) });
+  const result = await new TranslationBroker(google()).translate({ markdown: true, targetLanguage: 'fr', segments: Object.keys(replies).map(id => ({ id, text: `Keep **this** and $x$ ${id}.` })) });
   assert.deepEqual(result.results.map(item => [item.id, item.text]), [['bold', 'Gardez ceci et $x$.']]);
   assert.deepEqual(result.errors.map(item => [item.id, item.message]), [['dropped', 'Provider changed or omitted a protected math/code/link token'], ['repeated', 'Provider changed or omitted a protected math/code/link token']]);
 });

@@ -7,6 +7,8 @@ export interface TranslationRequest {
   targetLanguage: string;
   /** Background for terminology (e.g. a paper's title and abstract); never translated itself. */
   context?: string;
+  /** Segments are Markdown, as document blocks are: their bold and italic stars are formatting. */
+  markdown?: boolean;
 }
 export interface TranslationResult extends Segment { cached?: boolean }
 export interface TranslationResponse {

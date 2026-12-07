@@ -59,6 +59,31 @@ test('API imports, translates, edits, exports escaped HTML and survives reload',
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
+test('document jobs send bold as tokens and save it back; website text reaches the provider with its stars', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-markdown-test-`);
+  const sent: string[] = [];
+  const provider: Provider = { kind: 'recording', model: 'test', configured: true,
+    async translate(segments) { sent.push(...segments.map(segment => segment.text)); return segments.map(segment => ({ id: segment.id, text: segment.text.replace('Google Brain', '谷歌大脑') })); } };
+  const api = await createApp({ dataDir, provider });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'authors.md' }, body: '**Ashish Vaswani**∗ Google Brain' }).then(r => r.json());
+    const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans' }) }).then(r => r.json());
+    let job;
+    for (let i = 0; i < 100; i++) { job = await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json()); if (job.status === 'completed' || job.status === 'failed') break; await new Promise(resolve => setTimeout(resolve, 5)); }
+    assert.equal(job.status, 'completed');
+    assert.deepEqual(sent, ['⟪OIT_0⟫Ashish Vaswani⟪OIT_1⟫∗ Google Brain']);
+    const translated = await fetch(`${base}/api/documents/${document.id}?targetLanguage=zh-Hans`).then(r => r.json());
+    assert.deepEqual(Object.values(translated.translations.units), ['**Ashish Vaswani**∗ 谷歌大脑']);
+    // A web page is not Markdown: its stars are characters, even if a client asks otherwise.
+    const web = await fetch(`${base}/api/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans', markdown: true, segments: [{ id: 'page', text: 'Note: **Ashish Vaswani**∗ Google Brain' }] }) }).then(r => r.json());
+    assert.equal(sent.at(-1), 'Note: **Ashish Vaswani**∗ Google Brain');
+    assert.equal(web.results[0].text, 'Note: **Ashish Vaswani**∗ 谷歌大脑');
+  } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});
+
 test('cancelled document job never saves late provider output', async () => {
   const dataDir = await mkdtemp(`${tmpdir()}/oit-cancel-test-`);
   let release: (() => void) | undefined;
@@ -116,7 +141,7 @@ test('agent translation batches validate protected text atomically and export wi
     assert.equal((await save([{ id: heading.id, text: '研究' }, { id: prose.id, text: 'Missing required markers' }])).status, 400);
     assert.equal((await fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: '__proto__', segments: [{ id: heading.id, text: 'Invalid language key' }] }) })).status, 400);
     assert.deepEqual((await api.store.load(document.id))!.translations, {});
-    const translated = protect(prose.text).text.replace('Keep', '保留');
+    const translated = protect(prose.text, { emphasis: true }).text.replace('Keep', '保留');
     assert.equal(translated.includes('*'), false);
     const result = await save([{ id: heading.id, text: '研究 <script>alert(1)</script>' }, { id: prose.id, text: translated }]);
     assert.equal(result.status, 200);

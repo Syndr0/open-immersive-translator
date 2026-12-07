@@ -1,7 +1,9 @@
-import { emphasisPairs, starRuns, type TextRange } from './document.ts';
+import { emphasisPairs, type TextRange } from './document.ts';
 
 const PROTECTED = /\[\[OIT_(?:OPEN|CLOSE|KEEP)_\d+\]\]|```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|https?:\/\/[^\s<>"']+/g;
 const TOKEN = /⟪OIT_\d+⟫/g;
+/** What is left of a token a provider changed, such as `⟪OIT_１⟫`, `⟪OIT_1 ⟫` or `<OIT_1>`. */
+const TOKEN_REMAINS = /OIT_|[⟪⟫]/gi;
 const tokenId = (token: string) => Number(token.slice(5, -1));
 
 export interface ProtectedText {
@@ -15,11 +17,12 @@ export interface ProtectedText {
 export const isEmphasis = (value: string) => value === '*' || value === '**';
 
 /**
- * Replaces code, math, links, extension markers and the Markdown stars that make bold and
- * italic with ⟪OIT_N⟫ tokens a provider returns unchanged. Bare stars do not survive machine
- * translation: `**Ashish Vaswani**∗` came back as `**Ashish Vaswani******`.
+ * Replaces code, math, links and extension markers with ⟪OIT_N⟫ tokens a provider returns
+ * unchanged. For Markdown (`emphasis`), so do the stars that make bold and italic: bare stars do
+ * not survive machine translation, and `**Ashish Vaswani**∗` came back as
+ * `**Ashish Vaswani******`. In other text a star is just a character.
  */
-export function protect(text: string): ProtectedText {
+export function protect(text: string, { emphasis = false }: { emphasis?: boolean } = {}): ProtectedText {
   if (text.match(TOKEN)) throw new Error('Source contains reserved translation tokens');
   const literals: TextRange[] = [...text.matchAll(PROTECTED)].map(match => ({ start: match.index, end: match.index + match[0].length }));
   // A pair with either mark inside code, math or a link stays part of that literal.
@@ -28,8 +31,8 @@ export function protect(text: string): ProtectedText {
     while (low < high) { const middle = (low + high) >> 1; if (literals[middle]!.end <= mark.start) low = middle + 1; else high = middle; }
     return low < literals.length && literals[low]!.start < mark.end;
   };
-  const marks = text.includes('*') ? emphasisPairs(text).filter(pair => !pair.some(inside)) : [];
-  const spans: Array<TextRange & { pair?: number; side?: 0 | 1 }> = [...literals, ...marks.flatMap(([open, close], pair) => [{ ...open, pair, side: 0 as const }, { ...close, pair, side: 1 as const }])];
+  const marks = emphasis && text.includes('*') ? emphasisPairs(text).filter(pair => !inside(pair.open) && !inside(pair.close)) : [];
+  const spans: Array<TextRange & { pair?: number; side?: 0 | 1 }> = [...literals, ...marks.flatMap(({ open, close }, pair) => [{ ...open, pair, side: 0 as const }, { ...close, pair, side: 1 as const }])];
   spans.sort((a, b) => a.start - b.start);
   const values: string[] = [], pairs = marks.map((): [number, number] => [0, 0]);
   let encoded = '', last = 0;
@@ -49,14 +52,15 @@ export function requiredTokens(text: string, values: readonly string[]): string[
 
 /**
  * Puts the protected values back. Code, math, links and extension markers must each come back
- * exactly once. A provider may drop or repeat bold and italic; such a pair loses its formatting,
- * never the translation.
+ * exactly once, and no changed token may be left in the text. A provider may drop or repeat bold
+ * and italic; such a pair loses its formatting, never the translation.
  */
 export function restore(text: string, protectedText: ProtectedText): string {
   const { values, pairs } = protectedText;
   const counts = new Map<number, number>();
   for (const token of text.match(TOKEN) ?? []) counts.set(tokenId(token), (counts.get(tokenId(token)) ?? 0) + 1);
-  if ([...counts.keys()].some(id => id >= values.length) || values.some((value, id) => !isEmphasis(value) && counts.get(id) !== 1)) {
+  const remains = (value: string) => value.replace(TOKEN, '').match(TOKEN_REMAINS)?.length ?? 0;
+  if ([...counts.keys()].some(id => id >= values.length) || values.some((value, id) => !isEmphasis(value) && counts.get(id) !== 1) || remains(text) > remains(protectedText.text)) {
     throw new Error('Provider changed or omitted a protected math/code/link token');
   }
   return emphasize(text, values, pairs.filter(pair => pair.every(id => counts.get(id) === 1)));
@@ -67,8 +71,10 @@ export function restore(text: string, protectedText: ProtectedText): string {
  * left shows as formatting. Marks take the roles they had in the source, each kind in the order
  * the marks came back, so nested pairs stay nested and swapped ones still pair up. A space just
  * inside a pair moves outside it, a pair left empty is dropped, and two spans of one kind that
- * now touch become one; otherwise Markdown would show `** x **`, `****` or `*a**b*` as stars. A
- * mark the reader would still show as a star, as in `称为*注意力*机制`, is dropped.
+ * now touch become one; otherwise Markdown would show `** x **`, `****` or `*a**b*` as stars.
+ * Last, every pair must be one the reader shows as that pair. One it would not, with a mark shown
+ * as a star (`称为*注意力*机制`) or paired with another span's mark or a star of the text, is
+ * dropped whole.
  */
 function emphasize(text: string, values: readonly string[], pairs: ReadonlyArray<readonly [number, number]>): string {
   // Text at even indexes, tokens at odd ones.
@@ -130,27 +136,29 @@ function emphasize(text: string, values: readonly string[], pairs: ReadonlyArray
       previous = -1;
     } else previous = at;
   }
-  // A mark the reader would show as a star is dropped, until every mark left is formatting.
+  // Each pair must be one the reader pairs: its two marks, in the runs of stars that hold them.
   for (let round = 0; ; round++) {
     let output = '';
-    const starts = new Map<number, number>(), ours = new Set<number>();
+    const starts = new Map<number, number>();
     pieces.forEach((piece, at) => {
       if (at % 2 === 0 || !piece) { output += piece; return; }
-      const value = valueAt(at);
-      if (isEmphasis(value)) { starts.set(at, output.length); for (let i = 0; i < value.length; i++) ours.add(output.length + i); }
-      output += value;
+      if (isEmphasis(valueAt(at))) starts.set(at, output.length);
+      output += valueAt(at);
     });
-    if (!starts.size) return output;
-    // Stars in a run are interchangeable: a run is right when it formats at least as many stars as are ours.
-    const formatted = new Set<number>();
-    for (const run of starRuns(output)) {
-      let count = 0;
-      for (let i = run.start; i < run.start + run.length; i++) if (ours.has(i)) count++;
-      if (count <= run.formatting) for (let i = run.start; i < run.start + run.length; i++) formatted.add(i);
+    const openers = [...starts.keys()].filter(at => opens.get(at));
+    if (!openers.length) return output;
+    const runAt = new Map<number, number>(), shown = new Set<string>();
+    for (const pair of emphasisPairs(output)) {
+      for (const run of [pair.openRun, pair.closeRun]) for (let i = run.start; i < run.end; i++) runAt.set(i, run.start);
+      shown.add(`${pair.open.end - pair.open.start}:${pair.openRun.start}:${pair.closeRun.start}`);
     }
-    const literal = [...starts].filter(([at, start]) => !formatted.has(start) || !formatted.has(start + valueAt(at).length - 1)).map(([at]) => at);
-    if (!literal.length) return output;
-    for (const at of round < 2 ? literal : starts.keys()) pieces[at] = '';
+    const runOf = (at: number) => {
+      const start = starts.get(at)!, run = runAt.get(start);
+      return run !== undefined && runAt.get(start + valueAt(at).length - 1) === run ? run : -1;
+    };
+    const wrong = openers.filter(open => !shown.has(`${valueAt(open).length}:${runOf(open)}:${runOf(partner.get(open)!)}`));
+    if (!wrong.length) return output;
+    for (const open of round < 3 ? wrong : openers) pieces[open] = pieces[partner.get(open)!] = '';
   }
 }
 

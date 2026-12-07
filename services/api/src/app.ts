@@ -321,7 +321,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
           // Tables are sent cell by cell; every other block is one segment.
           let result: TranslationResponse;
           try {
-            result = await jobBroker.translate({ ...input, context: documentContext(document.blocks, document.name), segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
+            result = await jobBroker.translate({ ...input, markdown: true, context: documentContext(document.blocks, document.name), segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
               if (job.status === 'running') void collect(snapshot).catch(() => {});
             });
           } finally { await saving.catch(() => {}); }
@@ -370,7 +370,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       }
       if (!segment.text.trim()) { response.status(400).json({ error: 'Translations must not be blank' }); return; }
       seen.add(segment.id);
-      try { validated[segment.id] = restore(segment.text, protect(block.text)); }
+      try { validated[segment.id] = restore(segment.text, protect(block.text, { emphasis: true })); }
       catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'Translation does not match its block' }); return; }
     }
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
