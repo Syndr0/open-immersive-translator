@@ -9,6 +9,11 @@
 </p>
 
 <p align="center">
+  <a href="README.md"><kbd><b>English</b></kbd></a>
+  <a href="README.zh-CN.md"><kbd>简体中文</kbd></a>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
   <img alt="Chrome extension" src="https://img.shields.io/badge/Chrome-extension-4285F4?logo=googlechrome&logoColor=white">
   <img alt="Mac app" src="https://img.shields.io/badge/macOS-menu%20bar%20app-111111?logo=apple&logoColor=white">
@@ -26,7 +31,7 @@
 Click the button at the edge of the page and every paragraph gets its translation right underneath, in the site's own fonts. Links and formatting carry over into the translation, new content is translated as it appears, and one click brings back the original page. Choose the target language and the translation service from the toolbar popup.
 
 <p align="center">
-  <img src="docs/images/website.png" alt="Cracking the cryptogram in a Zürich law firm's window, with its title and first paragraph translated into Chinese below the English">
+  <img src="docs/images/website.png" alt="How I Randomly Started Caring About Coconut Water, with its title and first paragraph translated into Chinese below the English">
 </p>
 
 ### Read documents side by side
@@ -103,4 +108,4 @@ Open **http://127.0.0.1:8787** to translate documents. For websites, open `chrom
 
 [MIT](LICENSE)
 
-<sub>Screenshots feature <i>Attention Is All You Need</i> by Vaswani et al. and <i>Cracking the cryptogram in a Zürich law firm's window</i> by Doga Tekin.</sub>
+<sub>Screenshots feature <i>Attention Is All You Need</i> by Vaswani et al. and <i>How I Randomly Started Caring About Coconut Water</i> by Nate Wooding.</sub>
