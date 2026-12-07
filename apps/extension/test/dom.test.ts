@@ -267,8 +267,7 @@ test('the Hacker News rule applies to that host only', () => {
   assert.ok(picked.some(text => text.startsWith('128 points by thetrustworthy')));
 });
 
-test('text in a caption, a flow-root container or a display:table child stays in its block\'s paragraph', () => {
-  // These children start their own lines but do not own their text (isBlock), so it belongs to the parent.
+test('a caption, a flow-root container and a display:table box own their text, like a block', () => {
   const document = documentFor(`<style>legend{display:table}</style>
     <div id="wrap"><table><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table></div>
     <div id="article"><p>Intro paragraph.</p><table id="table"><caption>Dates and amounts</caption><tr><td>12</td></tr></table><p>Closing paragraph.</p></div>
@@ -276,11 +275,11 @@ test('text in a caption, a flow-root container or a display:table child stays in
     <div id="post"><p>Body text of the post.</p><a href="/more" style="display:table;margin:0 auto">Read more</a></div>
     <form><fieldset><legend>Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>`);
   const picked = scanParagraphs(document.body).flatMap(segmentsOf).map(segment => serializeSegment(segment).sourceText);
-  for (const text of ['Population by year', 'Dates and amounts', 'Home About us', 'Read more', 'Shipping addressStreet name']) assert.ok(picked.includes(text), `${text} in ${JSON.stringify(picked)}`);
-  // A caption between two paragraphs is a run of its own, translated right after its table.
-  const article = document.getElementById('article')!;
-  const caption = segmentsOf(article).find(segment => serializeSegment(segment).sourceText === 'Dates and amounts');
-  assert.equal(runBoundary(article, caption!.start!).last, document.getElementById('table'));
+  for (const text of ['Population by year', 'Dates and amounts', 'Home About us', 'Read more', 'Shipping address', 'Street name']) assert.ok(picked.includes(text), `${text} in ${JSON.stringify(picked)}`);
+  // The caption is its table's own text, translated after the table.
+  const table = document.getElementById('table')!;
+  assert.deepEqual(segmentsOf(table), [{ host: table }]);
+  assert.equal(serializeSegment({ host: table }).sourceText, 'Dates and amounts');
 });
 
 test('the runs of a block hold all of its own text', () => {
@@ -292,8 +291,33 @@ test('the runs of a block hold all of its own text', () => {
     const runs = segmentsOf(host).map(segment => serializeSegment(segment).sourceText).join('').replace(/\s+/g, '');
     assert.equal(runs, whole, host.id || host.tagName);
   }
-  // Lead | <p> | caption, Trailing link | <ul> | Nav text | <hr> | After rule | <pre> | Tail clearfix
-  assert.equal(segmentsOf(document.getElementById('mixed')!).length, 5);
+  // Lead | <p> | <table> | Trailing | <a> | <ul> | <nav> | <hr> | After rule | <pre> | Tail | <span>
+  assert.deepEqual(segmentsOf(document.getElementById('mixed')!).map(segment => serializeSegment(segment).sourceText), ['Lead', 'Trailing', 'After rule', 'Tail']);
+});
+
+test('tables, flow-root boxes and wrappers holding only an image or a video split a block\'s bare text', () => {
+  // Blogger puts images between bare-text paragraphs in div.separator, and image captions in tables.
+  const document = documentFor(`
+    <div id="results">Here are the results:<table><tr><td>12</td><td>34</td></tr></table><p>Discussion of the results.</p></div>
+    <div id="tables">Intro sentence before the table.<table><tr><td>12</td></tr></table>Conclusion after the table.<p>More.</p></div>
+    <div id="list">First run of text here.<ul style="display:flow-root"><li>An item</li></ul>Second run of text here.</div>
+    <div id="blogger">First paragraph about the trip.<br><br><div class="separator" style="clear:both;text-align:center"><a href="big.jpg"><img src="small.jpg"></a></div>Second paragraph about the hotel.</div>
+    <div id="video">Watch the talk below before reading on.<div class="video-container"><iframe src="https://example.com/embed"></iframe></div>The speaker makes three points.</div>
+    <div id="figure">Look at this screenshot from the release:<figure><img src="shot.png"></figure>It shows the new page button.</div>`);
+  const runs = (id: string) => segmentsOf(document.getElementById(id)!).map(segment => serializeSegment(segment).sourceText).filter(Boolean);
+  assert.deepEqual(runs('results'), ['Here are the results:']);
+  assert.deepEqual(runs('tables'), ['Intro sentence before the table.', 'Conclusion after the table.']);
+  assert.deepEqual(runs('list'), ['First run of text here.', 'Second run of text here.']);
+  assert.deepEqual(runs('blogger'), ['First paragraph about the trip.', 'Second paragraph about the hotel.']);
+  assert.deepEqual(runs('video'), ['Watch the talk below before reading on.', 'The speaker makes three points.']);
+  assert.deepEqual(runs('figure'), ['Look at this screenshot from the release:', 'It shows the new page button.']);
+  // The lead's translation goes right after its text: above the table, above the image.
+  const results = document.getElementById('results')!;
+  assert.equal(runBoundary(results, results.firstChild!).next?.tagName, 'TABLE');
+  const blogger = document.getElementById('blogger')!;
+  const lead = runBoundary(blogger, blogger.firstChild!);
+  assert.equal((lead.last as Element).tagName, 'BR');
+  assert.equal(lead.next?.className, 'separator');
 });
 
 test('display math, block images and icons stay inside their sentence; a code block still splits', () => {
@@ -302,16 +326,43 @@ test('display math, block images and icons stay inside their sentence; a code bl
     <p id="mathjax">We have <mjx-container class="MathJax" display="true" style="display:block"><mjx-math>E=mc2</mjx-math></mjx-container> which implies that mass is energy.</p>
     <p id="katex">Then the integral <span class="katex-display"><span class="katex">∫ f dx</span></span> converges for every bounded function.</p>
     <div id="mathjax2">Since <div class="MathJax_Display"><span class="MathJax">x &gt; 0</span></div> the sum converges.</div>
+    <div id="mathjax2-svg">Since <div class="MathJax_SVG_Display"><span class="MathJax_SVG"><svg viewBox="0 0 8 8"><path d="M0 0"></path></svg></span></div> the sum converges.</div>
     <p id="image">Click the <img src="gear.png" alt=""> icon to open the settings.</p>
     <p id="icon">Press <svg viewBox="0 0 8 8"><text>+</text></svg> to add a row.</p>
     <div id="video">Watch the clip <video src="clip.mp4">No video support.</video> before you start.</div>
     <div id="code">Run this command:<pre><code>npm start</code></pre>Then open the page.</div>`);
-  for (const id of ['mathjax', 'katex', 'mathjax2', 'image', 'icon', 'video']) {
+  for (const id of ['mathjax', 'katex', 'mathjax2', 'mathjax2-svg', 'image', 'icon', 'video']) {
     const host = document.getElementById(id)!;
     assert.deepEqual(segmentsOf(host), [{ host }], id);
   }
   assert.equal(serializeParagraph(document.getElementById('mathjax')!).sourceText, 'We have  which implies that mass is energy.');
   assert.deepEqual(segmentsOf(document.getElementById('code')!).map(segment => serializeSegment(segment).sourceText), ['Run this command:', 'Then open the page.']);
+});
+
+test('MathJax 2 CommonHTML display math stays inside its sentence', () => {
+  // The default output of MathJax 2.7's TeX-AMS_CHTML configs, with and without AssistiveMML:
+  // a display:block span whose glyphs are text in aria-hidden spans, MathML beside them.
+  const style = `<style>.mjx-chtml{display:inline-block;white-space:nowrap}.MJXc-display{display:block;text-align:center;margin:1em 0}
+    .mjx-math{display:inline-block}.mjx-math *{display:inline-block}
+    .MJX_Assistive_MathML{position:absolute!important;top:0;left:0;clip:rect(1px,1px,1px,1px);height:1px!important;width:1px!important;overflow:hidden!important;display:block!important}</style>`;
+  const display = (assistive: boolean, wrapper = 'mjx-chtml MJXc-display') => `<span class="MathJax_Preview" style="display:none"></span><span class="${wrapper}"><span class="mjx-chtml MathJax_CHTML" role="presentation">`
+    + `<span class="mjx-math"${assistive ? ' aria-hidden="true"' : ''}><span class="mjx-mrow"><span class="mjx-mi"><span class="mjx-char">E</span></span><span class="mjx-mo"><span class="mjx-char">=</span></span><span class="mjx-mi"><span class="mjx-char">m</span></span></span></span>`
+    + (assistive ? '<span class="MJX_Assistive_MathML MJX_Assistive_MathML_Block"><math display="block"><mi>E</mi><mo>=</mo><mi>m</mi></math></span>' : '')
+    + '</span></span><script type="math/tex; mode=display">E=m</script>';
+  const document = documentFor(`${style}<p id="assistive">We have <i id="a"></i> which implies that mass is energy.</p>
+    <ul><li id="item">The energy satisfies <i id="b"></i> for every particle at rest.</li></ul>
+    <p id="plain">We have <i id="c"></i> which implies that mass is energy.</p>
+    <div id="site-wrapper">We have <i id="d"></i> which implies that mass is energy.</div>`);
+  // MathJax inserts its output with DOM calls; so does this test.
+  const insert = (id: string, html: string) => { const template = document.createElement('template'); template.innerHTML = html; document.getElementById(id)!.replaceWith(template.content); };
+  insert('a', display(true)); insert('b', display(true)); insert('c', display(false));
+  // A site's own block around the math: its only visible text is the math.
+  insert('d', `<div class="equation" style="display:block">${display(true, 'mjx-chtml MathJax_CHTML_wrapper')}</div>`);
+  for (const [id, text] of [['assistive', 'We have  which implies that mass is energy.'], ['item', 'The energy satisfies  for every particle at rest.'], ['plain', null], ['site-wrapper', 'We have  which implies that mass is energy.']] as const) {
+    const host = document.getElementById(id)!;
+    assert.deepEqual(segmentsOf(host), [{ host }], id);
+    if (text) assert.equal(serializeParagraph(host).sourceText, text, id);
+  }
 });
 
 test('on Hacker News, the signed-in user\'s own name in the top bar is not picked either', () => {

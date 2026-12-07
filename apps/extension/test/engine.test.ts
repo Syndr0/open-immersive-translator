@@ -566,3 +566,22 @@ test('a block re-created around the same nodes is translated again', async () =>
     window.close();
   }
 });
+
+test('a long post of bare text between image separators is translated section by section, each in place', async () => {
+  // Blogger's markup: bare text in div.post-body, images in div.separator between the sections.
+  const separator = '<div class="separator" style="clear:both;text-align:center"><a href="big.jpg"><img src="small.jpg"></a></div>';
+  const sections = Array.from({ length: 30 }, (_, index) => `Section ${index} of the travel story. ${'We walked along the river and talked about the long road ahead of us. '.repeat(10)}`);
+  const window = new JSDOM(`<main><div class="post-body" id="post">${sections.join(separator)}</div><div id="results">Here are the results:<table><tr><td>12</td></tr></table><p>Discussion.</p></div></main>`).window;
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => ({ results: fixtureResults(segments), errors: [] }) });
+  await waitFor(() => engine.status().state === 'ready', 5000);
+  // One whole-block segment of 23,000 characters would fail as too long.
+  // 30 sections, the lead and the paragraph after the table; the cell "12" has no letters.
+  assert.deepEqual(engine.status(), { state: 'ready', total: 32, translated: 32, failed: 0, pending: 0 });
+  const post = window.document.getElementById('post')!;
+  const order = layout(post).map(entry => entry.startsWith('text:') ? 'text' : entry.startsWith('translation:') ? 'translation' : entry);
+  assert.deepEqual(order, sections.flatMap((_, index) => index ? ['DIV', 'text', 'translation'] : ['text', 'translation']));
+  // A lead before a table without a caption is translated above the table.
+  assert.deepEqual(layout(window.document.getElementById('results')!), ['text:Here are the results:', 'translation:Fixture: Here are the results:', 'TABLE', 'P', 'translation:Fixture: Discussion.']);
+  engine.restore(); window.close();
+});

@@ -60,7 +60,8 @@ function excluded(element: Element): boolean {
 function isBlock(element: Element): boolean {
   if (BLOCK_TAGS.has(element.tagName)) return true;
   const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-  return !!style && ['block', 'list-item', 'table-cell', 'flex', 'grid'].includes(style.display);
+  // A table or flow-root box owns its text too: a <caption>, a flow-root <nav>, a display:table link or legend.
+  return !!style && ['block', 'list-item', 'table-cell', 'flex', 'grid', 'table', 'flow-root'].includes(style.display);
 }
 
 /**
@@ -166,10 +167,12 @@ const BLOCK_LEVEL = new Set(['block', 'list-item', 'table', 'flex', 'grid', 'flo
  * in one flow; owned translations are not page content.
  *
  * Only a child that owns its text (isBlock, as paragraphOwner sees it) may
- * split: text under any other child (a <table> caption, a flow-root <nav>, a
- * display:table link) belongs to the parent and must stay in one of its runs.
- * Display math and block images sit inside a sentence, so they do not split
- * it either; a <pre> code block does.
+ * split, so every text node the parent owns stays in one of its runs.
+ *
+ * Two kinds of block sit inside a sentence and do not split it: an image, svg
+ * or video that a CSS reset made a block (Tailwind does), and display math.
+ * A wrapper block holding only an image or a video (Blogger's separators, a
+ * video container) goes between paragraphs and does split, like <pre> code.
  */
 function breaksFlow(node: Node): boolean {
   if (node.nodeType !== 1 || owned(node)) return false;
@@ -177,20 +180,25 @@ function breaksFlow(node: Node): boolean {
   const style = element.ownerDocument.defaultView?.getComputedStyle(element);
   if (!style || !isBlock(element) || !BLOCK_LEVEL.has(style.display)) return false;
   if (/^(left|right|inline-start|inline-end)$/.test(style.getPropertyValue('float')) || ['absolute', 'fixed'].includes(style.position)) return false;
-  return !embeddedOnly(element);
+  return !element.matches(MEDIA) && !displayMath(element);
 }
 
-// Embedded content: what Tailwind's base styles make blocks, and rendered math.
-const EMBEDDED = 'audio,canvas,embed,iframe,img,math,object,picture,svg,video,.katex,.MathJax,mjx-container';
+// What Tailwind's base styles make blocks.
+const MEDIA = 'audio,canvas,embed,iframe,img,object,picture,svg,video';
+// Rendered math: MathML, MathJax 3 and 2 (HTML-CSS, CommonHTML, SVG), KaTeX, MediaWiki.
+const MATH = 'math,mjx-container,.MathJax,.MathJax_Display,.MathJax_CHTML,.mjx-chtml,.MJXc-display,.MathJax_SVG,.MathJax_SVG_Display,.katex,.katex-display,.mwe-math-element';
 
-/** Display math, or an image or video shown as a block: no text outside that embedded content. */
-function embeddedOnly(element: Element): boolean {
-  if (element.matches(EMBEDDED)) return true;
+/** A math renderer's block, or one whose visible text is all inside math (aria-hidden glyphs aside). */
+function displayMath(element: Element): boolean {
+  if (element.matches(MATH)) return true;
+  if (!element.querySelector(MATH)) return false;
+  const styles = new Map<Element, boolean>();
   const walker = element.ownerDocument.createTreeWalker(element, 4);
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-    if (text.textContent?.trim() && !text.parentElement?.closest(EMBEDDED)) return false;
+    const parent = text.parentElement!;
+    if (text.textContent?.trim() && !parent.closest(MATH) && !hidden(parent, styles)) return false;
   }
-  return !!element.querySelector(EMBEDDED);
+  return true;
 }
 
 /** First nodes of the runs of host's own inline content, when its block children split it. */

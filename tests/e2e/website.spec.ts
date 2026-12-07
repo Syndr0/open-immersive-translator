@@ -139,23 +139,30 @@ test('built website translation retains page typography and safe identities whil
   expect(await page.locator('#abstract-summary').innerHTML()).toBe(original);
 });
 
-test('captions, flow-root and display:table text is translated, and display math or a block image keeps its sentence whole', async ({ page }) => {
-  // Children that start their own lines without owning their text, and embedded blocks inside a sentence.
+test('captions, flow-root and display:table text is translated, display math keeps its sentence whole, and image separators split paragraphs', async ({ page }) => {
+  // Boxes that own their text, display math inside a sentence (KaTeX, MathJax 2 CommonHTML),
+  // a Tailwind block image inside a sentence, and a Blogger image separator between paragraphs.
   const inputs: string[] = [];
   await page.route('**/api/translation-jobs', async route => {
     inputs.push(...route.request().postDataJSON().segments.map((segment: { text: string }) => segment.text));
     await route.continue();
   });
+  const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   await page.route('**/block-children-fixture', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="en"><head><style>
     legend { display: table; } img { display: block; } .katex-display { display: block; margin: 1em 0; text-align: center; }
+    .mjx-chtml { display: inline-block; white-space: nowrap; } .MJXc-display { display: block; text-align: center; margin: 1em 0; }
+    .mjx-math { display: inline-block; } .mjx-math * { display: inline-block; }
+    .MJX_Assistive_MathML { position: absolute !important; top: 0; left: 0; clip: rect(1px, 1px, 1px, 1px); height: 1px !important; width: 1px !important; overflow: hidden !important; display: block !important; }
   </style></head><body>
-    <header id="site-header"><nav style="display:flow-root"><a href="/">Home</a> <a href="/about">About us</a></nav></header>
+    <header id="site-header"><nav id="site-nav" style="display:flow-root"><a href="/">Home</a> <a href="/about">About us</a></nav></header>
     <main>
       <div id="article"><p>Intro paragraph of the article.</p><table id="figures"><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table><p>Closing paragraph of the article.</p></div>
       <div id="post"><p>Body text of the post.</p><a id="more" href="/more" style="display:table;margin:0 auto">Read more</a></div>
-      <form><fieldset id="shipping"><legend>Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>
+      <form><fieldset id="shipping"><legend id="shipping-legend">Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>
       <p id="math">Then the integral <span class="katex-display"><span class="katex">&#8747; f dx</span></span> converges for every bounded function.</p>
-      <p id="image">Click the <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt=""> icon to open the settings.</p>
+      <p id="chtml">We have <span class="mjx-chtml MJXc-display"><span class="mjx-chtml MathJax_CHTML" role="presentation"><span class="mjx-math" aria-hidden="true"><span class="mjx-mrow"><span class="mjx-mi"><span class="mjx-char">E</span></span><span class="mjx-mo"><span class="mjx-char">=</span></span><span class="mjx-mi"><span class="mjx-char">m</span></span></span></span><span class="MJX_Assistive_MathML MJX_Assistive_MathML_Block"><math display="block"><mi>E</mi><mo>=</mo><mi>m</mi></math></span></span></span> which implies that mass is energy.</p>
+      <p id="image">Click the <img src="${pixel}" alt=""> icon to open the settings.</p>
+      <div id="blog">First paragraph about the trip.<br><br><div class="separator" id="separator" style="clear:both;text-align:center"><a href="/big.jpg"><img src="${pixel}" alt=""></a></div>Second paragraph about the hotel.</div>
     </main>
   </body></html>` }));
   await installChromeTransport(page);
@@ -165,16 +172,26 @@ test('captions, flow-root and display:table text is translated, and display math
   await startBuiltTranslator(page);
   const after = (selector: string) => page.locator(`${selector} + [data-oit-owned="translation"]`);
   await expect(after('#figures')).toHaveText('[Demo · zh-Hans] Population by year');
-  await expect(after('#site-header')).toHaveText('[Demo · zh-Hans] Home About us');
+  await expect(after('#site-nav')).toHaveText('[Demo · zh-Hans] Home About us');
   await expect(after('#more')).toHaveText('[Demo · zh-Hans] Read more');
-  await expect(after('#shipping')).toContainText('Shipping address');
+  await expect(after('#shipping-legend')).toHaveText('[Demo · zh-Hans] Shipping address');
+  // The legend splits the fieldset: the label's translation sits right after it.
+  await expect(after('#shipping label')).toHaveText('[Demo · zh-Hans] Street name');
   await expect(after('#math')).toHaveText(/^\[Demo · zh-Hans\] Then the integral\s+converges for every bounded function\.$/);
+  await expect(after('#chtml')).toHaveText(/^\[Demo · zh-Hans\] We have\s+which implies that mass is energy\.$/);
   await expect(after('#image')).toHaveText(/^\[Demo · zh-Hans\] Click the\s+icon to open the settings\.$/);
+  // The separator splits the post: the first paragraph's translation sits above the image.
+  await expect(after('#blog br + br')).toHaveText('[Demo · zh-Hans] First paragraph about the trip.');
+  await expect(page.locator('#blog > [data-oit-owned="translation"]').last()).toHaveText('[Demo · zh-Hans] Second paragraph about the hotel.');
   await expect(page.locator('[data-oit-pending="true"]')).toHaveCount(0);
-  await expect(page.locator('#math [data-oit-owned], #image [data-oit-owned]')).toHaveCount(0);
-  expect(inputs).toEqual(expect.arrayContaining([expect.stringMatching(/^Then the integral\s+converges for every bounded function\.$/), expect.stringMatching(/^Click the\s+icon to open the settings\.$/)]));
-  expect(inputs).not.toContain('Then the integral');
-  expect(inputs).not.toContain('Click the');
+  await expect(page.locator('#math [data-oit-owned], #chtml [data-oit-owned], #image [data-oit-owned]')).toHaveCount(0);
+  expect(inputs).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^Then the integral\s+converges for every bounded function\.$/),
+    expect.stringMatching(/^We have\s+which implies that mass is energy\.$/),
+    expect.stringMatching(/^Click the\s+icon to open the settings\.$/),
+    'First paragraph about the trip.', 'Second paragraph about the hotel.',
+  ]));
+  for (const fragment of ['Then the integral', 'We have', 'Click the']) expect(inputs).not.toContain(fragment);
   await page.getByRole('button', { name: 'Restore original page' }).click();
   await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
   expect(await content.evaluateAll(elements => elements.map(element => element.outerHTML))).toEqual(original);
