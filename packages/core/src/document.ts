@@ -96,7 +96,13 @@ export type RichPart = InlinePart & { strong?: boolean; em?: boolean; href?: str
 /** `start` is the offset in the text; a matched opener knows its closer. */
 type Delimiter = { kind: 'delimiter'; value: '*' | '**'; start: number; open: boolean; close: boolean; matched?: 'open' | 'close'; closer?: Delimiter };
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
-const WORD = /[\p{L}\p{N}]/u;
+/**
+ * A letter or digit that puts a single `*` beside it inside a word, as in `5*3*2`. Chinese,
+ * Japanese, Thai and similar scripts run words together and Korean attaches particles, so
+ * their letters do not: `这个*Transformer*模型` is italic.
+ */
+const WORD = /(?![\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}])[\p{L}\p{N}]/u;
+const PUNCTUATION = /[\p{P}\p{S}]/u;
 /** `[text](url)`, for web and mail addresses only. */
 const LINK = /^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/i;
 const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
@@ -106,7 +112,7 @@ const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
  * `*…*` and links as `[text](url)`, and escape punctuation (`\*`, `\_`, `\~`); these become
  * formatting, links and plain characters. A formula counts as one character, so bold text
  * may hold math. A `*` without a partner stays as written, and a single `*` inside a word
- * (`5*3*2`) is not italic.
+ * (`5*3*2`) is not italic, though one against Chinese or Japanese text is (`这个*Transformer*模型`).
  */
 export function splitRich(text: string): RichPart[] {
   const output: RichPart[] = [];
@@ -159,11 +165,15 @@ function inlineTokens(text: string): Array<InlinePart | Delimiter> {
       const run = end - i, before = charAt(i - 1), after = charAt(end);
       if (run > 3) { plain += value.slice(i, end); i = end; continue; }
       const open = !/\s/.test(after), close = !/\s/.test(before);
+      // A single star beside punctuation also needs a space or punctuation on its other side, as in
+      // CommonMark, so footnote stars after names (`张三*，李四*`) stay as written.
+      const italicOpen = open && !WORD.test(before) && (!PUNCTUATION.test(after) || /\s/.test(before) || PUNCTUATION.test(before));
+      const italicClose = close && !WORD.test(after) && (!PUNCTUATION.test(before) || /\s/.test(after) || PUNCTUATION.test(after));
       flush();
       const pieces: Array<'*' | '**'> = run === 3 ? (open && !close ? ['**', '*'] : ['*', '**']) : [run === 2 ? '**' : '*'];
       let at = start + i;
       for (const piece of pieces) {
-        tokens.push({ kind: 'delimiter', value: piece, start: at, open: open && (piece === '**' || !WORD.test(before)), close: close && (piece === '**' || !WORD.test(after)) });
+        tokens.push({ kind: 'delimiter', value: piece, start: at, open: piece === '**' ? open : italicOpen, close: piece === '**' ? close : italicClose });
         at += piece.length;
       }
       i = end;

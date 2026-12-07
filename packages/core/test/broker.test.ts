@@ -19,7 +19,9 @@ test('bold and italic stars travel as tokens; stars the reader shows as written 
   assert.deepEqual(protect('***Both*** and *one*, not $x*y$ or `*z*`'), {
     text: '⟪OIT_0⟫⟪OIT_1⟫Both⟪OIT_2⟫⟪OIT_3⟫ and ⟪OIT_4⟫one⟪OIT_5⟫, not ⟪OIT_6⟫ or ⟪OIT_7⟫', values: ['**', '*', '*', '**', '*', '*', '$x*y$', '`*z*`'],
   });
-  for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*', '(EditCode)\\*, \\*\\*x\\*\\*']) assert.deepEqual(protect(plain), { text: plain, values: [] });
+  // Chinese source follows the reader too: italic against Chinese text, footnote stars after names.
+  assert.deepEqual(protect('这个*Transformer*模型'), { text: '这个⟪OIT_0⟫Transformer⟪OIT_1⟫模型', values: ['*', '*'] });
+  for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*', '(EditCode)\\*, \\*\\*x\\*\\*', '张三*，李四*，王五']) assert.deepEqual(protect(plain), { text: plain, values: [] });
 });
 
 test('a space left inside bold or a pair emptied by translation does not bring the stars back', () => {

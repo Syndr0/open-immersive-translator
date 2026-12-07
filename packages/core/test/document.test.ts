@@ -89,6 +89,18 @@ test('Markdown bold, italic and escapes from a parser become formatting and plai
   for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
 });
 
+test('a single star against Chinese, Japanese or Korean text is italic; footnote stars after names are not', () => {
+  const italic = (before: string, value: string, after: string) => [{ kind: 'text', value: before }, { kind: 'text', value, em: true }, { kind: 'text', value: after }];
+  assert.deepEqual(splitRich('这个*Transformer*模型'), italic('这个', 'Transformer', '模型'));
+  assert.deepEqual(splitRich('称为*多头注意力*。'), italic('称为', '多头注意力', '。'));
+  assert.deepEqual(splitRich('これは*重要*です'), italic('これは', '重要', 'です'));
+  assert.deepEqual(splitRich('*트랜스포머*는'), [{ kind: 'text', value: '트랜스포머', em: true }, { kind: 'text', value: '는' }]);
+  assert.deepEqual(splitRich('设*$x$*为'), [{ kind: 'text', value: '设' }, { kind: 'math', value: 'x', display: false, em: true }, { kind: 'text', value: '为' }]);
+  assert.deepEqual(splitRich('***两者***这里'), [{ kind: 'text', value: '两者', strong: true, em: true }, { kind: 'text', value: '这里' }]);
+  // Stars inside Latin words and numbers, and after names before punctuation or a space, stay as written.
+  for (const plain of ['a*b*c', 'BERT*模型*很好', '张三*，李四*，王五', '张三* 李四*', '张三*、李四*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
+});
+
 test('emphasis pairs are the stars splitRich turns into bold and italic, by offset', () => {
   assert.deepEqual(emphasisPairs('**Ashish Vaswani**∗ Google'), [[{ start: 0, end: 2 }, { start: 16, end: 18 }]]);
   // `***` opens bold then italic; a lone star, an escaped one and stars in math have no pair.
