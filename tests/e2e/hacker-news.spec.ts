@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 // line above each comment, and each comment's first paragraph as bare text in
 // .commtext before its <p> elements.
 const fixture = readFile(resolve('tests/e2e/fixtures/hacker-news-item.html'), 'utf8');
+// /newcomments: each comment header ends with "| on: <story title>".
+const newComments = readFile(resolve('tests/e2e/fixtures/hacker-news-newcomments.html'), 'utf8');
 const spacer = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const usernames = ['quietgardener', 'thetrustworthy', 'nightowl', 'paperplane'];
 const demo = (text: string) => `[Demo · zh-Hans] ${text}`;
@@ -67,17 +69,17 @@ async function withExtension(testInfo: TestInfo, run: (context: BrowserContext, 
   }
 }
 
-/** Serve the fixture as an item page on the given host; the spacer GIF for indentation, nothing else. */
-async function openItem(context: BrowserContext, host: string): Promise<Page> {
-  const html = await fixture;
+/** Serve the fixtures as /item and /newcomments on the given host; the spacer GIF for indentation, nothing else. */
+async function openPage(context: BrowserContext, host: string, path = '/item?id=47000000'): Promise<Page> {
+  const pages: Record<string, string> = { '/item': await fixture, '/newcomments': await newComments };
   await context.route(`https://${host}/**`, route => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === '/item') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+    if (pages[pathname]) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: pages[pathname] });
     if (pathname === '/s.gif') return route.fulfill({ contentType: 'image/gif', body: spacer });
     return route.fulfill({ status: 404, body: '' });
   });
   const page = await context.newPage();
-  await page.goto(`https://${host}/item?id=47000000`);
+  await page.goto(`https://${host}${path}`);
   return page;
 }
 
@@ -113,7 +115,7 @@ test('Hacker News comments are translated paragraph by paragraph, leaving userna
   const health = await (await request.get('/api/health')).json();
   expect(health.provider.kind).toBe('demo');
   await withExtension(testInfo, async (context, inputs) => {
-    const page = await openItem(context, 'news.ycombinator.com');
+    const page = await openPage(context, 'news.ycombinator.com');
     const tree = page.locator('table.comment-tree');
     const originalTree = await tree.innerHTML();
     const metaLines = page.locator('td.default > div:first-child');
@@ -147,12 +149,54 @@ test('Hacker News comments are translated paragraph by paragraph, leaving userna
   });
 });
 
+test('on Hacker News, the story title in each comment header is translated below the header, without the rest of it', async ({}, testInfo) => {
+  await withExtension(testInfo, async (context, inputs) => {
+    const page = await openPage(context, 'news.ycombinator.com', '/newcomments');
+    const tree = page.locator('table.comment-tree');
+    const originalTree = await tree.innerHTML();
+    const headers = page.locator('td.default > div:first-child');
+    const originalHeaders = await headers.evaluateAll(lines => lines.map(line => line.outerHTML));
+    await page.addStyleTag({ content: 'html { zoom: 1.3 }' });
+    await translate(page);
+
+    // Only "on:" and the title (as live HN cuts it) are sent from each header, between the bare "|" separators.
+    const titles = ['Why bilingual readers keep their place better', 'A field guide to reading long technical threads in...'];
+    for (const title of titles) expect(inputs).toContainEqual(`|  |  |  on: [[OIT_OPEN_0]]${title}[[OIT_CLOSE_0]]`);
+    const sent = inputs.join('\n');
+    for (const meta of ['quietgardener', 'nightowl', 'minutes ago', 'parent', 'context']) expect(sent).not.toContain(meta);
+    // Its translation sits right below the header, above the comment, without covering either, zoomed or not.
+    await expect(page.locator('td.default > div:first-child + [data-oit-owned="translation"]')).toHaveText(titles.map(title => new RegExp(`^\\[Demo · zh-Hans\\] \\|\\s+\\|\\s+\\|\\s+on: ${title.replace(/[.]/g, '\\.')}$`)));
+    expect(await page.locator('td.default > div:first-child + [data-oit-owned] a').evaluateAll(links => links.map(link => link.getAttribute('href')))).toEqual(['item?id=47090000', 'item?id=47090001']);
+    for (const zoom of ['1.3', '1']) {
+      await page.evaluate(value => { document.documentElement.style.zoom = value; }, zoom);
+      const gaps = await headers.evaluateAll(lines => lines.map(line => {
+        const [source, below, next] = [line, line.nextElementSibling!, line.parentElement!.querySelector('.comment')!].map(element => element.getBoundingClientRect());
+        return { overSource: source.bottom - below.top, overComment: below.bottom - next.top };
+      }));
+      for (const gap of gaps) {
+        expect(gap.overSource, `zoom ${zoom}`).toBeLessThanOrEqual(0);
+        expect(gap.overComment, `zoom ${zoom}`).toBeLessThanOrEqual(0);
+      }
+    }
+    expect(await headers.evaluateAll(lines => lines.map(line => line.outerHTML))).toEqual(originalHeaders);
+    await expect(page.locator('.comhead [data-oit-owned]')).toHaveCount(0);
+    await expect(page.locator('.commtext + [data-oit-owned]')).toHaveText([
+      demo('Reading each paragraph with its translation right below it is the only way I can follow long threads.'),
+      demo('The trick is to keep the original text exactly where it was.'),
+    ]);
+
+    await page.locator('[data-oit-launcher]').getByRole('button', { name: 'Restore original page' }).click();
+    await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
+    expect(await tree.innerHTML()).toBe(originalTree);
+  });
+});
+
 test('on other sites a meta line with a negative bottom margin gets its translation below it, zoomed or not', async ({}, testInfo) => {
   // The same markup on a host without a site rule takes the generic path: the
   // meta line is translated, and the translation used to be drawn 8px (10.4px
   // at zoom 1.3) over the original line by the copied margin-bottom:-10px.
   await withExtension(testInfo, async context => {
-    const page = await openItem(context, 'forum.example');
+    const page = await openPage(context, 'forum.example');
     await page.addStyleTag({ content: 'html { zoom: 1.3 }' });
     await translate(page);
     expect(await commentLayout(page, '47000001')).toEqual(comments[47000001]);

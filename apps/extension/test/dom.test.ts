@@ -259,6 +259,22 @@ test('on Hacker News, usernames, meta lines and reply links are never picked', (
   assert.deepEqual(picked, ['First paragraph of the comment.', 'Second paragraph.']);
 });
 
+test('on Hacker News, the story title in a comment header is translated without the rest of the header', () => {
+  // /newcomments, /threads and a comment's own page name the story in each header: "| on: <title>".
+  const header = (navs: string, story: string) => `<div style="margin-top:2px; margin-bottom:-10px;"><span class="comhead">
+    <a href="user?id=nicbou" class="hnuser">nicbou</a> <span class="age" title="2026-12-07T09:00:00"><a href="item?id=9">0 minutes ago</a></span> <span id="unv_9"></span> <span class="navs">
+      ${navs}<span class="onstory">${story}</span></span></span></div>`;
+  const document = new JSDOM(`<table><tr class="athing"><td class="default">${header('| <a href="item?id=8">parent</a> | <a href="context?id=9">context</a> | <a href="fave?id=9">favorite</a> | <a href="flag?id=9">flag</a>', ' |  on: <a href="item?id=1" title="Visited Links Are Purple">Visited Links Are Purple</a>')}<br>
+    <div class="comment"><div class="commtext c00">Purple links are one of the few conventions every browser agrees on.</div></div></td></tr>
+    <tr class="athing"><td class="default">${header('| <a href="#8" class="clicky">parent</a> <a class="togg clicky" href="javascript:void(0)">[–]</a>', '')}<br>
+    <div class="comment"><div class="commtext c00">Same here.</div></div></td></tr></table>
+    <table><tr><td class="title"><span class="titleline"><a href="https://example.com/">A story title</a><span class="sitebit comhead"> (<a href="from?site=example.com"><span class="sitestr">example.com</span></a>)</span></span></td></tr></table>`, { url: 'https://news.ycombinator.com/newcomments' }).window.document;
+  const picked = scanParagraphs(document.body).flatMap(segmentsOf).map(segment => serializeSegment(segment).text.replace(/\s+/g, ' '));
+  // Of the header, only the title and its "on:" label are sent, with the bare "|" separators between the skipped links.
+  assert.match(picked[0]!, /^[| ]+on: \[\[OIT_OPEN_0\]\]Visited Links Are Purple\[\[OIT_CLOSE_0\]\]$/);
+  assert.deepEqual(picked.slice(1), ['Purple links are one of the few conventions every browser agrees on.', 'Same here.', '[[OIT_OPEN_0]]A story title[[OIT_CLOSE_0]]']);
+});
+
 test('the Hacker News rule applies to that host only', () => {
   const document = new JSDOM(hackerNewsComment, { url: 'https://example.com/item?id=1' }).window.document;
   const picked = scanParagraphs(document.body).map(element => serializeParagraph(element).sourceText.replace(/\s+/g, ' '));
@@ -276,10 +292,32 @@ test('a caption, a flow-root container and a display:table box own their text, l
     <form><fieldset><legend>Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>`);
   const picked = scanParagraphs(document.body).flatMap(segmentsOf).map(segment => serializeSegment(segment).sourceText);
   for (const text of ['Population by year', 'Dates and amounts', 'Home About us', 'Read more', 'Shipping address', 'Street name']) assert.ok(picked.includes(text), `${text} in ${JSON.stringify(picked)}`);
-  // The caption is its table's own text, translated after the table.
-  const table = document.getElementById('table')!;
-  assert.deepEqual(segmentsOf(table), [{ host: table }]);
-  assert.equal(serializeSegment({ host: table }).sourceText, 'Dates and amounts');
+  // A caption owns its own text; its translation goes inside it.
+  const caption = document.querySelector('#table caption')!;
+  assert.equal(paragraphOwner(caption.firstChild!), caption);
+  assert.deepEqual(segmentsOf(caption), [{ host: caption }]);
+  assert.equal(serializeParagraph(document.getElementById('table')!).sourceText, '');
+});
+
+test('a table or flow-root box in a flex or grid row, or floated, leaves its text to its container; a caption keeps its own', () => {
+  const document = documentFor(`
+    <div id="plans" style="display:flex;gap:2em"><table><caption>Basic plan</caption><tr><td>5</td></tr></table><table><caption>Premium plan</caption><tr><td>9</td></tr></table></div>
+    <div id="wiki"><table style="float:left"><caption>Election of 2019</caption><tr><td>12</td></tr></table><table style="float:left"><caption>Election of 2023</caption><tr><td>14</td></tr></table><p>Results by region.</p></div>
+    <div id="cards" style="display:grid;grid-template-columns:repeat(3,1fr)"><a id="card" href="/a" style="display:flow-root"><img src="a.png" style="float:left">First card title</a><a href="/b" style="display:flow-root">Second card title</a></div>
+    <div id="buttons" style="display:flex"><span style="display:contents"><a id="button" href="/go" style="display:table">Get started</a></span></div>
+    <div id="aside">Lead text.<nav id="floated" style="display:flow-root;float:right">Menu links</nav><span style="display:table;position:absolute">Overlay label</span></div>`);
+  // Each caption is its own paragraph, as in normal flow.
+  for (const caption of document.querySelectorAll('caption')) assert.equal(paragraphOwner(caption.firstChild!), caption, caption.textContent!);
+  // The items' text belongs to the row or grid, as one paragraph translated after it.
+  assert.equal(paragraphOwner(document.getElementById('card')!.lastChild!), document.getElementById('cards'));
+  assert.deepEqual(segmentsOf(document.getElementById('cards')!), [{ host: document.getElementById('cards')! }]);
+  assert.equal(paragraphOwner(document.getElementById('button')!.firstChild!), document.getElementById('buttons'));
+  // A floated or positioned box neither owns its text nor splits its container's.
+  const aside = document.getElementById('aside')!;
+  assert.equal(paragraphOwner(document.getElementById('floated')!.firstChild!), aside);
+  assert.deepEqual(segmentsOf(aside), [{ host: aside }]);
+  assert.equal(serializeParagraph(aside).sourceText, 'Lead text.Menu linksOverlay label');
+  assert.deepEqual(scanParagraphs(document.body).map(element => element.id || element.textContent), ['Basic plan', 'Premium plan', 'Election of 2019', 'Election of 2023', 'Results by region.', 'cards', 'buttons', 'aside']);
 });
 
 test('the runs of a block hold all of its own text', () => {
@@ -318,6 +356,36 @@ test('tables, flow-root boxes and wrappers holding only an image or a video spli
   const lead = runBoundary(blogger, blogger.firstChild!);
   assert.equal((lead.last as Element).tagName, 'BR');
   assert.equal(lead.next?.className, 'separator');
+});
+
+test('a wrapper holding only an image stays inside a sentence it sits in; between sentences it splits', () => {
+  // An equation image centred in its own block: a Blogger separator, QuickLaTeX's <p>, a README's <div align="center">.
+  const document = documentFor(`
+    <div id="blogger" class="post-body">The kinetic energy of the particle is<br><div class="separator" style="clear:both;text-align:center"><a href="eq.png"><img src="eq.png"></a></div>where m is the mass and v the velocity.<br><br>Next we look at momentum.</div>
+    <ul><li id="quicklatex">The energy satisfies <p class="ql-center-displayed-equation"><span class="ql-right-eqno"> &nbsp; </span><span class="ql-left-eqno"> &nbsp; </span><img class="ql-img-displayed-equation" src="eq.png"></p> for every particle at rest.</li>
+    <li id="centered">The loss is <div align="center"><img src="loss.svg"></div><!-- equation --> summed over all training samples.</li></ul>
+    <div id="photo">Day three in Kyoto<br><div class="separator"><a href="kyoto.jpg"><img src="kyoto.jpg"></a></div>We woke up early and walked to the temple.</div>
+    <div id="colon">The setup looks like this:<div class="separator"><img src="setup.png"></div>where every box is a service.</div>
+    <div id="quoted">She said “we are done.”<div class="separator"><img src="end.png"></div>and closed the book.</div>`);
+  const runs = (id: string) => segmentsOf(document.getElementById(id)!).map(segment => serializeSegment(segment).sourceText);
+  for (const id of ['blogger', 'quicklatex', 'centered']) {
+    const host = document.getElementById(id)!;
+    assert.deepEqual(segmentsOf(host), [{ host }], id);
+  }
+  assert.equal(serializeParagraph(document.getElementById('blogger')!).sourceText, 'The kinetic energy of the particle is\nwhere m is the mass and v the velocity.\n\nNext we look at momentum.');
+  assert.equal(serializeParagraph(document.getElementById('quicklatex')!).sourceText, 'The energy satisfies  for every particle at rest.');
+  // A capital after the image, or a sentence or clause ending before it: separate paragraphs.
+  assert.deepEqual(runs('photo'), ['Day three in Kyoto', 'We woke up early and walked to the temple.']);
+  assert.deepEqual(runs('colon'), ['The setup looks like this:', 'where every box is a service.']);
+  assert.deepEqual(runs('quoted'), ['She said “we are done.”', 'and closed the book.']);
+  // A translation inserted beside the image does not change where the sentence ends.
+  const blogger = document.getElementById('blogger')!;
+  const translation = document.createElement('div'); translation.setAttribute('data-oit-owned', 'translation'); translation.textContent = 'Une traduction.';
+  blogger.querySelector('.separator')!.before(translation);
+  assert.deepEqual(segmentsOf(blogger), [{ host: blogger }]);
+  const photo = document.getElementById('photo')!;
+  photo.querySelector('.separator')!.after(translation);
+  assert.deepEqual(runs('photo'), ['Day three in Kyoto', 'We woke up early and walked to the temple.']);
 });
 
 test('display math, block images and icons stay inside their sentence; a code block still splits', () => {

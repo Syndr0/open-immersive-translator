@@ -8,10 +8,13 @@ interface SiteRule { hosts: string[]; skip: string[] }
 
 const RULES: SiteRule[] = [{
   // Usernames (#me is the signed-in user's own, in the top bar), the story's
-  // "points by … | hide | past" line, each comment's "user 6 hours ago |
-  // parent | next [–]" header and its reply link.
+  // "points by … | hide | past" line and (site) label, each comment's reply
+  // link and the parts of its "user 6 hours ago | parent | next [–]" header.
+  // The header's "on: <story title>" (/newcomments, /threads, a comment's own
+  // page) is prose and stays translated, so the rule skips the header's other
+  // children rather than the header.
   hosts: ['news.ycombinator.com'],
-  skip: ['.hnuser', '#me', '.subtext', '.comhead', '.reply'],
+  skip: ['.hnuser', '#me', '.subtext', '.sitebit', '.comhead > :not(.navs):not(.onstory)', '.navs > :not(.onstory)', '.reply'],
 }];
 
 /** Selectors this host never translates, joined for `closest()`; empty on other sites. */

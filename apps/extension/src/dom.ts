@@ -2,7 +2,7 @@ import { copyTypography, presentationFingerprint } from './presentation';
 import { siteSkipSelector } from './sites';
 
 export const OWNED = 'data-oit-owned';
-const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'FIGCAPTION', 'TD', 'TH', 'DD', 'DT', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'BODY']);
+const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'FIGCAPTION', 'CAPTION', 'TD', 'TH', 'DD', 'DT', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'BODY']);
 const SKIP = 'script,style,noscript,template,textarea,input,select,button,pre,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-oit-ignore]';
 // Ignore injected targets/UI while retaining the coinstalled extension's source nodes.
 const OTHER_TRANSLATOR = 'immersive-translate-target-wrapper,immersive-translate-target-inner,[class*="immersive-translate-target-"],[data-immersive-translate-target],.immersive-translate-loading,.immersive-translate-error,[id^="immersive-translate-"]:not([id^="immersive-translate-original"])';
@@ -60,8 +60,25 @@ function excluded(element: Element): boolean {
 function isBlock(element: Element): boolean {
   if (BLOCK_TAGS.has(element.tagName)) return true;
   const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-  // A table or flow-root box owns its text too: a <caption>, a flow-root <nav>, a display:table link or legend.
-  return !!style && ['block', 'list-item', 'table-cell', 'flex', 'grid', 'table', 'flow-root'].includes(style.display);
+  if (!style) return false;
+  if (['block', 'list-item', 'table-cell', 'flex', 'grid'].includes(style.display)) return true;
+  // A table or flow-root box (a flow-root <nav>, a display:table link or legend) owns its
+  // text where its translation can follow it in normal flow. As a float, a positioned box
+  // or a flex or grid item, it leaves its text to its container, whose translation goes
+  // after the whole row instead of between the items. A <caption> always owns its text.
+  return ['table', 'flow-root'].includes(style.display) && inNormalFlow(element, style);
+}
+
+const floated = (style: CSSStyleDeclaration) => /^(left|right|inline-start|inline-end)$/.test(style.getPropertyValue('float'));
+
+/** Neither floated nor positioned, and not an item of a flex or grid container (display: contents is see-through). */
+function inNormalFlow(element: Element, style: CSSStyleDeclaration): boolean {
+  if (floated(style) || ['absolute', 'fixed'].includes(style.position)) return false;
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const display = element.ownerDocument.defaultView?.getComputedStyle(parent).display ?? '';
+    if (display !== 'contents') return !/flex|grid/.test(display);
+  }
+  return true;
 }
 
 /**
@@ -169,18 +186,20 @@ const BLOCK_LEVEL = new Set(['block', 'list-item', 'table', 'flex', 'grid', 'flo
  * Only a child that owns its text (isBlock, as paragraphOwner sees it) may
  * split, so every text node the parent owns stays in one of its runs.
  *
- * Two kinds of block sit inside a sentence and do not split it: an image, svg
+ * Two kinds of block sit inside a sentence and never split it: an image, svg
  * or video that a CSS reset made a block (Tailwind does), and display math.
- * A wrapper block holding only an image or a video (Blogger's separators, a
- * video container) goes between paragraphs and does split, like <pre> code.
+ * A wrapper block holding only an image or a video splits paragraphs (Blogger's
+ * separators, a video container), but not a sentence it sits in (an equation
+ * image centred in its own <div> or <p>).
  */
 function breaksFlow(node: Node): boolean {
   if (node.nodeType !== 1 || owned(node)) return false;
   const element = node as Element;
   const style = element.ownerDocument.defaultView?.getComputedStyle(element);
   if (!style || !isBlock(element) || !BLOCK_LEVEL.has(style.display)) return false;
-  if (/^(left|right|inline-start|inline-end)$/.test(style.getPropertyValue('float')) || ['absolute', 'fixed'].includes(style.position)) return false;
-  return !element.matches(MEDIA) && !displayMath(element);
+  if (floated(style) || ['absolute', 'fixed'].includes(style.position)) return false;
+  if (element.matches(MEDIA) || displayMath(element)) return false;
+  return !holdsOnly(element, MEDIA) || !midSentence(element);
 }
 
 // What Tailwind's base styles make blocks.
@@ -190,15 +209,44 @@ const MATH = 'math,mjx-container,.MathJax,.MathJax_Display,.MathJax_CHTML,.mjx-c
 
 /** A math renderer's block, or one whose visible text is all inside math (aria-hidden glyphs aside). */
 function displayMath(element: Element): boolean {
-  if (element.matches(MATH)) return true;
-  if (!element.querySelector(MATH)) return false;
+  return element.matches(MATH) || holdsOnly(element, MATH);
+}
+
+/** Element holds content matching selector and no visible text outside it. */
+function holdsOnly(element: Element, selector: string): boolean {
+  if (!element.querySelector(selector)) return false;
   const styles = new Map<Element, boolean>();
   const walker = element.ownerDocument.createTreeWalker(element, 4);
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
     const parent = text.parentElement!;
-    if (text.textContent?.trim() && !parent.closest(MATH) && !hidden(parent, styles)) return false;
+    if (text.textContent?.trim() && !parent.closest(selector) && !hidden(parent, styles)) return false;
   }
   return true;
+}
+
+// The end of a sentence or clause, before any closing quotes or brackets.
+const SENTENCE_END = /[.!?:;\u2026\u203C\u2047-\u2049\u3002\uFF01\uFF1A\uFF1B\uFF1F]["'\u00BB\u2019\u201D)\]\u300D\u300F\u3011\uFF09]*$/u;
+// A capital letter, after any opening quotes or brackets: a new sentence.
+const SENTENCE_START = /^["'\u00AB\u2018\u201C(\[\u300C\u300E\u3010\uFF08]*[\p{Lu}\p{Lt}]/u;
+
+/**
+ * The text on both sides of node reads as one sentence: the text before it
+ * does not end a sentence or clause, and the text after it does not start
+ * with a capital. Text on one side only is not a sentence around node.
+ */
+function midSentence(node: ChildNode): boolean {
+  const before = besideText(node, 'previousSibling'), after = besideText(node, 'nextSibling');
+  return !!before && !!after && !SENTENCE_END.test(before) && !SENTENCE_START.test(after);
+}
+
+/** The nearest text among node's siblings in one direction; owned, unrendered and empty nodes are passed over. */
+function besideText(node: ChildNode, direction: 'previousSibling' | 'nextSibling'): string {
+  for (let sibling = node[direction]; sibling; sibling = sibling[direction]) {
+    if (sibling.nodeType === 1 ? owned(sibling) || (sibling as Element).matches('script,style,noscript,template') || hidden(sibling as Element) : sibling.nodeType !== 3) continue;
+    const text = sibling.textContent!.trim();
+    if (text) return text;
+  }
+  return '';
 }
 
 /** First nodes of the runs of host's own inline content, when its block children split it. */

@@ -46,8 +46,9 @@ export function createTranslationPresentation(host: Element): TranslationPresent
   }
   copyTypography(host, element);
   element.style.display = inline ? 'inline' : 'block';
-  // These containers need the translation in their existing table/list context.
-  const placement = ['TD', 'TH', 'LI', 'DD', 'DT', 'BODY'].includes(host.tagName) ? 'append' : 'after';
+  // These containers need the translation in their existing table/list context;
+  // a caption's goes inside it, so a table in a flex row or a float keeps its place.
+  const placement = ['TD', 'TH', 'LI', 'DD', 'DT', 'BODY', 'CAPTION'].includes(host.tagName) ? 'append' : 'after';
   if (style) {
     for (const property of MARGINS) {
       const value = style.getPropertyValue(property);

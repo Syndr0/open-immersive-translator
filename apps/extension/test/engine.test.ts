@@ -526,19 +526,34 @@ test('runs of one block share its visibility and keep it observed until the last
   engine.restore(); window.close();
 });
 
-test('a table caption between paragraphs is translated right after its table', async () => {
-  const window = new JSDOM('<main><div id="article"><p id="intro">Intro paragraph.</p><table id="table"><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table><p id="closing">Closing paragraph.</p></div></main>').window;
-  const host = window.document.querySelector('#article')!;
+test('a table caption is translated inside the caption, and a row of tables or cards keeps its items', async () => {
+  const window = new JSDOM(`<main><div id="article"><p id="intro">Intro paragraph.</p><table id="table"><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table><p id="closing">Closing paragraph.</p></div>
+    <div id="plans" style="display:flex;gap:2em"><table id="basic"><caption>Basic plan</caption><tr><td>5</td></tr></table><table id="premium"><caption>Premium plan</caption><tr><td>9</td></tr></table></div>
+    <div id="wiki"><table id="t2019" style="float:left"><caption>Election of 2019</caption><tr><td>12</td></tr></table><table id="t2023" style="float:left"><caption>Election of 2023</caption><tr><td>14</td></tr></table></div>
+    <div id="cards" style="display:grid;grid-template-columns:repeat(3,1fr)"><a id="first" href="/a" style="display:flow-root">First card title</a> <a id="second" href="/b" style="display:flow-root">Second card title</a></div></main>`).window;
+  const document = window.document;
   const requests: string[] = [];
-  const engine = new PageTranslator(window.document);
+  const engine = new PageTranslator(document);
   engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => {
     requests.push(...segments.map(segment => segment.text));
     return { results: fixtureResults(segments), errors: [] };
   } });
   await waitFor(() => engine.status().state === 'ready');
-  assert.deepEqual(requests.sort(), ['Closing paragraph.', 'Intro paragraph.', 'Population by year', 'Year']);
-  assert.deepEqual(layout(host), ['intro', 'translation:Fixture: Intro paragraph.', 'table', 'translation:Fixture: Population by year', 'closing', 'translation:Fixture: Closing paragraph.']);
-  engine.restore(); window.close();
+  assert.deepEqual(requests.sort(), ['Basic plan', 'Closing paragraph.', 'Election of 2019', 'Election of 2023', 'Intro paragraph.', 'Population by year', 'Premium plan', 'Year',
+    '[[OIT_OPEN_0]]First card title[[OIT_CLOSE_0]] [[OIT_OPEN_1]]Second card title[[OIT_CLOSE_1]]']);
+  assert.deepEqual(layout(document.getElementById('article')!), ['intro', 'translation:Fixture: Intro paragraph.', 'table', 'closing', 'translation:Fixture: Closing paragraph.']);
+  // Inside each caption, under its text; the flex row, the floats and the grid hold only their own items.
+  for (const id of ['table', 'basic', 'premium', 't2019', 't2023']) {
+    const caption = document.querySelector(`#${id} caption`)!;
+    assert.deepEqual(layout(caption), [`text:${caption.firstChild!.textContent}`, `translation:Fixture: ${caption.firstChild!.textContent}`], id);
+  }
+  assert.deepEqual(layout(document.getElementById('plans')!), ['basic', 'premium']);
+  assert.deepEqual(layout(document.getElementById('wiki')!), ['t2019', 't2023']);
+  assert.deepEqual(layout(document.getElementById('cards')!), ['first', 'text: ', 'second']);
+  assert.equal(document.getElementById('cards')!.nextElementSibling?.textContent, 'Fixture: First card title Second card title');
+  engine.restore();
+  assert.equal(document.querySelector('[data-oit-owned]'), null);
+  window.close();
 });
 
 test('a block re-created around the same nodes is translated again', async () => {

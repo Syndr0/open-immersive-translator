@@ -139,9 +139,11 @@ test('built website translation retains page typography and safe identities whil
   expect(await page.locator('#abstract-summary').innerHTML()).toBe(original);
 });
 
-test('captions, flow-root and display:table text is translated, display math keeps its sentence whole, and image separators split paragraphs', async ({ page }) => {
-  // Boxes that own their text, display math inside a sentence (KaTeX, MathJax 2 CommonHTML),
-  // a Tailwind block image inside a sentence, and a Blogger image separator between paragraphs.
+test('captions, flow-root and display:table text is translated, display math and equation images keep their sentence whole, and image separators split paragraphs', async ({ page }) => {
+  // Boxes that own their text, captioned tables in a flex row and floated side by side,
+  // display math inside a sentence (KaTeX, MathJax 2 CommonHTML), a Tailwind block image
+  // and an equation image's own block inside a sentence, and a Blogger image separator
+  // between paragraphs.
   const inputs: string[] = [];
   await page.route('**/api/translation-jobs', async route => {
     inputs.push(...route.request().postDataJSON().segments.map((segment: { text: string }) => segment.text));
@@ -157,21 +159,36 @@ test('captions, flow-root and display:table text is translated, display math kee
     <header id="site-header"><nav id="site-nav" style="display:flow-root"><a href="/">Home</a> <a href="/about">About us</a></nav></header>
     <main>
       <div id="article"><p>Intro paragraph of the article.</p><table id="figures"><caption>Population by year</caption><tr><th>Year</th><td>1990</td></tr></table><p>Closing paragraph of the article.</p></div>
+      <div id="plans" style="display:flex;gap:24px"><table id="basic" style="flex:1"><caption>Basic plan</caption><tr><td>5</td></tr></table><table id="premium" style="flex:1"><caption>Premium plan</caption><tr><td>9</td></tr></table></div>
+      <div id="elections"><table id="e2019" style="float:left;margin-right:1em"><caption>Election of 2019</caption><tr><td>12</td></tr></table><table id="e2023" style="float:left"><caption>Election of 2023</caption><tr><td>14</td></tr></table><div style="clear:both"></div></div>
       <div id="post"><p>Body text of the post.</p><a id="more" href="/more" style="display:table;margin:0 auto">Read more</a></div>
       <form><fieldset id="shipping"><legend id="shipping-legend">Shipping address</legend><label>Street name <input name="street"></label></fieldset></form>
       <p id="math">Then the integral <span class="katex-display"><span class="katex">&#8747; f dx</span></span> converges for every bounded function.</p>
       <p id="chtml">We have <span class="mjx-chtml MJXc-display"><span class="mjx-chtml MathJax_CHTML" role="presentation"><span class="mjx-math" aria-hidden="true"><span class="mjx-mrow"><span class="mjx-mi"><span class="mjx-char">E</span></span><span class="mjx-mo"><span class="mjx-char">=</span></span><span class="mjx-mi"><span class="mjx-char">m</span></span></span></span><span class="MJX_Assistive_MathML MJX_Assistive_MathML_Block"><math display="block"><mi>E</mi><mo>=</mo><mi>m</mi></math></span></span></span> which implies that mass is energy.</p>
       <p id="image">Click the <img src="${pixel}" alt=""> icon to open the settings.</p>
       <div id="blog">First paragraph about the trip.<br><br><div class="separator" id="separator" style="clear:both;text-align:center"><a href="/big.jpg"><img src="${pixel}" alt=""></a></div>Second paragraph about the hotel.</div>
+      <div id="energy">The kinetic energy of the particle is<br><div class="separator" style="clear:both;text-align:center"><a href="/eq.png"><img src="${pixel}" alt=""></a></div>where m is the mass and v the velocity.</div>
     </main>
   </body></html>` }));
   await installChromeTransport(page);
   await page.goto('/block-children-fixture');
   const content = page.locator('#site-header, main');
   const original = await content.evaluateAll(elements => elements.map(element => element.outerHTML));
+  const tables = page.locator('#plans > table, #elections > table');
+  const places = () => tables.evaluateAll(elements => elements.map(element => { const box = element.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.top), Math.round(box.width)]; }));
+  const placesBefore = await places();
   await startBuiltTranslator(page);
   const after = (selector: string) => page.locator(`${selector} + [data-oit-owned="translation"]`);
-  await expect(after('#figures')).toHaveText('[Demo · zh-Hans] Population by year');
+  // A caption's translation goes inside the caption: tables in a flex row or floated
+  // side by side keep their places, and their containers hold no extra items.
+  for (const [id, caption] of [['figures', 'Population by year'], ['basic', 'Basic plan'], ['premium', 'Premium plan'], ['e2019', 'Election of 2019'], ['e2023', 'Election of 2023']]) {
+    await expect(page.locator(`#${id} > caption > [data-oit-owned="translation"]`)).toHaveText(`[Demo · zh-Hans] ${caption}`);
+  }
+  await expect(page.locator('#plans > [data-oit-owned], #elections > [data-oit-owned], #figures + [data-oit-owned]')).toHaveCount(0);
+  const placesAfter = await places();
+  expect(placesAfter.map(([left, , width]) => [left, width])).toEqual(placesBefore.map(([left, , width]) => [left, width]));
+  expect(placesAfter[0]![1]).toBe(placesAfter[1]![1]);
+  expect(placesAfter[2]![1]).toBe(placesAfter[3]![1]);
   await expect(after('#site-nav')).toHaveText('[Demo · zh-Hans] Home About us');
   await expect(after('#more')).toHaveText('[Demo · zh-Hans] Read more');
   await expect(after('#shipping-legend')).toHaveText('[Demo · zh-Hans] Shipping address');
@@ -183,6 +200,9 @@ test('captions, flow-root and display:table text is translated, display math kee
   // The separator splits the post: the first paragraph's translation sits above the image.
   await expect(after('#blog br + br')).toHaveText('[Demo · zh-Hans] First paragraph about the trip.');
   await expect(page.locator('#blog > [data-oit-owned="translation"]').last()).toHaveText('[Demo · zh-Hans] Second paragraph about the hotel.');
+  // An equation image in its own block inside a sentence keeps the sentence whole.
+  await expect(after('#energy')).toHaveText(/^\[Demo · zh-Hans\] The kinetic energy of the particle is\s+where m is the mass and v the velocity\.$/);
+  await expect(page.locator('#energy [data-oit-owned]')).toHaveCount(0);
   await expect(page.locator('[data-oit-pending="true"]')).toHaveCount(0);
   await expect(page.locator('#math [data-oit-owned], #chtml [data-oit-owned], #image [data-oit-owned]')).toHaveCount(0);
   expect(inputs).toEqual(expect.arrayContaining([
@@ -190,8 +210,10 @@ test('captions, flow-root and display:table text is translated, display math kee
     expect.stringMatching(/^We have\s+which implies that mass is energy\.$/),
     expect.stringMatching(/^Click the\s+icon to open the settings\.$/),
     'First paragraph about the trip.', 'Second paragraph about the hotel.',
+    expect.stringMatching(/^The kinetic energy of the particle is\s+where m is the mass and v the velocity\.$/),
+    'Basic plan', 'Premium plan', 'Election of 2019', 'Election of 2023',
   ]));
-  for (const fragment of ['Then the integral', 'We have', 'Click the']) expect(inputs).not.toContain(fragment);
+  for (const fragment of ['Then the integral', 'We have', 'Click the', 'The kinetic energy of the particle is']) expect(inputs).not.toContain(fragment);
   await page.getByRole('button', { name: 'Restore original page' }).click();
   await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
   expect(await content.evaluateAll(elements => elements.map(element => element.outerHTML))).toEqual(original);
