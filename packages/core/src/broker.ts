@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isEmphasis, protect, restore, splitText } from './protection.ts';
+import { isEmphasis, protect, requiredTokens, restore, splitText } from './protection.ts';
 import type { Provider, ProviderResult, TranslationCache, TranslationRequest, TranslationResponse, TranslationResult } from './types.ts';
 
 export class MemoryCache implements TranslationCache {
@@ -104,9 +104,10 @@ export class TranslationBroker {
               const output = byId.get(chunk.id)!;
               if ('error' in output) throw new Error(output.error);
               const text = output.text;
-              // Validate each identified chunk before combining the original block.
-              const markers = (value: string) => JSON.stringify((value.match(/⟪OIT_\d+⟫/g) ?? []).sort());
-              if (markers(text) !== markers(chunk.text)) throw new Error('Provider changed or omitted a protected math/code/link token');
+              // Validate each identified chunk before combining the original block. Bold and italic
+              // marks a provider loses or repeats cost only their formatting, when the block is restored.
+              const required = (value: string) => JSON.stringify(requiredTokens(value, work.encoded.values));
+              if (required(text) !== required(chunk.text)) throw new Error('Provider changed or omitted a protected math/code/link token');
               work.translated[chunk.index] = text; work.remaining--;
               if (!work.remaining) {
                 const restored = restore(work.translated.join(''), work.encoded);

@@ -124,6 +124,10 @@ test('agent translation batches validate protected text atomically and export wi
     const record = (await api.store.load(document.id))!;
     assert.equal(record.document.blocks[1]!.text, prose.text);
     assert.equal(record.translations['zh-Hans']!.units[prose.id], prose.text.replace('Keep', '保留'));
+    // An agent that drops the bold placeholders still saves its translation, without the bold.
+    assert.equal((await save([{ id: prose.id, text: translated.replace(/⟪OIT_[01]⟫/g, '') }])).status, 200);
+    assert.equal((await api.store.load(document.id))!.translations['zh-Hans']!.units[prose.id], prose.text.replace('Keep', '保留').replace(/\*\*/g, ''));
+    assert.equal((await save([{ id: prose.id, text: translated }])).status, 200);
     assert.equal(record.translations['zh-Hans']!.units[code.id], undefined);
     const exported = await fetch(`${base}/api/documents/${document.id}/export?format=html&targetLanguage=zh-Hans`).then(response => response.text());
     assert.ok(exported.includes('研究 &lt;script&gt;'));

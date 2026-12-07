@@ -45,7 +45,10 @@ function validateOutput(value: unknown, inputs: Segment[]): Segment[] {
     if (typeof item.id !== 'string' || typeof item.text !== 'string' || !expected.has(item.id) || outputs.has(item.id)) throw new CodexProviderError('Codex CLI returned invalid, duplicate or unknown segment IDs.');
     const source = expected.get(item.id)!;
     if (source.text.trim() && !item.text.trim()) throw new CodexProviderError('Codex CLI returned an empty translation.');
-    if (JSON.stringify((source.text.match(MARKER) ?? []).sort()) !== JSON.stringify((item.text.match(MARKER) ?? []).sort())) throw new CodexProviderError('Codex CLI changed or omitted a protected math/code/link token.');
+    // A marker that was never sent means a broken answer. Missing or repeated ones are judged per
+    // paragraph by the broker, which knows that bold and italic may be lost but formulas may not.
+    const sent = new Set(source.text.match(MARKER) ?? []);
+    if ((item.text.match(MARKER) ?? []).some(marker => !sent.has(marker))) throw new CodexProviderError('Codex CLI changed or omitted a protected math/code/link token.');
     outputs.set(item.id, { id: item.id, text: item.text });
   }
   return inputs.map(input => outputs.get(input.id)!);

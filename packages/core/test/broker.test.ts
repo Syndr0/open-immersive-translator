@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { MemoryCache, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
+import { MemoryCache, protect, restore, splitRich, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
 
 test('protected code, math, links and extension identities survive valid output', () => {
   const source = 'Read [[OIT_OPEN_0]]this[[OIT_CLOSE_0]] and `x=1`, $a+b$, https://example.test/a.';
@@ -14,14 +14,16 @@ test('protected code, math, links and extension identities survive valid output'
 test('bold and italic stars travel as tokens; stars the reader shows as written stay text', () => {
   const author = '**Ashish Vaswani**∗ Google Brain avaswani@google.com';
   const encoded = protect(author);
-  assert.deepEqual(encoded, { text: '⟪OIT_0⟫Ashish Vaswani⟪OIT_1⟫∗ Google Brain avaswani@google.com', values: ['**', '**'] });
+  assert.deepEqual(encoded, { text: '⟪OIT_0⟫Ashish Vaswani⟪OIT_1⟫∗ Google Brain avaswani@google.com', values: ['**', '**'], pairs: [[0, 1]] });
   assert.equal(restore(encoded.text, encoded), author);
   assert.deepEqual(protect('***Both*** and *one*, not $x*y$ or `*z*`'), {
-    text: '⟪OIT_0⟫⟪OIT_1⟫Both⟪OIT_2⟫⟪OIT_3⟫ and ⟪OIT_4⟫one⟪OIT_5⟫, not ⟪OIT_6⟫ or ⟪OIT_7⟫', values: ['**', '*', '*', '**', '*', '*', '$x*y$', '`*z*`'],
+    text: '⟪OIT_0⟫⟪OIT_1⟫Both⟪OIT_2⟫⟪OIT_3⟫ and ⟪OIT_4⟫one⟪OIT_5⟫, not ⟪OIT_6⟫ or ⟪OIT_7⟫', values: ['**', '*', '*', '**', '*', '*', '$x*y$', '`*z*`'], pairs: [[0, 3], [1, 2], [4, 5]],
   });
-  // Chinese source follows the reader too: italic against Chinese text, footnote stars after names.
-  assert.deepEqual(protect('这个*Transformer*模型'), { text: '这个⟪OIT_0⟫Transformer⟪OIT_1⟫模型', values: ['*', '*'] });
-  for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*', '(EditCode)\\*, \\*\\*x\\*\\*', '张三*，李四*，王五']) assert.deepEqual(protect(plain), { text: plain, values: [] });
+  // Chinese source follows the reader too: italic beside another script, never between Chinese letters.
+  assert.deepEqual(protect('这个*Transformer*模型'), { text: '这个⟪OIT_0⟫Transformer⟪OIT_1⟫模型', values: ['*', '*'], pairs: [[0, 1]] });
+  for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*', '(EditCode)\\*, \\*\\*x\\*\\*', '张三*，李四*，王五', '原告王*明与被告李*华', '体积=长*宽*高']) {
+    assert.deepEqual(protect(plain), { text: plain, values: [], pairs: [] });
+  }
 });
 
 test('a space left inside bold or a pair emptied by translation does not bring the stars back', () => {
@@ -34,6 +36,65 @@ test('a space left inside bold or a pair emptied by translation does not bring t
   const both = protect('***Both*** here');
   assert.equal(restore('⟪OIT_0⟫⟪OIT_1⟫ 两者 ⟪OIT_2⟫⟪OIT_3⟫这里', both), '***两者*** 这里');
   assert.equal(restore('⟪OIT_0⟫⟪OIT_1⟫⟪OIT_2⟫⟪OIT_3⟫两者这里', both), '两者这里');
+});
+
+test('a provider that drops or repeats bold keeps the translation and loses only the bold', async () => {
+  const translate = async (change: (text: string) => string) => {
+    const provider: Provider = { kind: 'fixture', model: 'v1', configured: true,
+      async translate(segments) { return segments.map(s => ({ id: s.id, text: change(s.text).replace('Keep', 'Gardez') })); } };
+    const result = await new TranslationBroker(provider).translate({ segments: [{ id: 'p', text: 'Keep **Transformer** and $E=mc^2$ here.' }], targetLanguage: 'fr' });
+    return [result.results.map(item => item.text), result.errors.map(item => item.message)];
+  };
+  assert.deepEqual(await translate(text => text.replace(/⟪OIT_[01]⟫/g, '')), [['Gardez Transformer and $E=mc^2$ here.'], []]);
+  assert.deepEqual(await translate(text => text.replace('⟪OIT_1⟫', '')), [['Gardez Transformer and $E=mc^2$ here.'], []]);
+  assert.deepEqual(await translate(text => `${text} ⟪OIT_0⟫Transformer⟪OIT_1⟫`), [['Gardez Transformer and $E=mc^2$ here. Transformer'], []]);
+  // A formula must still come back exactly once, and no token may be invented.
+  assert.deepEqual(await translate(text => text.replace('⟪OIT_2⟫', '')), [[], ['Provider changed or omitted a protected math/code/link token']]);
+  const encoded = protect('Keep **Transformer** and $E=mc^2$ here.');
+  assert.equal(restore('Gardez Transformer and ⟪OIT_2⟫ here.', encoded), 'Gardez Transformer and $E=mc^2$ here.');
+  assert.throws(() => restore('Gardez ⟪OIT_0⟫Transformer⟪OIT_1⟫ and ⟪OIT_2⟫ ⟪OIT_9⟫.', encoded), /protected/);
+});
+
+test('spans of one kind that touch after translation become one span, never four stars', () => {
+  const title = protect('**Attention Is All** **You Need**');
+  assert.equal(restore('⟪OIT_0⟫注意力就是⟪OIT_1⟫⟪OIT_2⟫你所需要的⟪OIT_3⟫', title), '**注意力就是你所需要的**');
+  const terms = protect('We test *in vitro* *and* *in vivo*.');
+  assert.equal(restore('我们测试了⟪OIT_0⟫in vitro⟪OIT_1⟫⟪OIT_2⟫和⟪OIT_3⟫⟪OIT_4⟫in vivo⟪OIT_5⟫。', terms), '我们测试了*in vitro和in vivo*。');
+  // Italic between Chinese letters would show as stars, so it goes.
+  assert.equal(restore('我们测试了⟪OIT_0⟫体外⟪OIT_1⟫⟪OIT_2⟫和⟪OIT_3⟫⟪OIT_4⟫体内⟪OIT_5⟫。', terms), '我们测试了体外和体内。');
+  // Bold that ends where italic starts stays bold, then italic.
+  const mixed = protect('**bold** *italic*');
+  assert.deepEqual(splitRich(restore('⟪OIT_0⟫粗体⟪OIT_1⟫⟪OIT_2⟫斜体⟪OIT_3⟫', mixed)), [{ kind: 'text', value: '粗体', strong: true }, { kind: 'text', value: '斜体', em: true }]);
+});
+
+test('italic against Chinese text shows where the reader can show it, and is dropped where it cannot', () => {
+  const heading = protect('*Implementation details.* We train the model for 10 epochs.');
+  assert.equal(restore('⟪OIT_0⟫实现细节。⟪OIT_1⟫我们将模型训练 10 个周期。', heading), '*实现细节。*我们将模型训练 10 个周期。');
+  const both = protect('This is ***both*** here.');
+  assert.equal(restore('这是⟪OIT_0⟫⟪OIT_1⟫两者⟪OIT_2⟫⟪OIT_3⟫这里。', both), '这是***两者***这里。');
+  const term = protect('We call it *multi-head attention*.');
+  assert.equal(restore('我们称之为⟪OIT_0⟫“多头注意力”⟪OIT_1⟫。', term), '我们称之为*“多头注意力”*。');
+  assert.equal(restore('我们称之为⟪OIT_0⟫多头注意力⟪OIT_1⟫。', term), '我们称之为多头注意力。');
+});
+
+test('a source comes back unchanged when its tokens come back as sent', () => {
+  for (const text of ['*a *b* c*', '**a **b** c**', '这是***两者***这里。', '**a***b*']) { const encoded = protect(text); assert.equal(restore(encoded.text, encoded), text); }
+  // Random mixes of stars, spaces, letters, Chinese and Korean, punctuation, math, code, escapes and links.
+  const atoms = ['*', '**', '***', ' ', 'a', '甲', '김', '，', '《', '”', '1', '$x$', '`c*`', '\\*', '[l](https://x.y)', '∗'];
+  let seed = 1;
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+  for (let k = 0; k < 20_000; k++) {
+    let text = '';
+    for (let i = 3 + Math.floor(random() * 10); i > 0; i--) text += atoms[Math.floor(random() * atoms.length)];
+    const encoded = protect(text);
+    assert.equal(restore(encoded.text, encoded), text);
+  }
+});
+
+test('protecting and restoring long runs of brackets and marks takes linear time', () => {
+  const started = performance.now();
+  for (const text of ['['.repeat(100_000), '**a** $x$ '.repeat(10_000), '*a '.repeat(25_000) + 'b** '.repeat(25_000)]) { const encoded = protect(text); restore(encoded.text, encoded); }
+  assert.ok(performance.now() - started < 2000);
 });
 
 test('bold text is keyed anew, so a translation cached from bare stars is not reused', async () => {

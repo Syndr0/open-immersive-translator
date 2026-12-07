@@ -51,6 +51,7 @@ process.stdin.on('end', () => {
   if (mode === 'empty') result.segments[0].text = ' ';
   if (mode === 'type') result.segments[0].text = 42;
   if (mode === 'marker') result.segments[0].text = 'missing protected value';
+  if (mode === 'drop-bold') for (const segment of result.segments) segment.text = segment.text.replace(/⟪OIT_[01]⟫/g, '');
   if (mode === 'extra-marker') result.segments[0].text += ' ⟪OIT_999⟫';
   if (mode === 'extra-root') result.reasoning = 'not translation';
   if (mode === 'extra-entry') result.segments[0].reasoning = 'not translation';
@@ -135,7 +136,7 @@ test('codex broker restores protected bold, math, code and website formatting id
 
 for (const [mode, expected] of [
   ['unknown', /unknown segment IDs/], ['duplicate', /duplicate or unknown/], ['count', /mismatched translation count/],
-  ['empty', /empty translation/], ['type', /invalid, duplicate or unknown/], ['marker', /protected math\/code\/link token/],
+  ['empty', /empty translation/], ['type', /invalid, duplicate or unknown/],
   ['extra-marker', /protected math\/code\/link token/], ['extra-root', /invalid structured translation/],
   ['extra-entry', /invalid translation entry/], ['json', /invalid JSON/], ['missing', /valid translation artifact/],
 ] as const) {
@@ -146,6 +147,17 @@ for (const [mode, expected] of [
     await assert.rejects(access((await cli.audit()).cwd), { code: 'ENOENT' });
   });
 }
+
+test('codex loses only the paragraph whose formula went missing; dropped bold costs only the bold', async t => {
+  // The fixture replaces the text of the last paragraph it was sent, formula and all.
+  const lost = await new TranslationBroker((await fixture(t, 'marker')).provider()).translate({ targetLanguage: 'fr', segments: [{ id: 'first', text: 'Hello $x$.' }, { id: 'second', text: 'Second $y$.' }] });
+  assert.deepEqual(lost.results.map(item => [item.id, item.text]), [['first', 'Traduit: Hello $x$.']]);
+  assert.deepEqual(lost.errors.map(item => [item.id, item.message]), [['second', 'Provider changed or omitted a protected math/code/link token']]);
+  // This one drops the bold placeholders of every paragraph in the batch.
+  const plain = await new TranslationBroker((await fixture(t, 'drop-bold')).provider()).translate({ targetLanguage: 'fr', segments: [{ id: 'first', text: '**Hello** $x$.' }, { id: 'second', text: '**Second** $y$.' }] });
+  assert.deepEqual(plain.errors, []);
+  assert.deepEqual(plain.results.map(item => item.text), ['Traduit: Hello $x$.', 'Traduit: Second $y$.']);
+});
 
 for (const [mode, expected] of [['auth', /Sign in with codex login/], ['rate', /usage or rate limit/], ['exit', /No automatic retry/]] as const) {
   test(`codex ${mode} errors provide safe guidance without raw CLI output`, async t => {

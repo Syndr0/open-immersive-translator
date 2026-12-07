@@ -89,16 +89,36 @@ test('Markdown bold, italic and escapes from a parser become formatting and plai
   for (const plain of ['5*3*2 = 30', 'a * b * c', 'one ** unmatched', '**** rule', 'p < 0.05*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
 });
 
-test('a single star against Chinese, Japanese or Korean text is italic; footnote stars after names are not', () => {
-  const italic = (before: string, value: string, after: string) => [{ kind: 'text', value: before }, { kind: 'text', value, em: true }, { kind: 'text', value: after }];
+test('a single star between Chinese or Korean letters stays as written; italic against them shows at a boundary', () => {
+  // Masked names, products and equal-contribution stars are not italic.
+  for (const plain of ['体积=长*宽*高', '原告王*明与被告李*华', '张三*和李四*对本文贡献相同。', '당첨자: 김*수, 이*영, 박*호', '张三*，李四*，王五', '张三* 李四*', '长*3*宽', 'a*b*c', 'BERT*模型*很好', 'これは*重要*です']) {
+    assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
+  }
+  // Italic shows where it meets another script, a bracket, a quote or closing punctuation.
+  const italic = (before: string, value: string, after: string) => [...before ? [{ kind: 'text', value: before }] : [], { kind: 'text', value, em: true }, { kind: 'text', value: after }];
   assert.deepEqual(splitRich('这个*Transformer*模型'), italic('这个', 'Transformer', '模型'));
-  assert.deepEqual(splitRich('称为*多头注意力*。'), italic('称为', '多头注意力', '。'));
-  assert.deepEqual(splitRich('これは*重要*です'), italic('これは', '重要', 'です'));
-  assert.deepEqual(splitRich('*트랜스포머*는'), [{ kind: 'text', value: '트랜스포머', em: true }, { kind: 'text', value: '는' }]);
+  assert.deepEqual(splitRich('使用*GPT-3*模型'), italic('使用', 'GPT-3', '模型'));
+  assert.deepEqual(splitRich('*实现细节。*我们将模型训练 10 个周期。'), italic('', '实现细节。', '我们将模型训练 10 个周期。'));
+  assert.deepEqual(splitRich('我们在这里称之为*“注意力”*机制。'), italic('我们在这里称之为', '“注意力”', '机制。'));
+  assert.deepEqual(splitRich('论文*《注意力就是你所需要的一切》*（2017）提出了它。'), italic('论文', '《注意力就是你所需要的一切》', '（2017）提出了它。'));
+  assert.deepEqual(splitRich('*Transformer*는'), italic('', 'Transformer', '는'));
   assert.deepEqual(splitRich('设*$x$*为'), [{ kind: 'text', value: '设' }, { kind: 'math', value: 'x', display: false, em: true }, { kind: 'text', value: '为' }]);
-  assert.deepEqual(splitRich('***两者***这里'), [{ kind: 'text', value: '两者', strong: true, em: true }, { kind: 'text', value: '这里' }]);
-  // Stars inside Latin words and numbers, and after names before punctuation or a space, stay as written.
-  for (const plain of ['a*b*c', 'BERT*模型*很好', '张三*，李四*，王五', '张三* 李四*', '张三*、李四*']) assert.deepEqual(splitRich(plain), [{ kind: 'text', value: plain }]);
+});
+
+test('three stars close the inner of bold and italic first, so bold italic shows in mid-sentence', () => {
+  const both = (before: string, value: string, after: string) => [...before ? [{ kind: 'text', value: before }] : [], { kind: 'text', value, strong: true, em: true }, { kind: 'text', value: after }];
+  assert.deepEqual(splitRich('这是***两者***这里。'), both('这是', '两者', '这里。'));
+  assert.deepEqual(splitRich('***两者***这里'), both('', '两者', '这里'));
+  assert.deepEqual(splitRich('a***b***c'), both('a', 'b', 'c'));
+  // A run that closes one kind can open the other.
+  assert.deepEqual(splitRich('**a***b*'), [{ kind: 'text', value: 'a', strong: true }, { kind: 'text', value: 'b', em: true }]);
+  assert.deepEqual(splitRich('*a***b**'), [{ kind: 'text', value: 'a', em: true }, { kind: 'text', value: 'b', strong: true }]);
+});
+
+test('long runs of brackets and of marks are read in linear time', () => {
+  const started = performance.now();
+  for (const text of ['['.repeat(100_000), '**a** $x$ '.repeat(10_000), '*a '.repeat(25_000) + 'b** '.repeat(25_000)]) { splitRich(text); emphasisPairs(text); }
+  assert.ok(performance.now() - started < 1000);
 });
 
 test('emphasis pairs are the stars splitRich turns into bold and italic, by offset', () => {

@@ -89,16 +89,23 @@ for (const [name, envelope] of [
   });
 }
 
-for (const [name, text] of [
-  ['dropped', 'No marker'],
-  ['duplicated', '⟪OIT_0⟫ ⟪OIT_0⟫'],
-  ['invented', '⟪OIT_0⟫ ⟪OIT_1⟫'],
-] as const) {
-  test(`Google fails safely when a protected marker is ${name}`, async context => {
-    context.mock.method(globalThis, 'fetch', async () => json(valid(text)));
-    await assert.rejects(() => google().translate([{ id: 'one', text: 'Keep ⟪OIT_0⟫' }], 'auto', 'fr', signal()), /protected math\/code\/link token/);
+test('Google fails safely when a marker comes back that was never sent', async context => {
+  context.mock.method(globalThis, 'fetch', async () => json(valid('⟪OIT_0⟫ ⟪OIT_1⟫')));
+  await assert.rejects(() => google().translate([{ id: 'one', text: 'Keep ⟪OIT_0⟫' }], 'auto', 'fr', signal()), /protected math\/code\/link token/);
+});
+
+test('Google fails only a paragraph whose formula is dropped or repeated; dropped bold costs only the bold', async context => {
+  const replies: Record<string, string> = {
+    dropped: 'Gardez ⟪OIT_0⟫ceci⟪OIT_1⟫ sans formule.', repeated: 'Gardez ⟪OIT_0⟫ceci⟪OIT_1⟫ et ⟪OIT_2⟫ ⟪OIT_2⟫.', bold: 'Gardez ceci et ⟪OIT_2⟫.',
+  };
+  context.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const [text] = (JSON.parse(String(init?.body)) as { q: string[] }).q;
+    return json(valid(replies[text!.split(' ').at(-1)!.replace('.', '')]));
   });
-}
+  const result = await new TranslationBroker(google()).translate({ targetLanguage: 'fr', segments: Object.keys(replies).map(id => ({ id, text: `Keep **this** and $x$ ${id}.` })) });
+  assert.deepEqual(result.results.map(item => [item.id, item.text]), [['bold', 'Gardez ceci et $x$.']]);
+  assert.deepEqual(result.errors.map(item => [item.id, item.message]), [['dropped', 'Provider changed or omitted a protected math/code/link token'], ['repeated', 'Provider changed or omitted a protected math/code/link token']]);
+});
 
 test('Google retries rate limits, then accepts a valid response', async context => {
   let calls = 0;

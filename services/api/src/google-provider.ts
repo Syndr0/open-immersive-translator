@@ -15,10 +15,13 @@ function languageCode(value: string): string {
   return code;
 }
 
-function preserveMarkers(source: string, translated: string): void {
-  const original = (source.match(MARKER) ?? []).sort();
-  const returned = (translated.match(MARKER) ?? []).sort();
-  if (JSON.stringify(original) !== JSON.stringify(returned)) {
+/**
+ * A marker that was never sent means a broken response. Missing or repeated ones are judged per
+ * paragraph by the broker, which knows that bold and italic may be lost but formulas may not.
+ */
+function rejectUnsentMarkers(source: string, translated: string): void {
+  const sent = new Set(source.match(MARKER) ?? []);
+  if ((translated.match(MARKER) ?? []).some(marker => !sent.has(marker))) {
     throw new GoogleProviderError('Google Cloud Translation changed or omitted a protected math/code/link token');
   }
 }
@@ -80,7 +83,7 @@ export function googleProvider(rawKey: string | undefined): Provider {
             // Decode once into plain text. Renderers escape text; this is never parsed as HTML.
             const text = decodeHTMLStrict((value as { translatedText: string }).translatedText);
             if (segments[index]!.text.trim() && !text.trim()) throw new GoogleProviderError('Google Cloud Translation returned an empty translation.');
-            preserveMarkers(segments[index]!.text, text);
+            rejectUnsentMarkers(segments[index]!.text, text);
             return { id: segments[index]!.id, text };
           });
           signal.throwIfAborted();

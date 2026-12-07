@@ -93,42 +93,48 @@ function mathParts(text: string): Array<{ part: InlinePart; start: number }> {
 }
 
 export type RichPart = InlinePart & { strong?: boolean; em?: boolean; href?: string };
-/** `start` is the offset in the text; a matched opener knows its closer. */
-type Delimiter = { kind: 'delimiter'; value: '*' | '**'; start: number; open: boolean; close: boolean; matched?: 'open' | 'close'; closer?: Delimiter };
+/** One `*` or `**` of a star run; `start` is its offset in the text, and a matched opener knows its closer. */
+type Mark = { value: '*' | '**'; start: number; matched?: 'open' | 'close'; closer?: Mark };
+/** One to three stars together. Matching decides what each star is: formatting, or shown as written. */
+type Run = { kind: 'run'; start: number; length: number; open: boolean; close: boolean; marks: Mark[] };
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
+const WORD = /[\p{L}\p{N}]/u;
 /**
- * A letter or digit that puts a single `*` beside it inside a word, as in `5*3*2`. Chinese,
- * Japanese, Thai and similar scripts run words together and Korean attaches particles, so
- * their letters do not: `这个*Transformer*模型` is italic.
+ * Letters of scripts that run words together (Chinese, Japanese, Thai…) and of Korean, whose
+ * particles attach to words. A single star between two of them stays as written, as in a masked
+ * name (王*明, 김*수) or a product (长*宽*高).
  */
-const WORD = /(?![\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}])[\p{L}\p{N}]/u;
-const PUNCTUATION = /[\p{P}\p{S}]/u;
+const UNSPACED = /(?=[\p{L}\p{M}\p{N}])[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
+const OPENING = /[\p{Ps}\p{Pi}]/u;
 /** `[text](url)`, for web and mail addresses only. */
-const LINK = /^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/i;
+const LINK = /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/iy;
+const LINK_END = /[\]\n]/g;
 const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 
 /**
  * Splits prose for display. Parsers write the PDF's bold as Markdown `**…**`, italic as
  * `*…*` and links as `[text](url)`, and escape punctuation (`\*`, `\_`, `\~`); these become
  * formatting, links and plain characters. A formula counts as one character, so bold text
- * may hold math. A `*` without a partner stays as written, and a single `*` inside a word
- * (`5*3*2`) is not italic, though one against Chinese or Japanese text is (`这个*Transformer*模型`).
+ * may hold math. A `*` without a partner stays as written, and so does a single `*` inside a
+ * word (`5*3*2`, `王*明`).
  */
 export function splitRich(text: string): RichPart[] {
   const output: RichPart[] = [];
   let strong = 0, em = 0;
-  for (const token of inlineTokens(text)) {
-    if (token.kind === 'delimiter' && token.matched) {
-      const step = token.matched === 'open' ? 1 : -1;
-      if (token.value === '**') strong += step; else em += step;
-      continue;
-    }
-    const part: RichPart = token.kind === 'delimiter' ? { kind: 'text', value: token.value } : { ...token };
+  const add = (part: RichPart) => {
     if (strong) part.strong = true;
     if (em) part.em = true;
     const previous = output.at(-1);
     if (part.kind === 'text' && previous?.kind === 'text' && !part.href && !previous.href && !previous.strong === !part.strong && !previous.em === !part.em) previous.value += part.value;
     else output.push(part);
+  };
+  for (const token of inlineTokens(text)) {
+    if (token.kind !== 'run') { add({ ...token }); continue; }
+    for (const mark of token.marks) {
+      if (!mark.matched) { add({ kind: 'text', value: mark.value }); continue; }
+      const step = mark.matched === 'open' ? 1 : -1;
+      if (mark.value === '**') strong += step; else em += step;
+    }
   }
   return output;
 }
@@ -140,56 +146,86 @@ export interface TextRange { start: number; end: number }
  * of the text in reading order. Stars it shows as written are not included.
  */
 export function emphasisPairs(text: string): Array<[TextRange, TextRange]> {
-  const range = (mark: Delimiter): TextRange => ({ start: mark.start, end: mark.start + mark.value.length });
-  return inlineTokens(text).flatMap(token => token.kind === 'delimiter' && token.closer ? [[range(token), range(token.closer)] as [TextRange, TextRange]] : []);
+  const range = (mark: Mark): TextRange => ({ start: mark.start, end: mark.start + mark.value.length });
+  return inlineTokens(text).flatMap(token => token.kind !== 'run' ? [] : token.marks.flatMap(mark => mark.closer ? [[range(mark), range(mark.closer)] as [TextRange, TextRange]] : []));
 }
 
-/** Text, math and links, with each `*` run as delimiters paired the way splitRich shows them. */
-function inlineTokens(text: string): Array<InlinePart | Delimiter> {
+/** The runs of one to three stars splitRich reads, and how many stars of each become formatting. */
+export function starRuns(text: string): Array<{ start: number; length: number; formatting: number }> {
+  return inlineTokens(text).flatMap(token => token.kind !== 'run' ? [] : [{ start: token.start, length: token.length, formatting: token.marks.reduce((sum, mark) => sum + (mark.matched ? mark.value.length : 0), 0) }]);
+}
+
+/**
+ * Whether a single star can open or close italic. Inside a word it cannot. Against Chinese or
+ * Japanese text it still opens before another script or an opening bracket or quote, and closes
+ * after another script, a digit or closing punctuation: `这个*Transformer*模型`,
+ * `论文*《标题》*`, `*实现细节。*我们`.
+ */
+function italic(before: string, after: string): { open: boolean; close: boolean } {
+  const otherScript = (char: string) => /\p{L}/u.test(char) && !UNSPACED.test(char);
+  return {
+    open: !/\s/.test(after) && (!WORD.test(before) || UNSPACED.test(before) && (otherScript(after) || OPENING.test(after))),
+    close: !/\s/.test(before) && (!WORD.test(after) || UNSPACED.test(after) && !UNSPACED.test(before) && !OPENING.test(before)),
+  };
+}
+
+/** Text, math, links and star runs, each run's stars matched the way splitRich shows them. */
+function inlineTokens(text: string): Array<RichPart | Run> {
   const parts = mathParts(text);
-  const tokens: Array<InlinePart | Delimiter> = [];
+  const tokens: Array<RichPart | Run> = [];
   parts.forEach(({ part, start }, index) => {
     if (part.kind === 'math') { tokens.push(part); return; }
     const value = part.value;
     // Next to a formula counts as next to a character; the ends of the text as space.
     const charAt = (i: number) => i >= 0 && i < value.length ? value[i]! : (i < 0 ? index > 0 : index < parts.length - 1) ? 'x' : ' ';
-    let plain = '';
+    let plain = '', noLinkBefore = 0;
     const flush = () => { if (plain) tokens.push({ kind: 'text', value: plain }); plain = ''; };
     for (let i = 0; i < value.length;) {
       if (value[i] === '\\' && ESCAPABLE.test(value[i + 1] ?? '')) { plain += value[i + 1]; i += 2; continue; }
-      const link = value[i] === '[' ? LINK.exec(value.slice(i)) : null;
-      if (link) { flush(); tokens.push({ kind: 'text', value: unescape(link[1]!), href: link[2]! } as RichPart); i += link[0].length; continue; }
+      if (value[i] === '[' && i >= noLinkBefore) {
+        LINK.lastIndex = i;
+        const link = LINK.exec(value);
+        if (link) { flush(); tokens.push({ kind: 'text', value: unescape(link[1]!), href: link[2]! }); i += link[0].length; continue; }
+        // Every `[` before the next `]` or line end fails the same way.
+        LINK_END.lastIndex = i + 1;
+        noLinkBefore = LINK_END.exec(value)?.index ?? value.length;
+      }
       if (value[i] !== '*') { plain += value[i]; i++; continue; }
       let end = i;
       while (value[end] === '*') end++;
-      const run = end - i, before = charAt(i - 1), after = charAt(end);
-      if (run > 3) { plain += value.slice(i, end); i = end; continue; }
-      const open = !/\s/.test(after), close = !/\s/.test(before);
-      // A single star beside punctuation also needs a space or punctuation on its other side, as in
-      // CommonMark, so footnote stars after names (`张三*，李四*`) stay as written.
-      const italicOpen = open && !WORD.test(before) && (!PUNCTUATION.test(after) || /\s/.test(before) || PUNCTUATION.test(before));
-      const italicClose = close && !WORD.test(after) && (!PUNCTUATION.test(before) || /\s/.test(after) || PUNCTUATION.test(after));
+      const length = end - i;
+      if (length > 3) { plain += value.slice(i, end); i = end; continue; }
       flush();
-      const pieces: Array<'*' | '**'> = run === 3 ? (open && !close ? ['**', '*'] : ['*', '**']) : [run === 2 ? '**' : '*'];
-      let at = start + i;
-      for (const piece of pieces) {
-        tokens.push({ kind: 'delimiter', value: piece, start: at, open: piece === '**' ? open : italicOpen, close: piece === '**' ? close : italicClose });
-        at += piece.length;
-      }
+      const before = charAt(i - 1), after = charAt(end);
+      // Bold and bold italic open before, and close after, anything but a space.
+      tokens.push({ kind: 'run', start: start + i, length, marks: [], ...(length === 1 ? italic(before, after) : { open: !/\s/.test(after), close: !/\s/.test(before) }) });
       i = end;
     }
     flush();
   });
-  // Each closer takes the nearest open delimiter of its kind; openers left inside stay literal.
-  const stack: Delimiter[] = [];
-  for (const token of tokens) {
-    if (token.kind !== 'delimiter') continue;
-    if (token.close) {
-      let at = stack.length - 1;
-      while (at >= 0 && stack[at]!.value !== token.value) at--;
-      if (at >= 0) { stack[at]!.matched = 'open'; stack[at]!.closer = token; token.matched = 'close'; stack.length = at; continue; }
+  // A closer takes the nearest open mark of its kind, and marks opened inside it stay as written.
+  // Three stars close the inner of an open italic and bold first, and open bold outside italic.
+  const stack: Mark[] = [];
+  const opened = { '*': [] as number[], '**': [] as number[] };
+  const nearest = (value: '*' | '**') => opened[value].at(-1) ?? -1;
+  for (const run of tokens) {
+    if (run.kind !== 'run') continue;
+    let at = run.start, rest = run.length;
+    const take = (value: '*' | '**') => { const mark: Mark = { value, start: at }; run.marks.push(mark); at += value.length; rest -= value.length; return mark; };
+    if (run.close) {
+      const kinds: Array<'*' | '**'> = rest === 3 ? ['*', '**'] : [rest === 2 ? '**' : '*'];
+      for (let index = Math.max(...kinds.map(nearest)); index >= 0 && kinds.length; index = Math.max(-1, ...kinds.map(nearest))) {
+        const opener = stack[index]!, closer = take(opener.value);
+        opener.matched = 'open'; opener.closer = closer; closer.matched = 'close';
+        kinds.splice(kinds.indexOf(opener.value), 1);
+        stack.length = index;
+        for (const list of [opened['*'], opened['**']]) while ((list.at(-1) ?? -1) >= index) list.pop();
+      }
     }
-    if (token.open) stack.push(token);
+    for (const value of rest === 3 ? ['**', '*'] as const : rest === 2 ? ['**'] as const : rest === 1 ? ['*'] as const : []) {
+      const mark = take(value);
+      if (run.open) { opened[value].push(stack.length); stack.push(mark); }
+    }
   }
   return tokens;
 }
