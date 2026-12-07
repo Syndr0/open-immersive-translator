@@ -134,7 +134,7 @@ test('small references at the bottom of a page are references, and one that runs
   ]);
 });
 
-test('a caption ends where its last line had room to spare, so a table under it in the same small type stays apart', () => {
+test('a small caption goes on to its own next lines but not into the table under it', () => {
   const blocks = layoutBlocks([page([
     ...justified(prose, 700),
     ...justified(prose, 640),
@@ -252,5 +252,94 @@ test('a line carries on from the page before only into a block in its own type s
     ['paragraph', 'We release the code and the trained checkpoints, which can be found at:'],
     ['paragraph', 'https://huggingface.co/RepoFusion.'],
     ['paragraph', prose.join(' ')],
+  ]);
+});
+
+test('captions narrower than the text stay whole, at body size as before and in small type too', () => {
+  const blocks = layoutBlocks([page([
+    ...justified(prose, 720), ...justified(prose, 660),
+    // Two figures side by side, each caption justified in its own 0.45\textwidth minipage.
+    item('Figure 2: Accuracy of BERT, RoBERTa and', 72, 560, 10, 211), item('DeBERTa on MNLI as training data grows.', 72, 548, 10),
+    item('Figure 3: Training curves on all datasets.', 329, 560, 10, 211), item('Dashed lines show the baseline.', 329, 548, 10),
+    // A small caption set to 0.8 of the text width.
+    item('Figure 4: Attention of the last layer over the retrieved contexts for', 119, 500, 9, 374),
+    item('CodeT5 and RepoFusion, averaged over the validation set.', 119, 489, 9),
+    ...justified(prose, 450),
+  ])]);
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['paragraph', prose.join(' ')],
+    ['paragraph', prose.join(' ')],
+    ['caption', 'Figure 2: Accuracy of BERT, RoBERTa and DeBERTa on MNLI as training data grows.'],
+    ['caption', 'Figure 3: Training curves on all datasets. Dashed lines show the baseline.'],
+    ['caption', 'Figure 4: Attention of the last layer over the retrieved contexts for CodeT5 and RepoFusion, averaged over the validation set.'],
+    ['paragraph', prose.join(' ')],
+  ]);
+});
+
+test('on a page of tables, a small caption keeps out the table under it, whose cells stay apart', () => {
+  const blocks = layoutBlocks([
+    page([...justified(prose, 720), ...justified(prose, 660)]),
+    // A float page with no body text: 9pt captions over 9pt tables, cells set apart as LaTeX sets them.
+    page([
+      item('Table 5: Hyperparameters used for fine-tuning.', 190, 700, 9),
+      item('Model', 150, 686.5, 9), item('LR', 230, 686.5, 9), item('Batch', 290, 686.5, 9),
+      item('BERT', 150, 676.5, 9), item('2e-5', 230, 676.5, 9), item('32', 290, 676.5, 9),
+      // No final full stop, and a first cell in lower case.
+      item('Table 6: Effect of the temperature τ', 200, 600, 9),
+      item('τ', 150, 586.5, 9), item('0.1 0.5 1.0', 230, 586.5, 9),
+    ]),
+  ]);
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['paragraph', prose.join(' ')],
+    ['paragraph', prose.join(' ')],
+    ['caption', 'Table 5: Hyperparameters used for fine-tuning.'],
+    ['paragraph', 'Model'], ['paragraph', 'LR'], ['paragraph', 'Batch'], ['paragraph', 'BERT'], ['paragraph', '2e-5'], ['paragraph', '32'],
+    ['caption', 'Table 6: Effect of the temperature τ'],
+    ['paragraph', 'τ'], ['paragraph', '0.1 0.5 1.0'],
+  ]);
+});
+
+test('a raised run inside small text is no footnote mark, and marks that are hard to see still start footnotes', () => {
+  // A 9pt abstract whose third line opens with the raised mass number of ¹H.
+  const abstract = layoutBlocks([page([
+    ...lines(['Abstract'], 280, 700),
+    item('We report a new catalyst for the reduction of ketones, characterised by', 90, 680, 9, 432),
+    item('X-ray diffraction and solution NMR. In particular, the', 90, 669, 9, 432),
+    item('1', 90, 661.5, 6, 3), item('H NMR spectra show a single species in solution.', 93, 658, 9),
+    ...justified(prose, 620), ...justified(prose, 560),
+  ])]);
+  assert.deepEqual(abstract.map(block => [block.type, block.text]), [
+    ['heading', 'Abstract'],
+    ['paragraph', 'We report a new catalyst for the reduction of ketones, characterised by X-ray diffraction and solution NMR. In particular, the 1H NMR spectra show a single species in solution.'],
+    ['paragraph', prose.join(' ')],
+    ['paragraph', prose.join(' ')],
+  ]);
+  // A footnote whose 7pt link sits under a 6pt mark, and one that opens with two marks.
+  const notes = layoutBlocks([page([
+    ...lines(prose, 72, 400),
+    ...note('1', 'We use the public checkpoints of all baselines.', 140),
+    item('2', 80, 133.8, 6, 3), item('https://github.com/example-org/repository', 83, 130.5, 7),
+    item('∗', 80, 124.3, 6, 3), item('†', 83, 124.3, 6, 3), item('Equal contribution.', 86, 121, 8),
+  ])]);
+  assert.deepEqual(notes.map(block => [block.type, block.text]), [
+    ['paragraph', prose.join(' ')],
+    ['footnote', '1We use the public checkpoints of all baselines.'],
+    ['footnote', '2https://github.com/example-org/repository'],
+    ['footnote', '∗†Equal contribution.'],
+  ]);
+});
+
+test('a small reference whose label sits in a wide box stays whole', () => {
+  const blocks = layoutBlocks([page([
+    ...lines(prose, 72, 700),
+    ...lines(['References'], 72, 640),
+    // "[1]" set at the left of a box wide enough for "[100]", so a gap like a table's follows it.
+    item('[1]', 72, 620, 9), item('A. Author. Reading in two languages. In Proceedings of the', 102, 620, 9),
+    item('Workshop on Bilingual Reading, 2020.', 102, 609, 9),
+  ])]);
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['paragraph', prose.join(' ')],
+    ['heading', 'References'],
+    ['reference', '[1] A. Author. Reading in two languages. In Proceedings of the Workshop on Bilingual Reading, 2020.'],
   ]);
 });
