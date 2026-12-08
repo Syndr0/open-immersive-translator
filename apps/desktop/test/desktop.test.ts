@@ -79,7 +79,8 @@ test('progress never goes back: not when a file finishes, nor when a document\'s
   const api = {
     async upload(name: string) { if (name === 'slow.pdf') await gate; return { document: { id: name, name } }; },
     async translate(id: string) { return { jobId: id }; },
-    async job(id: string): Promise<JobStatus> { return id === 'quick.md' ? { status: 'completed', completed: 1, total: 1, progress: 1 } : statuses[Math.min(poll++, statuses.length - 1)]!; },
+    // Only paper.pdf reads the scripted statuses; the other two finish at their first check.
+    async job(id: string): Promise<JobStatus> { return id === 'paper.pdf' ? statuses[Math.min(poll++, statuses.length - 1)]! : { status: 'completed', completed: 1, total: 1, progress: 1 }; },
   } as unknown as LocalApi;
   const seen: number[] = [];
   const titles: number[] = [];
