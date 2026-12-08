@@ -119,12 +119,12 @@ test('backend translation returns a job immediately and short status/cancel resu
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/health')) return json({ ok: true, version: '0.1.0', provider: { kind: 'demo', model: 'fixture-only', configured: true } });
     if (path.endsWith('/translate')) return json({ jobId: JOB });
-    return json({ id: JOB, status: init?.method === 'POST' ? 'cancelled' : 'running', completed: 0, total: 5, result: { results: [{ text: 'Bulk output' }] } });
+    return json({ id: JOB, status: init?.method === 'POST' ? 'cancelled' : 'running', completed: 0, total: 5, progress: 0.2, result: { results: [{ text: 'Bulk output' }] } });
   });
   const started = await service.translateDocument({ documentId: ID, targetLanguage: 'ja' }, active());
   assert.equal(started.jobId, JOB); assert.equal(started.provider.kind, 'demo');
   const status = await service.getJob(JOB, active());
-  assert.equal(status.status, 'running'); assert.equal('result' in status, false);
+  assert.equal(status.status, 'running'); assert.equal(status.progress, 0.2); assert.equal('result' in status, false);
   assert.equal((await service.cancelJob(JOB, active())).status, 'cancelled');
 });
 

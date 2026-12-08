@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
@@ -34,8 +34,9 @@ function pagesPdf(lines: string[]): Buffer {
  * A stand-in for MinerU's task API that reads only the requested pages. The first
  * task finishes at once; later ones wait until released, or fail when told to.
  */
-async function fakeMineru(total: number, options: { failFrom?: number; runOnto?: number } = {}) {
+async function fakeMineru(total: number, options: { failFrom?: number; runOnto?: number; rejectOcrMode?: boolean } = {}) {
   const ranges: string[] = [];
+  const modes: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const tasks = new Map<string, { start: number; end: number }>();
@@ -48,6 +49,9 @@ async function fakeMineru(total: number, options: { failFrom?: number; runOnto?:
       const url = request.url!;
       if (request.method === 'POST' && url === '/v1/tasks') {
         const body = JSON.parse(Buffer.concat(chunks).toString());
+        modes.push(body.ocr_mode ?? 'none');
+        // An older MinerU rejects options it does not know.
+        if (options.rejectOcrMode && body.ocr_mode) { response.statusCode = 422; return send({ detail: 'extra fields not permitted' }); }
         const range = body.page_range || `1-${total}`;
         ranges.push(body.page_range ?? '');
         const [start, end] = range.split('-').map(Number);
@@ -84,12 +88,13 @@ async function fakeMineru(total: number, options: { failFrom?: number; runOnto?:
     });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { server, ranges, release: () => release(), url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  return { server, ranges, modes, release: () => release(), url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
-async function serve(mineruUrl: string) {
+async function serve(mineruUrl: string, env: NodeJS.ProcessEnv = {}) {
   const dataDir = await mkdtemp(`${tmpdir()}/oit-chunks-test-`);
-  const api = await createApp({ dataDir, provider: fixture, env: { PARSER: 'mineru', MINERU_URL: mineruUrl } });
+  // MinerU's own classifier is not installed in tests unless a test supplies a stand-in.
+  const api = await createApp({ dataDir, provider: fixture, env: { PARSER: 'mineru', MINERU_URL: mineruUrl, MINERU_PYTHON: `${dataDir}/no-python`, ...env } });
   const server = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -175,7 +180,12 @@ test('a PDF can be translated while it is still being read, and a paragraph that
     // Page 1 is translated now; the last paragraph read so far waits, as it may go on.
     const translated = await until(() => fetch(`${base}/api/documents/${document.id}?targetLanguage=fr`).then(r => r.json()), body => Object.keys(body.translations?.units ?? {}).length > 0);
     assert.deepEqual(Object.values(translated.translations.units), ['MinerU text of page 1.']);
-    assert.equal((await job()).status, 'running');
+    const early = await job();
+    assert.equal(early.status, 'running');
+    // Two of five pages are read: the total counts blocks expected on the other three,
+    // so one block done is a small share, not most of the job.
+    assert.ok(early.total >= 4, `estimated total ${early.total}`);
+    assert.ok(early.progress > 0 && early.progress <= 0.25, `progress ${early.progress}`);
 
     mineru.release();
     const finished = await until(job, value => value.status !== 'running' && value.status !== 'queued');
@@ -185,8 +195,69 @@ test('a PDF can be translated while it is still being read, and a paragraph that
     const blocks = full.blocks.filter(isTranslatable);
     assert.equal(finished.total, blocks.length);
     assert.equal(finished.completed, blocks.length);
+    assert.equal(finished.progress, 1);
     // The fixture provider echoes its input, so each translation is the block's final text.
     assert.deepEqual(blocks.map((block: { id: string }) => translations.units[block.id]), blocks.map((block: { text: string }) => block.text));
     assert.ok(blocks.some((block: { text: string }) => block.text === 'MinerU text of page 2 that is continued on page 3.'));
   } finally { mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});
+
+/** Stands in for MinerU's Python: reads the PDF from stdin and answers as its classifier would. */
+async function fakeClassifier(answer: string) {
+  const folder = await mkdtemp(`${tmpdir()}/oit-classify-test-`);
+  const python = `${folder}/python`;
+  await writeFile(python, `#!/bin/sh\ncat > /dev/null\necho "a log line"\necho ${answer}\n`);
+  await chmod(python, 0o755);
+  return { folder, python };
+}
+
+test('when MinerU trusts the whole file\'s text layer, every part is read from it', async () => {
+  const mineru = await fakeMineru(9);
+  const { folder, python } = await fakeClassifier('txt');
+  const { base, stop } = await serve(mineru.url, { MINERU_PYTHON: python });
+  try {
+    const { document } = await (await upload(base, pagesPdf(Array.from({ length: 9 }, (_, index) => `Layer ${index + 1}`)))).json();
+    mineru.release();
+    await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing);
+    assert.deepEqual(mineru.ranges, ['1-2', '3-6', '7-9']);
+    assert.deepEqual(mineru.modes, ['txt', 'txt', 'txt']);
+  } finally { mineru.release(); await stop(); await rm(folder, { recursive: true, force: true }); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});
+
+test('a file MinerU would read by OCR leaves each part to MinerU as before', async () => {
+  const mineru = await fakeMineru(5);
+  const { folder, python } = await fakeClassifier('ocr');
+  const { base, stop } = await serve(mineru.url, { MINERU_PYTHON: python });
+  try {
+    const { document } = await (await upload(base, pagesPdf(['One', 'Two', 'Three', 'Four', 'Five']))).json();
+    mineru.release();
+    await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing);
+    assert.deepEqual(mineru.modes, ['none', 'none']);
+  } finally { mineru.release(); await stop(); await rm(folder, { recursive: true, force: true }); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});
+
+test('without MinerU\'s classifier, MinerU decides each part itself as before', async () => {
+  const mineru = await fakeMineru(5);
+  const { base, stop } = await serve(mineru.url);
+  try {
+    const { document } = await (await upload(base, pagesPdf(['One', 'Two', 'Three', 'Four', 'Five']))).json();
+    mineru.release();
+    await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing);
+    // The option is left out, so MinerU behaves exactly as it did before it was added.
+    assert.deepEqual(mineru.modes, ['none', 'none']);
+  } finally { mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});
+
+test('a MinerU that does not know the reading-mode option still reads every page', async () => {
+  const mineru = await fakeMineru(5, { rejectOcrMode: true });
+  const { folder, python } = await fakeClassifier('txt');
+  const { base, stop } = await serve(mineru.url, { MINERU_PYTHON: python });
+  try {
+    const { document } = await (await upload(base, pagesPdf(['One', 'Two', 'Three', 'Four', 'Five']))).json();
+    mineru.release();
+    const finished = (await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing)).document;
+    assert.deepEqual(texts(finished), Array.from({ length: 5 }, (_, index) => `MinerU text of page ${index + 1}.`));
+    assert.deepEqual(finished.warnings, []);
+    assert.deepEqual(mineru.modes, ['txt', 'none', 'txt', 'none']);
+  } finally { mineru.release(); await stop(); await rm(folder, { recursive: true, force: true }); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
 });

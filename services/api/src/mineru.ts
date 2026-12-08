@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import { formatTable, type BlockType, type DocumentBlock } from '@oit/core';
 import type { DocumentAsset } from './store.ts';
@@ -181,6 +181,7 @@ export function readMineruArchive(zip: Uint8Array) {
   return mineruBlocks(result, files);
 }
 
+export type OcrMode = 'auto' | 'txt' | 'ocr';
 interface TaskFile { status: string; result_url?: string | null; error?: { message?: string } | null; upload?: { url: string } | null }
 interface Task { task_id: string; status: string; files: TaskFile[]; error?: { message?: string } | null }
 
@@ -214,7 +215,10 @@ export class MineruService {
       const command = resolve(this.root, this.env.MINERU_COMMAND || '.venv-mineru/bin/mineru-kit');
       await mkdir(this.workDirectory, { recursive: true });
       const child = spawn(command, ['api-server', '--host', '127.0.0.1', '--port', String(port), '--tier', this.env.MINERU_TIER || 'standard', '--preload-models',
-        '--retention-seconds', '600', '--upload-dir', join(this.workDirectory, 'uploads')], { cwd: this.workDirectory, stdio: ['ignore', 'ignore', 'pipe'], shell: false });
+        '--retention-seconds', '600', '--upload-dir', join(this.workDirectory, 'uploads')], { cwd: this.workDirectory, stdio: ['ignore', 'ignore', 'pipe'], shell: false,
+        // ONNX Runtime inside MinerU reports usage to Microsoft while models load, and loading
+        // waits for it: behind a proxy that holds the connection open, MinerU never came up.
+        env: { ...process.env, ORT_DISABLE_TELEMETRY: process.env.ORT_DISABLE_TELEMETRY ?? '1' } });
       this.child = child;
       // A crash after start-up (out of memory, killed) must not leave a dead address
       // cached: the next import starts a fresh server.
@@ -237,6 +241,29 @@ export class MineruService {
     return this.ready;
   }
 
+  /**
+   * Whether MinerU would read this PDF from its text layer (`txt`) or by recognising page
+   * images (`ocr`) if given the whole file, from MinerU's own classifier; `auto` when
+   * MinerU's Python cannot be run here. Given a few pages at a time, MinerU judges each part
+   * from its own pages alone, and a part dense with math symbols can fail a check the whole
+   * file passes: it was then read by OCR, more than ten times slower.
+   */
+  async classify(input: Buffer, signal?: AbortSignal): Promise<OcrMode> {
+    const python = this.env.MINERU_PYTHON?.trim() ? resolve(this.root, this.env.MINERU_PYTHON.trim())
+      : join(dirname(resolve(this.root, this.env.MINERU_COMMAND || '.venv-mineru/bin/mineru-kit')), 'python');
+    const script = 'import sys, pypdfium2\nfrom docvortex.document.pdf.classify import classify\ndata = sys.stdin.buffer.read()\nprint(classify(pypdfium2.PdfDocument(data), data))';
+    await mkdir(this.workDirectory, { recursive: true }).catch(() => {});
+    return new Promise<OcrMode>(resolveMode => {
+      let stdout = '';
+      const child = spawn(python, ['-I', '-c', script], { cwd: this.workDirectory, stdio: ['pipe', 'pipe', 'ignore'], shell: false, signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
+      child.stdout.on('data', chunk => { stdout = (stdout + String(chunk)).slice(-200); });
+      child.on('error', () => resolveMode('auto'));
+      child.on('close', code => { const mode = stdout.trim().split('\n').at(-1); resolveMode(code === 0 && (mode === 'txt' || mode === 'ocr') ? mode : 'auto'); });
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    });
+  }
+
   private async healthy(origin: string) {
     try { return (await fetch(`${origin}/v1/health`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
   }
@@ -252,11 +279,23 @@ export class MineruService {
     return mineruBlocks(result, files);
   }
 
-  /** Reads some pages (`pageRange` such as `3-6`, 1-based; empty for all) and returns MinerU's raw output. */
-  async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000)): Promise<MineruOutput> {
+  /**
+   * Reads some pages (`pageRange` such as `3-6`, 1-based; empty for all) and returns MinerU's raw output.
+   * `ocrMode` says whether to read the text layer or recognise page images; `auto` lets MinerU decide
+   * from the pages it is given.
+   */
+  async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000), ocrMode: OcrMode = 'auto'): Promise<MineruOutput> {
     const json = { 'Content-Type': 'application/json' };
-    const create = (origin: string) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard', ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
+    const post = (origin: string, mode: OcrMode) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
+    const create = async (origin: string) => {
+      try { return await post(origin, ocrMode); }
+      catch (error) {
+        // A MinerU without the ocr_mode option rejects it; it then decides as it always has.
+        if (ocrMode === 'auto' || !(error instanceof Error) || !error.message.endsWith('HTTP 422')) throw error;
+        return post(origin, 'auto');
+      }
+    };
     let origin = await this.origin();
     let response: Response;
     try { response = await create(origin); }

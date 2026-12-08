@@ -4,7 +4,7 @@ export interface ServiceChoices {
   services: Array<{ kind: string; model: string; configured: boolean }>;
   models: string[];
 }
-export interface JobStatus { status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; completed: number; total: number; error?: string }
+export interface JobStatus { status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; completed: number; total: number; progress?: number; error?: string }
 
 export class LocalApi {
   constructor(readonly origin: string, private fetcher: typeof fetch = fetch) {}

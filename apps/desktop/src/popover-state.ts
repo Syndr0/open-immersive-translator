@@ -38,7 +38,7 @@ export function popoverState(state: MenuState): PopoverState {
     languages: LANGUAGES.map(([code, label]) => ({ code, label })),
     jobs: state.jobs.map(job => ({
       key: job.key, name: job.name, status: job.status, text: jobStatusText(job, t),
-      progress: job.status === 'done' ? 1 : job.total ? job.completed / job.total : null,
+      progress: job.status === 'done' ? 1 : job.progress ?? (job.total ? job.completed / job.total : null),
       ...(job.status === 'failed' ? { error: jobErrorText(job.error, t) } : {}),
     })),
   };

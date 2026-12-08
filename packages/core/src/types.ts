@@ -52,7 +52,10 @@ export interface TranslationJob {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   completed: number;
+  /** For a document still being read, includes an estimate for the pages not read yet. */
   total: number;
+  /** Share done, 0–1. It never goes back while the job runs, even when the estimated total grows. */
+  progress?: number;
   error?: string;
   result?: TranslationResponse;
 }

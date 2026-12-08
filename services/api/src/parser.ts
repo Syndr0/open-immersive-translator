@@ -72,7 +72,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v4';
+const PARSER_VERSION = 'parser-v5';
 export const sourceHash = (input: Buffer) => hash(input);
 
 /**
@@ -131,9 +131,13 @@ async function pdfTextBlocks(input: Buffer, fromPage = 1): Promise<{ blocks: Raw
  */
 async function mineruInParts(name: string, input: Buffer, mineru: MineruService, env: NodeJS.ProcessEnv, signal: AbortSignal | undefined,
   onPages: (parsed: ReturnType<typeof mineruBlocks>, pages: number, total: number) => Promise<void>): Promise<ReturnType<typeof mineruBlocks> & { stoppedAt?: number; error?: unknown }> {
-  const { pdf, close } = await loadPdf(input);
-  const total = pdf.numPages;
-  await close();
+  const [total, whole] = await Promise.all([
+    loadPdf(input).then(async ({ pdf, close }) => { const pages = pdf.numPages; await close(); return pages; }),
+    mineru.classify(input, signal),
+  ]);
+  // A file whose text layer MinerU trusts is read from it throughout, as MinerU reads it in
+  // one go; otherwise each part is left to MinerU, whose verdict can differ page to page.
+  const ocrMode = whole === 'txt' ? 'txt' : 'auto';
   const first = Math.max(1, Number(env.MINERU_FIRST_PAGES) || 2);
   const size = Math.max(1, Number(env.MINERU_CHUNK_PAGES) || 4);
   const ranges: Array<[number, number]> = [];
@@ -141,7 +145,7 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
   const outputs: MineruOutput[] = [];
   for (const [start, end] of ranges) {
     signal?.throwIfAborted();
-    try { outputs.push(await mineru.read(name, input, ranges.length === 1 ? '' : `${start}-${end}`, signal)); }
+    try { outputs.push(await mineru.read(name, input, ranges.length === 1 ? '' : `${start}-${end}`, signal, ocrMode)); }
     catch (error) {
       // The first part failing means MinerU cannot read this file; later ones keep what was read.
       if (start === 1 || signal?.aborted) throw error;

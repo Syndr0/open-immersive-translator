@@ -35,11 +35,11 @@ const files = (sizes: Record<string, number> = {}) => ({
 });
 const settle = (queue: TranslationQueue) => new Promise<void>(resolve => { const check = () => queue.active ? setTimeout(check, 5) : resolve(); check(); });
 
-test('dropped files are uploaded, translated one after another, and reported when done', async () => {
+test('dropped files are uploaded, translated, and reported when done', async () => {
   const { api, calls } = fakeApi();
   const finished: Job[] = [];
   let changes = 0;
-  const queue = new TranslationQueue(api, files(), { changed: () => changes++, finished: job => finished.push(job) }, 1);
+  const queue = new TranslationQueue(api, files(), { changed: () => changes++, finished: job => finished.push(job) }, 1, 1);
   queue.add(['/papers/a.pdf', '/notes/b.md'], 'ja');
   assert.equal(queue.progress, 0);
   await settle(queue);
@@ -49,6 +49,49 @@ test('dropped files are uploaded, translated one after another, and reported whe
   assert.equal(queue.progress, undefined);
   queue.clearFinished();
   assert.equal(queue.jobs.length, 0);
+});
+
+test('a few files translate at once; the rest wait, and say so, until a slot is free', async () => {
+  const { api, calls } = fakeApi();
+  const queue = new TranslationQueue(api, files(), { changed() {}, finished() {} }, 1, 2);
+  const [a, b, c] = queue.add(['/a.pdf', '/b.pdf', '/c.pdf'], 'ja');
+  assert.deepEqual([a!.status, b!.status, c!.status], ['uploading', 'uploading', 'waiting']);
+  assert.equal(stringsFor('en').waiting, 'Waiting');
+  assert.equal(popoverState({ strings: stringsFor('zh'), ready: true, starting: false, targetLanguage: 'ja', jobs: [c!] }).jobs[0]!.text, '等待中');
+  await settle(queue);
+  // The first two files start together; the third only once one of them is done.
+  assert.deepEqual(calls.slice(0, 2), ['upload a.pdf 10', 'upload b.pdf 10']);
+  assert.ok(calls.indexOf('upload c.pdf 10') > calls.indexOf('translate doc-a.pdf ja'));
+  assert.deepEqual(queue.jobs.map(job => job.status), ['done', 'done', 'done']);
+});
+
+test('progress never goes back: not when a file finishes, nor when a document\'s estimated size grows', async () => {
+  const statuses: JobStatus[] = [
+    { status: 'running', completed: 6, total: 10, progress: 0.6 },
+    // More pages were read, so the estimate grew; the service keeps its progress where it was.
+    { status: 'running', completed: 7, total: 40, progress: 0.6 },
+    { status: 'running', completed: 30, total: 40, progress: 0.75 },
+    { status: 'completed', completed: 40, total: 40, progress: 1 },
+  ];
+  let poll = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const api = {
+    async upload(name: string) { if (name === 'slow.pdf') await gate; return { document: { id: name, name } }; },
+    async translate(id: string) { return { jobId: id }; },
+    // Only paper.pdf reads the scripted statuses; the other two finish at their first check.
+    async job(id: string): Promise<JobStatus> { return id === 'paper.pdf' ? statuses[Math.min(poll++, statuses.length - 1)]! : { status: 'completed', completed: 1, total: 1, progress: 1 }; },
+  } as unknown as LocalApi;
+  const seen: number[] = [];
+  const titles: number[] = [];
+  let queue!: TranslationQueue;
+  queue = new TranslationQueue(api, files(), { changed: () => { const job = queue.jobs.find(item => item.name === 'paper.pdf'); if (job?.progress !== undefined) seen.push(job.progress); if (queue.progress !== undefined) titles.push(queue.progress); }, finished() {} }, 1, 3);
+  queue.add(['/quick.md', '/paper.pdf', '/slow.pdf'], 'ja');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  release();
+  await settle(queue);
+  assert.deepEqual(seen.filter((value, index) => value !== seen[index - 1]), [0.6, 0.75, 1]);
+  assert.ok(titles.every((value, index) => index === 0 || value >= titles[index - 1]!), `menu-bar progress only rises: ${titles.join(', ')}`);
 });
 
 test('unsupported, oversized and failing files are reported without stopping the others', async () => {

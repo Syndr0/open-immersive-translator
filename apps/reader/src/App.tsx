@@ -379,7 +379,8 @@ function ReaderApp() {
   // Once every block is translated there is nothing left for the button to do.
   const complete = !!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount;
   const pendingFormulas = document?.blocks.filter(isPendingFormula).length ?? 0;
-  const progress = job?.total ? Math.min(100, Math.round(job.completed / job.total * 100)) : 0;
+  // The server's progress counts pages still being read, so it never runs ahead and falls back.
+  const progress = Math.min(100, Math.round((job?.progress ?? (job?.total ? job.completed / job.total : 0)) * 100));
   const offline = !health && !healthLoading;
   const demo = health?.provider.kind === 'demo';
 
@@ -462,7 +463,6 @@ function ReaderApp() {
                 </div>
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
-              {document.parsing && <div className="formula-note reading-note" role="status"><span><LoaderCircle className="spin" size={14} aria-hidden="true" />{t('readingPages', { pages: document.parsing.pages, total: document.parsing.total })}</span></div>}
               {pendingFormulas > 0 && !document.parsing && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span></div>}
               {document.warnings.length > 0 && <details className="document-warnings"><summary>{t('documentNotes', { count: document.warnings.length })}</summary><ul>{document.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
               <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>

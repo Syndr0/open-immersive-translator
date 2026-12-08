@@ -23,7 +23,7 @@ export interface MenuActions {
   quit(): void;
 }
 
-export const jobStatusText = (job: Job, t: Strings) => job.status === 'uploading' ? t.uploading
+export const jobStatusText = (job: Job, t: Strings) => job.status === 'waiting' ? t.waiting : job.status === 'uploading' ? t.uploading
   : job.status === 'translating' ? t.translating(job.completed, job.total)
   : job.status === 'done' ? t.done : t.failed;
 export const jobErrorText = (error: string | undefined, t: Strings) => error === 'unsupported' ? t.unsupported : error === 'too-large' ? t.tooLarge : error ?? '';

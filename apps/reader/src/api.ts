@@ -41,7 +41,10 @@ export interface TranslationJob {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   completed: number;
+  /** Includes an estimate for pages of a PDF not read yet. */
   total: number;
+  /** Share done, 0–1; it never goes back while the job runs. */
+  progress?: number;
   error?: string;
 }
 
