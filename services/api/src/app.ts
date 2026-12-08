@@ -119,7 +119,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const { kind, model } = serviceSwitch.parse(request.body);
     const current = providerSettings();
     if (model !== undefined && model !== modelOf(current, kind) && !(await modelsOf({ ...current, kind })).includes(model)) throw new ClientError('Choose one of the models this service lists, or set the model in Translation settings.');
-    const next = candidateProvider(model === undefined || kind === 'google' || kind === 'google-free' ? { kind } : { kind, [kind]: { model } });
+    const next = candidateProvider(model === undefined || !['ollama', 'compatible', 'codex'].includes(kind) ? { kind } : { kind, [kind]: { model } });
     if (!next.provider.configured) throw new ClientError('Set up this service in Translation settings first.');
     await adoptSettings(next);
     response.json(await serviceChoices());

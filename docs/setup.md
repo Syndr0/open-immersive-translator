@@ -10,11 +10,11 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 - **Interface:** switch between Chinese and English with the **中 / EN** control. Your choice is saved separately from the document translation language.
 - **Agent help:** attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
 - **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
-- **Providers:** free Google web translation without a key, Google Cloud Translation, local Ollama, an installed Codex CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
+- **Providers:** free Microsoft Translator without a key, Google Cloud Translation, local Ollama, an installed Codex CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
 - **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
 - **Papers:** with the [MinerU parser](../workers/mineru/README.md), PDFs keep inline and display math as LaTeX (rendered with KaTeX), tables (each cell translated beside its source), figures, captions, footnotes and references. Docling is a lighter alternative and the fallback. The built-in parser needs no Python: it recovers headings, lists, captions and references from the text layer, but not math, figures or table grids.
 
-Documents are reflowed into a bilingual reading view, not redrawn at the original PDF coordinates. Parser and translation quality depend on the chosen engines; for papers, an LLM provider (Codex or a 7B+ local model) handles terminology better than the free Google endpoint. See [architecture and limits](architecture.md).
+Documents are reflowed into a bilingual reading view, not redrawn at the original PDF coordinates. Parser and translation quality depend on the chosen engines; for papers, an LLM provider (Codex or a 7B+ local model) handles terminology better than the free Microsoft service. See [architecture and limits](architecture.md).
 
 ## Translate documents with your agent
 
@@ -31,7 +31,7 @@ npm ci
 cp -n .env.example .env
 ```
 
-The example configuration selects the free, unofficial Google web endpoint. Source text is sent to Google when you translate; no key or billing setup is needed. See its availability limits below. Start the app:
+The example configuration selects Microsoft Translator's free service. Source text is sent to Microsoft when you translate; no key or billing setup is needed. See the free services below. Start the app:
 
 ```sh
 npm run dev
@@ -43,7 +43,7 @@ Open **http://127.0.0.1:5173** for the document workspace. The API listens on **
 
 ### Choose the translation service in the app
 
-Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Google Translate (free web), Google Cloud Translation, Ollama, an OpenAI-compatible API or Codex, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
+Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Microsoft Translator (free), Google Cloud Translation, Ollama, an OpenAI-compatible API or Codex, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
 
 - The same menu, and the service line in the extension popup, switch at once between services that are already set up and between the models the current service lists. They cannot change a server address or key; that stays in **Translation settings**.
 - A choice saved in the app is stored in `settings.json` in the data folder and takes precedence over `.env`. The `.env` values below remain the defaults until something is saved.
@@ -61,17 +61,19 @@ Open **http://127.0.0.1:8787**. Keep the repository dependencies installed: the 
 
 ### Free translation without a model or API key
 
-Set this backend value in `.env`, then restart the API:
+Microsoft Translator (free) needs no account, API key, model download or billing setup. Pick it in the app, or set it in `.env` and restart the API:
 
 ```dotenv
-TRANSLATION_PROVIDER=google-free
+TRANSLATION_PROVIDER=microsoft-free
 ```
 
-This opt-in adapter uses Google's **unofficial HTML translation web endpoint** (`translate.googleapis.com/translate_a/t`, `client=gtx`, `format=html`). It needs no account, API key, model download or billing setup. It batches up to 32 strings within a conservative 12,000-source-character budget. These are this application's bounds, not a published Google quota. Both documents and the extension use it through the same local backend.
+It uses the free endpoint Microsoft Edge uses to translate pages (`edge.microsoft.com/translate/translatetext`). It is fast and reachable from mainland China. It batches up to 50 paragraphs within 10,000 characters per request; these are this application's bounds, not a published quota. It handles everyday text and short headings well and is weaker on specialist terms.
 
-Complete paragraphs travel together: protected identities use small `translate="no"` envelopes, while literal source markup is escaped. The adapter removes only its known envelopes, rejects unexpected tags, decodes text once and validates every protected token before local restoration. Provider HTML is never inserted into the page. A changed token or invalid envelope triggers recovery only for the affected paragraph; valid peers are retained. Fragment recovery can reduce fluency around inline formatting, so it remains a fallback. The HTML method has its own cache namespace so earlier plain-text results are not reused.
+It is a free service without published limits or an availability guarantee. Throttling and failures are reported, and the app never falls back to Codex or a paid provider. Source text is sent to Microsoft when you translate; both documents and the extension use it through the same local backend.
 
-This endpoint is undocumented: availability and rate limits can change, and it is not a guaranteed, unlimited free API. Throttling and failures are reported; the app never falls back to Codex or a paid provider. For a supported API, configure Google Cloud below or another provider you control.
+Literal source markup is sent escaped and every protected token is validated before local restoration. A closing bracket the service sometimes drops before Chinese text is restored, and a paragraph whose token is still damaged is recovered by translating only the prose between tokens; valid peers are kept.
+
+Earlier versions used Google's unofficial web endpoint as the free default. A saved or configured `google-free` choice now selects Microsoft Translator.
 
 ### Use your existing Codex sign-in
 
@@ -140,7 +142,7 @@ npx playwright install chromium
 npm run test:e2e               # browser workflow with an explicit test provider
 ```
 
-Tests use an explicitly selected deterministic demo/fake provider. Demo output is labeled and is not evidence of machine-translation quality. The example configuration selects `google-free`; with no provider setting, the code falls back to Ollama. Review real translations with your selected provider before relying on them.
+Tests use an explicitly selected deterministic demo/fake provider. Demo output is labeled and is not evidence of machine-translation quality. The example configuration selects `microsoft-free`; with no provider setting, the code falls back to Ollama. Review real translations with your selected provider before relying on them.
 
 ```text
 apps/reader       React document workspace

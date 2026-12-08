@@ -28,7 +28,7 @@ function popup(t: TestContext, options: Options = {}) {
       async sendMessage(message: { type: string }) {
         if (message.type === 'oit:health') { state.healthChecks++; return state.online ? { ...ready, provider: { ...ready.provider, kind: state.kind, model: state.model } } : { error: 'The translation service is offline or not responding.' }; }
         const choices = () => ({ active: { kind: state.kind, model: state.model, configured: true }, models: state.kind === 'ollama' ? ['qwen', 'llama'] : [],
-          services: [{ kind: 'google-free', model: '', configured: true }, { kind: 'google', model: '', configured: false }, { kind: 'ollama', model: 'qwen', configured: true }] });
+          services: [{ kind: 'microsoft-free', model: '', configured: true }, { kind: 'google', model: '', configured: false }, { kind: 'ollama', model: 'qwen', configured: true }] });
         if (message.type === 'oit:services') return choices();
         if (message.type === 'oit:switch-service') {
           const { kind, model } = message as unknown as { kind: string; model?: string };
@@ -137,15 +137,15 @@ test('the service row switches between set-up services and the models the active
   assert.equal($('service').getAttribute('aria-expanded'), 'true');
   const labels = [...document.querySelectorAll('#service-menu .menu-item')].map(item => item.querySelector('.menu-label > span')?.textContent);
   // Google Cloud is not set up, so it is not offered.
-  assert.deepEqual(labels, ['Google Translate (free web)', 'Ollama (local model)', 'qwen', 'llama']);
+  assert.deepEqual(labels, ['Microsoft Translator (free)', 'Ollama (local model)', 'qwen', 'llama']);
   assert.deepEqual([...document.querySelectorAll('#service-menu [aria-checked="true"]')].map(item => item.textContent), ['Ollama (local model)qwen', 'qwen']);
   (document.querySelectorAll('#service-menu .menu-item')[3] as HTMLButtonElement).click();
   await until(() => $('service-menu').hidden && $('connection').querySelector('small')?.textContent === 'llama');
   $('service').click();
   await until(() => document.querySelectorAll('#service-menu .menu-item').length > 0);
   (document.querySelectorAll('#service-menu .menu-item')[0] as HTMLButtonElement).click();
-  await until(() => $('connection').querySelector('strong')?.textContent === 'Google Translate (free web)');
-  assert.deepEqual(state.switches, [{ kind: 'ollama', model: 'llama' }, { kind: 'google-free' }]);
+  await until(() => $('connection').querySelector('strong')?.textContent === 'Microsoft Translator (free)');
+  assert.deepEqual(state.switches, [{ kind: 'ollama', model: 'llama' }, { kind: 'microsoft-free' }]);
 });
 
 test('the service row cannot be opened while the local service is unreachable', async t => {

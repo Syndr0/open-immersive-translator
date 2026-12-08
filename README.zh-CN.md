@@ -54,7 +54,7 @@
 
 ### 自由选择翻译服务
 
-- **Google 翻译**，免费，开箱即用
+- **微软翻译**，免费，开箱即用
 - **Google 云翻译**（Google Cloud Translation）
 - **任意 OpenAI 兼容接口**，例如 DeepSeek 或 OpenAI
 - **本地模型**，通过 Ollama 运行

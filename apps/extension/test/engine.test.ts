@@ -337,7 +337,7 @@ test('a reading batch can translate more than eight paragraphs together', async 
   release();
   await waitFor(() => engine.status().translated === 20);
   assert.ok(batches.some(count => count > 8), 'reading batches should no longer stop after eight paragraphs');
-  assert.ok(batches.every(count => count <= 32), 'page batches remain bounded');
+  assert.ok(batches.every(count => count <= 64), 'page batches remain bounded');
   engine.restore(); window.close();
 });
 

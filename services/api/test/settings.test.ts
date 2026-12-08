@@ -72,7 +72,7 @@ test('the translation service switches at runtime, persists, and never returns o
     // Extensions may read status but not redirect the service; invalid input changes nothing.
     assert.equal((await fetch(`${base}/api/settings`, { headers: { Origin: `chrome-extension://${'a'.repeat(32)}` } })).status, 200);
     for (const path of ['/api/settings/provider', '/api/settings/provider/test', '/api/settings/provider/models']) {
-      assert.equal((await fetch(`${base}${path}`, json(path.endsWith('provider') ? 'PUT' : 'POST', { kind: 'google-free' }, { Origin: `chrome-extension://${'a'.repeat(32)}` }))).status, 403);
+      assert.equal((await fetch(`${base}${path}`, json(path.endsWith('provider') ? 'PUT' : 'POST', { kind: 'microsoft-free' }, { Origin: `chrome-extension://${'a'.repeat(32)}` }))).status, 403);
     }
     for (const invalid of [{ kind: 'demo' }, { kind: 'compatible', compatible: { baseUrl: 'file:///etc/passwd' } }, { kind: 'ollama', ollama: { baseUrl: 'http://user:pass@127.0.0.1:1' } }, { kind: 'codex', codex: { cliPath: '/bin/sh' } }]) {
       const response = await fetch(`${base}/api/settings/provider`, json('PUT', invalid));
@@ -121,14 +121,17 @@ test('the quick switch changes between set-up services and listed models, from t
     assert.deepEqual(choices.active, { kind: 'compatible', model: 'model-a', configured: true });
     assert.deepEqual(choices.models, ['model-a', 'model-b']);
     assert.deepEqual(choices.services.find((item: { kind: string }) => item.kind === 'google'), { kind: 'google', model: '', configured: false });
-    assert.equal(choices.services.find((item: { kind: string }) => item.kind === 'google-free').configured, true);
+    assert.equal(choices.services.find((item: { kind: string }) => item.kind === 'microsoft-free').configured, true);
+    assert.equal(choices.services.some((item: { kind: string }) => item.kind === 'google-free'), false);
     assert.doesNotMatch(JSON.stringify(choices), /test-key/);
 
     // The extension may pick a listed model, or another service that is set up.
     const model = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible', model: 'model-b' }, extension)).then(r => r.json());
     assert.deepEqual(model.active, { kind: 'compatible', model: 'model-b', configured: true });
-    const google = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'google-free' }, extension)).then(r => r.json());
-    assert.equal(google.active.kind, 'google-free');
+    const microsoft = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'microsoft-free' }, extension)).then(r => r.json());
+    assert.equal(microsoft.active.kind, 'microsoft-free');
+    // Free Microsoft has no models to choose, so asking for one is refused.
+    assert.equal((await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'microsoft-free', model: 'model-b' }, extension))).status, 400);
     // Switching back keeps the saved server, model and key.
     const back = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' })).then(r => r.json());
     assert.deepEqual(back.active, { kind: 'compatible', model: 'model-b', configured: true });
@@ -145,4 +148,21 @@ test('the quick switch changes between set-up services and listed models, from t
     await closeAll(server, service.server);
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test('a saved or configured free Google service comes back as free Microsoft', async () => {
+  const dir = await mkdtemp(`${tmpdir()}/oit-renamed-`);
+  try {
+    const { writeFile } = await import('node:fs/promises');
+    const { SettingsFile, settingsFromEnv } = await import('../src/settings.ts');
+    assert.equal(settingsFromEnv({ TRANSLATION_PROVIDER: 'google-free' }).kind, 'microsoft-free');
+    const saved = settingsFromEnv({});
+    await writeFile(`${dir}/settings.json`, JSON.stringify({ version: 1, provider: { ...saved, kind: 'google-free' } }));
+    assert.equal((await new SettingsFile(dir).load())?.kind, 'microsoft-free');
+    const { app } = await createApp({ dataDir: dir, env: { TRANSLATION_PROVIDER: 'demo' } });
+    const { server, base } = await listen(app);
+    try {
+      assert.equal((await fetch(`${base}/api/settings`).then(r => r.json())).active.kind, 'microsoft-free');
+    } finally { await closeAll(server); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

@@ -43,7 +43,7 @@ test('the desktop app shows the reader, translates a file dropped on the menu-ba
     await expect.poll(async () => (await menu())[0]!.label).toBe('Demo provider  fixture-only');
     const items = await menu();
     expect(items.map(item => item.label)).toEqual(expect.arrayContaining(['Translate a File…', 'Or drop files on this icon', 'Translate Into', 'Service', 'Model', 'Open Documents', 'Quit']));
-    expect(items.find(item => item.label === 'Service')!.submenu!.map(item => item.label)).toContain('Google Translate (free web)');
+    expect(items.find(item => item.label === 'Service')!.submenu!.map(item => item.label)).toContain('Microsoft Translator (free)');
 
     // A dropped file is uploaded, translated with the chosen service, then opened in the window.
     await app.evaluate((_electron, path) => globalThis.__oitDesktop!.translate([path]), file);
@@ -57,9 +57,9 @@ test('the desktop app shows the reader, translates a file dropped on the menu-ba
     await app.evaluate(() => globalThis.__oitDesktop!.actions.setLanguage('ja'));
     expect((await menu()).find(item => item.label === 'Translate Into')!.submenu!.filter(item => item.checked).map(item => item.label)).toEqual(['日本語']);
     expect(JSON.parse(await readFile(join(dir, 'user-data', 'settings.json'), 'utf8'))).toEqual({ targetLanguage: 'ja' });
-    await app.evaluate(() => globalThis.__oitDesktop!.actions.chooseService('google-free'));
-    await expect.poll(async () => (await (await request.get('/api/settings')).json()).active.kind).toBe('google-free');
-    await expect.poll(async () => (await menu())[0]!.label).toBe('Google Translate (free web)  web-unofficial');
+    await app.evaluate(() => globalThis.__oitDesktop!.actions.chooseService('microsoft-free'));
+    await expect.poll(async () => (await (await request.get('/api/settings')).json()).active.kind).toBe('microsoft-free');
+    await expect.poll(async () => (await menu())[0]!.label).toBe('Microsoft Translator (free)');
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });
@@ -99,9 +99,9 @@ test('the menu-bar panel takes documents, shows their progress, and chooses the 
     await panel.locator('#language').selectOption('ko');
     await expect.poll(async () => (await app.evaluate(() => globalThis.__oitDesktop!.menu())).find(item => item.label === 'Translate Into')!.submenu!.find(item => item.checked)?.label).toBe('한국어');
     await panel.locator('#service').click();
-    await panel.getByRole('menuitemradio', { name: /Google Translate \(free web\)/ }).click();
-    await expect.poll(async () => (await (await request.get('/api/settings')).json()).active.kind).toBe('google-free');
-    await expect(panel.locator('#service-name')).toHaveText('Google Translate (free web)');
+    await panel.getByRole('menuitemradio', { name: /Microsoft Translator \(free\)/ }).click();
+    await expect.poll(async () => (await (await request.get('/api/settings')).json()).active.kind).toBe('microsoft-free');
+    await expect(panel.locator('#service-name')).toHaveText('Microsoft Translator (free)');
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });

@@ -12,6 +12,20 @@ export class MemoryCache implements TranslationCache {
   }
 }
 
+/**
+ * The translations of one long block's parts, in order. Where the source parts met at a space,
+ * the translations are kept apart by one, except in languages written without spaces
+ * between sentences: translators drop the space at the end of a part.
+ */
+function joinParts(sources: string[], translations: Array<string | undefined>, target: string): string {
+  const unspaced = /^(?:zh|ja|yue|lzh)(?:-|$)/i.test(target);
+  return translations.reduce<string>((joined, part = '', index) => {
+    if (!index) return part;
+    const seam = /\s$/.test(sources[index - 1]!) || /^\s/.test(sources[index]!);
+    return joined + (seam && !unspaced && !/\s$/.test(joined) && !/^\s/.test(part) ? ' ' : '') + part;
+  }, '');
+}
+
 export class TranslationBroker {
   private active = 0;
   private waiters: Array<{ ready: () => void; abort: () => void; signal: AbortSignal }> = [];
@@ -106,7 +120,7 @@ export class TranslationBroker {
               if (markers(text) !== markers(chunk.text)) throw new Error('Provider changed or omitted a protected math/code/link token');
               work.translated[chunk.index] = text; work.remaining--;
               if (!work.remaining) {
-                const restored = restore(work.translated.join(''), work.encoded);
+                const restored = restore(joinParts(work.parts, work.translated, request.targetLanguage), work.encoded);
                 signal.throwIfAborted();
                 this.cache.set(work.key, restored); work.settled = true;
                 for (const id of work.aliases) results.set(id, { id, text: restored, cached: false });

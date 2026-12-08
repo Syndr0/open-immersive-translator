@@ -1,5 +1,13 @@
 # Verification
 
+## Free Microsoft service replaces Google's web endpoint — 2026-12-07
+
+- `microsoft-free` (the new default) calls Microsoft Translator's free Edge endpoint and replaces `google-free`; a saved or configured `google-free` now selects `microsoft-free`.
+- A block longer than one request allows is split at a sentence end where one falls in the second half of the budget, and its translated parts are rejoined with a space where the source had one, except in Chinese and Japanese. The extension sends up to 64 paragraphs (48,000 characters) per job instead of 32 (24,000).
+- Strict TypeScript, **302 unit/integration tests** and the reader, extension and desktop production builds passed; `npm run test:e2e` passed all **34 browser tests**, including the desktop app. Tests use intercepted responses for Microsoft's escaping, its dropped-bracket repair and per-paragraph token recovery, and cover sentence-end splitting and rejoining with and without spaces.
+- A live check through a fresh local API translated seven public sample sentences into Simplified Chinese in 300 ms with no errors. It rendered "Abstract" as 摘要, but "Transformer (base model)" as 变压器（基础型号）, "npm install" as "npm 安装", and changed the bracket of a Markdown link. This is one small sample, not a benchmark.
+- The real unpacked extension in an isolated Chromium profile, through the running local API, translated the 25 paragraphs on and near the screen of a 34-paragraph sample page in 0.6 s with no console errors.
+
 ## Same-language filtering and unchanged output — 2026-10-21
 
 - Added bounded paragraph-level Chrome CLD detection before website translation jobs. Confident target-language paragraphs are retained locally; explicit matching source/target settings also avoid provider submission. Uncertain/mixed-language results, missing detection and timeouts keep translation enabled. Simplified/Traditional Chinese are not conflated; the real Chrome detector reported generic `zh` for both script samples, so ambiguous cases remain eligible for conversion.
