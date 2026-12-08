@@ -160,7 +160,7 @@ test('a MinerU server that crashes is started again on the next import', async (
   await writeFile(command, `#!/usr/bin/env node
 import { createServer } from 'node:http';
 import { appendFileSync, readFileSync } from 'node:fs';
-appendFileSync('starts.log', 'start\\n');
+appendFileSync('starts.log', \`start \${process.env.ORT_DISABLE_TELEMETRY}\\n\`);
 const first = readFileSync('starts.log', 'utf8').trim().split('\\n').length === 1;
 const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 createServer((request, response) => {
@@ -175,6 +175,7 @@ createServer((request, response) => {
   const service = new MineruService({ PARSER: 'mineru', MINERU_COMMAND: command, MINERU_PORT: String(port) }, '/', directory);
   try {
     await assert.rejects(service.parse('x.pdf', Buffer.from('%PDF')), /MinerU returned HTTP 404/);
-    assert.equal((await readFile(`${directory}/starts.log`, 'utf8')).trim().split('\n').length, 2);
+    // Both starts ran with ONNX Runtime's telemetry off.
+    assert.deepEqual((await readFile(`${directory}/starts.log`, 'utf8')).trim().split('\n'), ['start 1', 'start 1']);
   } finally { service.close(); await rm(directory, { recursive: true, force: true }); }
 });

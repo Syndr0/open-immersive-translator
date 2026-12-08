@@ -1,5 +1,4 @@
 import { defaults, type Settings } from './settings';
-import type { PageStatus } from './engine';
 import { popupLocale, popupStrings, type InterfaceLanguage, type PopupStrings } from './popup-strings';
 import { hasReachedService, serviceHost, serviceState, START_COMMAND, type Health, type ServiceState } from './service-state';
 
@@ -28,7 +27,6 @@ const error = element('error');
 const connection = element('connection');
 const service = element<HTMLButtonElement>('service');
 const serviceMenu = element('service-menu');
-const status = element('status');
 const offline = element('service-offline');
 const stoppedStatus = element('stopped-status');
 const retry = element<HTMLButtonElement>('retry');
@@ -48,17 +46,6 @@ async function send(message: Record<string, unknown>): Promise<any> {
   const reply = await chrome.runtime.sendMessage(message);
   if (reply?.error) throw new Error(reply.error);
   return reply;
-}
-async function updateStatus(): Promise<void> {
-  if (tabId === undefined) return;
-  const value = await send({ type: 'oit:tab-status', tabId }) as PageStatus;
-  status.textContent = value.state === 'idle' ? '' : [
-    t.counts(value.translated, value.total),
-    value.skipped ? t.skipped(value.skipped) : '',
-    value.failed ? t.failed(value.failed) : '',
-    value.state === 'waiting' ? t.scroll : value.pending ? t.pending(value.pending) : '',
-    value.error ?? '',
-  ].filter(Boolean).join(' · ');
 }
 
 const serviceName = (kind?: string) => kind ? t.services[kind] ?? kind : t.localServer;
@@ -106,7 +93,7 @@ async function action(task: () => Promise<unknown>): Promise<void> {
   error.textContent = '';
   actionPending = true;
   updateTranslate();
-  try { await task(); await updateStatus(); }
+  try { await task(); }
   catch (cause) { error.textContent = cause instanceof Error ? cause.message : t.requestFailed; }
   finally { actionPending = false; updateTranslate(); }
 }
@@ -167,7 +154,6 @@ function setLanguage(next: InterfaceLanguage, save: boolean): void {
   applyStrings(next);
   if (lastState) render(lastState, lastHealth);
   closeServiceMenu();
-  void updateStatus().catch(() => {});
   if (save) void Promise.resolve(globalThis.chrome?.storage?.local?.set?.({ [LANGUAGE_KEY]: next })).catch(() => {});
 }
 let languageChosen = false;
@@ -217,7 +203,7 @@ retry.addEventListener('click', () => { void (async () => {
   try {
     const state = await updateConnection();
     if (state === 'stopped' || state === 'not-set-up') stoppedStatus.textContent = t.stillStopped(host);
-    else { await updateStatus().catch(() => {}); await updateLauncher().catch(() => {}); }
+    else await updateLauncher().catch(() => {});
   } finally {
     retry.disabled = false;
     retry.textContent = t.retry;
@@ -246,8 +232,6 @@ void (async () => {
   if (![...language.options].some(option => option.value === settings.targetLanguage)) language.add(new Option(settings.targetLanguage, settings.targetLanguage));
   language.value = settings.targetLanguage;
   await updateConnection();
-  await updateStatus().catch(() => {});
   await updateLauncher().catch(() => {});
-  setInterval(() => { void updateStatus().catch(() => {}); }, 1200);
   setInterval(() => { void updateConnection(); }, 3000);
 })().catch(cause => { error.textContent = String(cause); });

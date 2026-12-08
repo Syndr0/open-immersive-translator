@@ -3,13 +3,18 @@ import type { LocalApi } from './api.ts';
 
 export const MAX_BYTES = 25 * 1024 * 1024;
 export const SUPPORTED = /\.(pdf|txt|md|markdown|html?|docx)$/i;
+/** Files translated at once. More would mostly wait on the same provider and parser. */
+export const PARALLEL_FILES = 3;
 
 export interface Job {
   key: number;
   name: string;
-  status: 'uploading' | 'translating' | 'done' | 'failed';
+  /** `waiting` until one of the parallel slots is free. */
+  status: 'waiting' | 'uploading' | 'translating' | 'done' | 'failed';
   completed: number;
   total: number;
+  /** Share done, 0–1, as the service reports it; it never goes back. */
+  progress?: number;
   documentId?: string;
   targetLanguage: string;
   error?: string;
@@ -27,22 +32,28 @@ export interface FileSource {
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+const unfinished = (job: Job) => job.status === 'waiting' || job.status === 'uploading' || job.status === 'translating';
+const share = (job: Job) => unfinished(job) ? job.progress ?? (job.total ? job.completed / job.total : 0) : 1;
+
 /**
  * Files dropped on the menu-bar icon: each is uploaded, translated with the service and model
- * chosen in the app, and reported when done. Files run one after another, so a batch does not
- * flood the provider.
+ * chosen in the app, and reported when done. A few files run at once, so one file's reading
+ * overlaps another's translation; the service still caps requests to the provider overall.
  */
 export class TranslationQueue {
   readonly jobs: Job[] = [];
   private next = 1;
-  private running = false;
+  private workers = 0;
+  /** The first job of the files added since the queue was last idle. */
+  private batchStart = 1;
   private pending: Array<{ job: Job; path: string }> = [];
 
-  constructor(private api: LocalApi, private files: FileSource, private events: QueueEvents, private pollMs = 1_000) {}
+  constructor(private api: LocalApi, private files: FileSource, private events: QueueEvents, private pollMs = 1_000, private parallel = PARALLEL_FILES) {}
 
   add(paths: string[], targetLanguage: string): Job[] {
+    if (!this.active) this.batchStart = this.next;
     const added = paths.map(path => {
-      const job: Job = { key: this.next++, name: basename(path), status: 'uploading', completed: 0, total: 0, targetLanguage };
+      const job: Job = { key: this.next++, name: basename(path), status: 'waiting', completed: 0, total: 0, targetLanguage };
       this.jobs.push(job);
       this.pending.push({ job, path });
       return job;
@@ -52,14 +63,16 @@ export class TranslationQueue {
     return added;
   }
 
-  get active(): boolean { return this.jobs.some(job => job.status === 'uploading' || job.status === 'translating'); }
+  get active(): boolean { return this.jobs.some(unfinished); }
 
-  /** Overall progress of unfinished files, 0–1, for the menu-bar title. */
+  /**
+   * Overall progress, 0–1, for the menu-bar title: the files added since the queue was last
+   * idle, each counted equally, finished ones as whole. A file finishing does not pull it back.
+   */
   get progress(): number | undefined {
-    const unfinished = this.jobs.filter(job => job.status === 'uploading' || job.status === 'translating');
-    if (!unfinished.length) return undefined;
-    const total = unfinished.reduce((sum, job) => sum + (job.total || 1), 0);
-    return unfinished.reduce((sum, job) => sum + (job.total ? job.completed : 0), 0) / total;
+    if (!this.active) return undefined;
+    const batch = this.jobs.filter(job => job.key >= this.batchStart);
+    return batch.reduce((sum, job) => sum + share(job), 0) / batch.length;
   }
 
   clearFinished(): void {
@@ -68,11 +81,13 @@ export class TranslationQueue {
   }
 
   private async drain(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    try {
-      for (let item = this.pending.shift(); item; item = this.pending.shift()) await this.run(item.job, item.path);
-    } finally { this.running = false; }
+    while (this.workers < this.parallel && this.pending.length) {
+      this.workers++;
+      void (async () => {
+        try { for (let item = this.pending.shift(); item; item = this.pending.shift()) await this.run(item.job, item.path); }
+        finally { this.workers--; }
+      })();
+    }
   }
 
   private fail(job: Job, message: string): void {
@@ -82,6 +97,8 @@ export class TranslationQueue {
 
   private async run(job: Job, path: string): Promise<void> {
     try {
+      job.status = 'uploading';
+      this.events.changed();
       if (!SUPPORTED.test(path)) { this.fail(job, 'unsupported'); return; }
       if (await this.files.size(path) > MAX_BYTES) { this.fail(job, 'too-large'); return; }
       const { document } = await this.api.upload(job.name, await this.files.read(path));
@@ -92,6 +109,8 @@ export class TranslationQueue {
       for (;;) {
         const status = await this.api.job(jobId);
         job.completed = status.completed; job.total = status.total;
+        const progress = status.progress ?? (status.total ? status.completed / status.total : undefined);
+        if (progress !== undefined) job.progress = Math.max(job.progress ?? 0, progress);
         if (status.status === 'completed') { job.status = 'done'; this.events.changed(); this.events.finished(job); return; }
         if (status.status === 'failed' || status.status === 'cancelled') { this.fail(job, status.error || status.status); return; }
         this.events.changed();

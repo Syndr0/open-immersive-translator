@@ -95,8 +95,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .primary:hover:not(:disabled) { background: var(--oit-primary-hover); }
 .secondary { width: 100%; margin-top: 8px; border: 1px solid var(--oit-border-strong); }
 .secondary:hover:not(:disabled) { background: var(--oit-hover); }
-.status { margin: 12px 0 0; color: var(--oit-muted); font-size: 13px; }
-.status:empty, .error:empty { display: none; }
+.error:empty { display: none; }
 .error { margin: 8px 0 0; color: var(--oit-danger); font-size: 13px; overflow-wrap: anywhere; }
 .links { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--oit-border); }
 .links #show-launcher { flex-basis: 100%; margin: -4px -8px 0; justify-content: flex-start; text-align: left; }

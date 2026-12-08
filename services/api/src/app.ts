@@ -31,6 +31,21 @@ const MAX_JOBS = 1000;
 /** How often a translation waiting for more pages of a PDF checks for them. */
 const PAGE_WAIT_MS = 500;
 
+/**
+ * Blocks a document still being read is expected to have on the pages not read yet,
+ * from the blocks per page so far. A translation that starts while a PDF is read
+ * counts them, so its progress does not near 100% after the first pages.
+ */
+export function unreadEstimate(document: SourceDocument): number {
+  if (!document.parsing) return 0;
+  const { pages, total } = document.parsing;
+  return Math.round(document.blocks.filter(isTranslatable).length * Math.max(0, total - pages) / Math.max(1, pages));
+}
+/** Moves `progress` forward only, and keeps it short of 1 until the job completes. */
+function advance(job: TranslationJob): void {
+  job.progress = Math.max(job.progress ?? 0, job.total ? Math.min(0.99, job.completed / job.total) : 0);
+}
+
 export async function createApp(options: { dataDir?: string; provider?: Provider; env?: NodeJS.ProcessEnv } = {}) {
   const env = options.env || process.env;
   const store = new Store(options.dataDir || resolve(repoRoot, env.DATA_DIR || '.data'));
@@ -172,10 +187,12 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         if (controller.signal.aborted || job.status !== 'running') return;
         job.result = snapshot;
         job.completed = snapshot.results.length + snapshot.errors.length;
+        advance(job);
       });
       controller.signal.throwIfAborted();
       job.result = result;
       job.completed = input.segments.length;
+      job.progress = 1;
       job.status = 'completed';
     })().catch(error => {
       if (controller.signal.aborted) job.status = 'cancelled';
@@ -262,7 +279,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     activeTranslations.get(translationKey)?.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
     generations.set(translationKey, generation);
-    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length };
+    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length + unreadEstimate(record.document), progress: 0 };
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     activeTranslations.set(translationKey, controller);
@@ -293,7 +310,8 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         // While pages are still coming, the last block may continue on the next page.
         const ready = document.parsing ? translatable.slice(0, -1) : translatable;
         const pending = ready.filter(block => sent.get(block.id) !== block.text);
-        job.total = done + pending.length + translatable.length - ready.length;
+        job.total = done + pending.length + translatable.length - ready.length + unreadEstimate(document);
+        advance(job);
         if (!pending.length) {
           if (!document.parsing) break;
           await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
@@ -314,6 +332,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
               if (text !== undefined) units[block.id] = text;
             }
             job.completed = before + settled.size;
+            advance(job);
             // Saves run one after another, so an older batch never lands after a newer one.
             saving = saving.then(() => commit(units));
             return saving;
@@ -331,12 +350,14 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
           failures.push(...result.errors.map(item => item.message));
           done += batch.length;
           job.completed = done;
+          advance(job);
         }
         const current = await store.load(record.document.id);
         if (!current) throw new Error('Document was deleted');
         document = current.document;
       }
       if (failures.length) throw new Error(`${failures.length} segments could not be translated. Completed translations were saved. ${failures[0]}`);
+      job.progress = 1;
       job.status = 'completed';
     })().catch(error => {
       if (controller.signal.aborted) job.status = 'cancelled';

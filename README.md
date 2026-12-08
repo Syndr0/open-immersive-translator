@@ -46,7 +46,7 @@ With paper layout set up, papers keep their figures, tables, formulas, footnotes
 
 ### Drop files on the menu bar
 
-On a Mac, the menu-bar panel takes documents dropped on it or on its icon, shows how far along each one is, and opens the translation when it is ready. The target language and the translation service are right there in the panel.
+On a Mac, the menu-bar panel takes documents dropped on it or on its icon, shows how far along each one is, and notifies you when its translation is ready. The target language and the translation service are right there in the panel.
 
 <p align="center">
   <img src="docs/images/menu-bar.png" width="600" alt="The menu-bar panel with the target language, a drop area, one finished document, one being translated and the translation service">

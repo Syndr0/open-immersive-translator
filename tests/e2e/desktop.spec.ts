@@ -10,6 +10,8 @@ type Hook = {
   menu(): Array<{ label?: string; enabled?: boolean; submenu?: Array<{ label?: string; checked?: boolean }> }>;
   title(): string | undefined;
   url(): string | undefined;
+  notifications(): Array<{ title: string; body: string }>;
+  clickNotification(index: number): void;
   togglePanel(): void;
   panelUrl(): string | undefined;
 };
@@ -45,8 +47,14 @@ test('the desktop app shows the reader, translates a file dropped on the menu-ba
     expect(items.map(item => item.label)).toEqual(expect.arrayContaining(['Translate a File…', 'Or drop files on this icon', 'Translate Into', 'Service', 'Model', 'Open Documents', 'Quit']));
     expect(items.find(item => item.label === 'Service')!.submenu!.map(item => item.label)).toContain('Microsoft Translator (free)');
 
-    // A dropped file is uploaded, translated with the chosen service, then opened in the window.
+    // A dropped file is uploaded and translated with the chosen service; a notification says
+    // so, and the window stays where it was until the notification is clicked.
     await app.evaluate((_electron, path) => globalThis.__oitDesktop!.translate([path]), file);
+    await expect.poll(async () => (await menu()).some(item => item.label === 'menu-bar-drop.md  Done')).toBe(true);
+    expect(await app.evaluate(() => globalThis.__oitDesktop!.notifications())).toEqual([{ title: 'Translated', body: 'menu-bar-drop.md' }]);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(await app.evaluate(() => globalThis.__oitDesktop!.url() ?? '')).not.toContain('?document=');
+    await app.evaluate(() => globalThis.__oitDesktop!.clickNotification(0));
     await expect.poll(() => app.evaluate(() => globalThis.__oitDesktop!.url() ?? '')).toContain('?document=');
     await expect(window.getByRole('heading', { name: 'menu-bar-drop.md', level: 1 })).toBeVisible();
     await expect(window.locator('.translated-content').first()).toContainText('[Demo · zh-Hans]');
@@ -87,10 +95,14 @@ test('the menu-bar panel takes documents, shows their progress, and chooses the 
     await expect(panel.locator('#service-model')).toHaveText('fixture-only');
     await expect(panel.locator('#language')).toHaveValue('zh-Hans');
 
-    // A file handed over by the panel is translated, listed with its progress, and opens.
+    // A file handed over by the panel is translated and listed with its progress; it opens
+    // from its row, not by itself.
     await panel.evaluate(path => (window as unknown as { oit: { translatePaths(paths: string[]): Promise<void> } }).oit.translatePaths([path]), file);
     const row = panel.locator('.job.done', { hasText: 'panel-drop.md' });
     await expect(row).toContainText('Open');
+    expect(await app.evaluate(() => globalThis.__oitDesktop!.notifications())).toEqual([{ title: 'Translated', body: 'panel-drop.md' }]);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(window.url()).not.toContain('?document=');
     await row.click();
     await expect(window.getByRole('heading', { name: 'panel-drop.md', level: 1 })).toBeVisible();
     await expect(window.locator('.translated-content').first()).toContainText('[Demo · zh-Hans]');

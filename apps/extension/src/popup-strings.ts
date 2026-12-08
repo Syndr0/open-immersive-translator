@@ -16,9 +16,6 @@ const STRINGS = {
     retry: 'Retry connection', retrying: 'Checking…',
     stillStopped: (host: string) => `Still not reachable at ${host}. Start the service, then retry.`,
     setupGuide: 'First time? Follow the setup guide ↗',
-    counts: (translated: number, total: number) => `${translated} of ${total} paragraphs translated`,
-    skipped: (n: number) => `${n} unchanged`, failed: (n: number) => `${n} unavailable`, pending: (n: number) => `${n} remaining`,
-    scroll: 'Ready. Scroll to translate more.',
     noTab: 'Open a regular website tab first.', requestFailed: 'The request failed.',
   },
   zh: {
@@ -36,9 +33,6 @@ const STRINGS = {
     retry: '重新连接', retrying: '正在检查…',
     stillStopped: (host: string) => `仍无法连接 ${host}。请先启动服务，再重新连接。`,
     setupGuide: '第一次使用？查看安装指南 ↗',
-    counts: (translated: number, total: number) => `已翻译 ${translated}/${total} 段`,
-    skipped: (n: number) => `${n} 段无需翻译`, failed: (n: number) => `${n} 段失败`, pending: (n: number) => `${n} 段待翻译`,
-    scroll: '已就绪，滚动页面以翻译更多内容。',
     noTab: '请先打开一个普通网页标签页。', requestFailed: '请求失败。',
   },
 };

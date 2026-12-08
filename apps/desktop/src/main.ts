@@ -53,18 +53,24 @@ function saveSettings() {
 
 const queue = new TranslationQueue(api, { size: async path => (await stat(path)).size, read: path => readFile(path) }, {
   changed: () => refresh(),
+  // A finished file only says so; the notification, or the file in the panel, opens it.
   finished: job => {
-    if (job.status === 'done') {
-      notify(strings.translated, job.name, () => openJob(job));
-      openJob(job);
-    } else notify(strings.translationFailed, `${job.name}: ${job.error === 'unsupported' ? strings.unsupported : job.error === 'too-large' ? strings.tooLarge : job.error}`);
+    if (job.status === 'done') notify(strings.translated, job.name, () => openJob(job));
+    else notify(strings.translationFailed, `${job.name}: ${job.error === 'unsupported' ? strings.unsupported : job.error === 'too-large' ? strings.tooLarge : job.error}`);
   },
 });
 
+// Tests see the notifications here instead of on screen, and can click them.
+const notified: Array<{ title: string; body: string; click?: () => void }> = [];
+// Kept until clicked or closed: a notification that is garbage-collected no longer reports a click.
+const shown = new Set<Notification>();
 function notify(title: string, body: string, click?: () => void) {
-  if (TESTING || !Notification.isSupported()) return;
+  if (TESTING) { notified.push({ title, body, click }); return; }
+  if (!Notification.isSupported()) return;
   const notification = new Notification({ title, body, silent: true });
-  if (click) notification.on('click', click);
+  shown.add(notification);
+  notification.on('close', () => shown.delete(notification));
+  notification.on('click', () => { shown.delete(notification); click?.(); });
   notification.show();
 }
 
@@ -251,6 +257,8 @@ if (TESTING) Object.assign(globalThis, {
     panelUrl: () => panel?.webContents.getURL(),
     title: () => tray?.getTitle(),
     url: () => window?.webContents.getURL(),
+    notifications: () => notified.map(({ title, body }) => ({ title, body })),
+    clickNotification: (index: number) => notified[index]?.click?.(),
   },
 });
 

@@ -16,7 +16,8 @@ function metadata(document: SourceDocument) {
     warnings: document.warnings.slice(0, 50).map(value => value.slice(0, 2000)) };
 }
 function jobSummary(job: TranslationJob) {
-  return { id: job.id, status: job.status, completed: job.completed, total: job.total, ...(job.error ? { error: job.error } : {}) };
+  return { id: job.id, status: job.status, completed: job.completed, total: job.total,
+    ...(job.progress !== undefined ? { progress: job.progress } : {}), ...(job.error ? { error: job.error } : {}) };
 }
 
 export class AgentService {
