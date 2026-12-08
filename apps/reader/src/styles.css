@@ -142,7 +142,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .message > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .message.error { color: var(--danger); }
 .message.error .icon-button { color: var(--text); }
-.message.success > svg { color: var(--success); }
 .message .text-button { color: var(--text); }
 
 /* Empty and loading states */
@@ -163,9 +162,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .translation-progress { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
 .progress-track { flex: 1; height: 2px; overflow: hidden; border-radius: 2px; background: var(--border); }
 .progress-track > div { height: 100%; min-width: 2px; background: var(--text); transition: width .3s; }
-.document-warnings { padding: 12px 16px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 14px; }
-.document-warnings summary { cursor: pointer; }
-.document-warnings ul { margin: 8px 0 0; padding-left: 20px; line-height: 1.6; }
 
 .reading-layout { display: flex; }
 /* Full screen shows the document alone; its toolbar stays at the top so full screen can be left. */
@@ -221,7 +217,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .block-figure { margin: 32px 0 12px; text-align: center; }
 .figure-image { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 8px; background: #fff; }
 .formula-image { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 6px; background: #fff; }
-.formula-note { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 14px; }
 .math-display { display: block; margin: 8px 0; overflow-x: auto; overflow-y: hidden; text-align: center; }
 .block-formula { margin: 20px 0; }
 .math-inline { white-space: nowrap; }
@@ -308,7 +303,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 @media print {
   @page { size: A4; margin: 18mm 17mm; }
   :root, body, .app-shell, .main-workspace, .workspace-content, .reader-card, .reading-layout, .paper { display: block !important; width: 100% !important; max-width: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; background: white !important; color: black !important; }
-  .sidebar, .sidebar-scrim, .topbar, .message, .translation-toolbar, .translation-progress, .document-warnings, .original-preview, .modal-backdrop, .edit-block-button, .edit-actions { display: none !important; }
+  .sidebar, .sidebar-scrim, .topbar, .message, .translation-toolbar, .translation-progress, .original-preview, .modal-backdrop, .edit-block-button, .edit-actions { display: none !important; }
   .print-title { display: block; margin-bottom: 9mm; padding-bottom: 8mm; border-bottom: 1px solid #ccc; }
   .print-title h1 { margin: 0 0 3mm; font-size: 20pt; overflow-wrap: anywhere; }
   .print-title p { font-size: 8pt; color: #555; }

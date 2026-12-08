@@ -72,7 +72,9 @@ test('changing interface language preserves document, target, translations and a
   const translate = page.getByRole('button', { name: 'Translate document', exact: true });
   await expect(translate).toBeEnabled();
   await translate.click();
-  await expect(page.getByText('Translation complete. You can edit any translated paragraph before exporting.', { exact: true })).toBeVisible();
+  // Translation has finished once Download is available; nothing announces it.
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeEnabled();
+  await expect(page.locator('.message[role="status"]')).toHaveCount(0);
   await expect(page.locator('.translated-content')).toHaveCount(3);
   const originalSource = await page.locator('.source-content').allTextContents();
   const originalTranslations = await page.locator('.translated-content').allTextContents();
