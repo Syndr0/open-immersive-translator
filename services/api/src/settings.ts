@@ -4,7 +4,13 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /** Services a user can pick in the app. `demo` stays environment-only, for tests. */
-export const PROVIDER_KINDS = ['google-free', 'google', 'ollama', 'compatible', 'codex'] as const;
+export const PROVIDER_KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex'] as const;
+
+/** Services that were replaced: a saved or configured old name means its successor. */
+const RENAMED: Record<string, string> = { 'google-free': 'microsoft-free' };
+export function currentKind(kind: string | undefined): string | undefined {
+  return kind && Object.hasOwn(RENAMED, kind) ? RENAMED[kind] : kind;
+}
 
 export interface ProviderSettings {
   kind: string;
@@ -44,7 +50,7 @@ export type ProviderInput = z.infer<typeof providerInput>;
 /** Mirrors the defaults the provider factories apply to an empty environment. */
 export function settingsFromEnv(env: NodeJS.ProcessEnv): ProviderSettings {
   return {
-    kind: env.TRANSLATION_PROVIDER || 'ollama',
+    kind: currentKind(env.TRANSLATION_PROVIDER) || 'ollama',
     ollama: { baseUrl: env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434', model: env.OLLAMA_MODEL || 'qwen3.5:2b' },
     compatible: { baseUrl: env.COMPATIBLE_BASE_URL || 'http://127.0.0.1:1234/v1', model: env.COMPATIBLE_MODEL || 'local-model', apiKey: env.COMPATIBLE_API_KEY?.trim() || '' },
     google: { apiKey: env.GOOGLE_TRANSLATE_API_KEY?.trim() || '' },
@@ -81,7 +87,7 @@ export function mergeProviderSettings(current: ProviderSettings, input: Provider
   return next;
 }
 
-/** The saved model of a service; Google has none to choose. */
+/** The saved model of a service; Google and free Microsoft have none to choose. */
 export function modelOf(settings: ProviderSettings, kind: string): string {
   return kind === 'ollama' ? settings.ollama.model : kind === 'compatible' ? settings.compatible.model : kind === 'codex' ? settings.codex.model : '';
 }
@@ -111,7 +117,7 @@ export class SettingsFile {
   async load(): Promise<ProviderSettings | undefined> {
     try {
       const parsed = stored.safeParse((JSON.parse(await readFile(this.path, 'utf8')) as { provider?: unknown }).provider);
-      return parsed.success ? parsed.data : undefined;
+      return parsed.success ? { ...parsed.data, kind: currentKind(parsed.data.kind)! } : undefined;
     } catch { return undefined; }
   }
   async save(provider: ProviderSettings | undefined): Promise<void> {

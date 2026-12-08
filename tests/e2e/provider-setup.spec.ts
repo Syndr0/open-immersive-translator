@@ -66,7 +66,7 @@ test('a missing Google API key leaves document import available and translation 
   await expect(dialog.getByLabel('API key')).toHaveAttribute('placeholder', '');
 });
 
-test('the free Google service is identified as unofficial next to a configured Codex service', async ({ page }) => {
+test('the free Microsoft service explains itself next to a configured Codex service', async ({ page }) => {
   await pretendService(page, { kind: 'codex', model: 'gpt-6.1-sol', configured: true });
   await page.goto('/');
   await expect(page.locator('.provider-card')).toContainText('Codex translation');
@@ -77,8 +77,8 @@ test('the free Google service is identified as unofficial next to a configured C
   await expect(dialog.getByRole('radio', { name: /Codex translation/ })).toBeChecked();
   await expect(dialog.getByLabel('Model', { exact: true })).toHaveValue('gpt-6.1-sol');
   await expect(dialog).toContainText('Uses the Codex CLI already signed in on this computer.');
-  await dialog.getByRole('radio', { name: /Google Translate \(free web\)/ }).check();
-  await expect(dialog).toContainText('No key needed. Text goes to an unofficial Google endpoint that may be throttled.');
+  await dialog.getByRole('radio', { name: /Microsoft Translator \(free\)/ }).check();
+  await expect(dialog).toContainText('No key needed. Fast, and works everywhere.');
   await expect(dialog.locator('.field')).toHaveCount(0);
 
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
@@ -86,8 +86,8 @@ test('the free Google service is identified as unofficial next to a configured C
   await expect(page.locator('.provider-card')).toContainText('Codex 翻译');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
-  await page.getByRole('dialog').getByRole('radio', { name: /Google 翻译（免费网页接口）/ }).check();
-  await expect(page.getByRole('dialog')).toContainText('非官方接口');
+  await page.getByRole('dialog').getByRole('radio', { name: /微软翻译（免费）/ }).check();
+  await expect(page.getByRole('dialog')).toContainText('各地都能使用');
 });
 
 test('switching service in the app takes effect at once, survives a reload, and hides the key', async ({ page }) => {
@@ -162,9 +162,9 @@ test('the sidebar menu switches to another service that is set up, without openi
   await page.locator('.provider-card').click();
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitemradio', { name: /Google Cloud Translation/ })).toHaveCount(0);
-  await menu.getByRole('menuitemradio', { name: /Google Translate \(free web\)/ }).click();
+  await menu.getByRole('menuitemradio', { name: /Microsoft Translator \(free\)/ }).click();
   await expect(menu).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.locator('.provider-card')).toContainText('Google Translate (free web)');
+  await expect(page.locator('.provider-card')).toContainText('Microsoft Translator (free)');
   await expect(page.getByText('Demo mode is active.')).toHaveCount(0);
 });

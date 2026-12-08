@@ -27,7 +27,7 @@ async function openPopupFixture(page: Page, health: PopupHealth, reachedBefore =
           if (fixture.failAction === message.type) return { error: 'The local service is unavailable for this action.' };
           if (message.type === 'oit:health') {
             if (fixture.health === 'offline') return { error: 'The local service is unavailable' };
-            return { ok: fixture.health !== 'invalid', provider: { kind: 'google-free', model: 'web-unofficial', configured: fixture.health !== 'unconfigured' } };
+            return { ok: fixture.health !== 'invalid', provider: { kind: 'microsoft-free', model: '', configured: fixture.health !== 'unconfigured' } };
           }
           if (message.type === 'oit:settings') return { backendUrl: 'http://127.0.0.1:8787', readerUrl: 'http://127.0.0.1:8787', targetLanguage: 'zh-Hans', sourceLanguage: 'auto', theme: 'subtle' };
           if (message.type === 'oit:tab-status') return fixture.pageStatus || { state: 'idle', total: 0, translated: 0, failed: 0, pending: 0 };
@@ -61,7 +61,7 @@ test('built popup automatically recovers offline to healthy and disables transla
   await expect(translate).toBeDisabled();
 
   await setPopupHealth(page, 'healthy');
-  await expect(connection).toContainText('Google Translate (free web)');
+  await expect(connection).toContainText('Microsoft Translator (free)');
   await expect(connection).toHaveClass(/\bok\b/);
   await expect(translate).toBeEnabled();
 

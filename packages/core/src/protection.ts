@@ -21,14 +21,21 @@ export function restore(text: string, protectedText: ProtectedText): string {
   return text.replace(TOKEN, token => protectedText.values[Number(token.slice(5, -1))]!);
 }
 
-/** Split at natural boundaries, never through a protected identity or surrogate pair. */
+const SENTENCE_ENDS = ['. ', '? ', '! ', '; ', '.\n', '。', '！', '？', '；'];
+
+/**
+ * Split at natural boundaries, never through a protected identity or surrogate pair. A part
+ * ends with a sentence when one ends past the middle of the budget, so each part is
+ * translated as whole sentences; otherwise it ends at a line break or a space.
+ */
 export function splitText(text: string, maximum = 3500): string[] {
   const parts: string[] = [];
   let rest = text;
   while (rest.length > maximum) {
     let cut = maximum;
     const window = rest.slice(0, maximum);
-    const natural = Math.max(window.lastIndexOf('\n'), window.lastIndexOf('. '), window.lastIndexOf(' '));
+    const sentence = Math.max(...SENTENCE_ENDS.map(mark => { const at = window.lastIndexOf(mark); return at < 0 ? -1 : at + mark.length - 1; }));
+    const natural = sentence > maximum / 2 ? sentence : Math.max(window.lastIndexOf('\n'), window.lastIndexOf(' '));
     if (natural > maximum / 2) cut = natural + 1;
     const open = rest.lastIndexOf('⟪', cut - 1), close = rest.lastIndexOf('⟫', cut - 1);
     if (open > close) cut = open;

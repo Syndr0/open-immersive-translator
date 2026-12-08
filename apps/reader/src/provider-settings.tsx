@@ -4,7 +4,7 @@ import { type Health, jsonOptions, request } from './api';
 import { type TranslationKey, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { SERVICE_NAMES } from './service-names';
 
-const KINDS = ['google-free', 'google', 'ollama', 'compatible', 'codex'] as const;
+const KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex'] as const;
 type Kind = typeof KINDS[number];
 interface SettingsResponse {
   active: Health['provider'];
@@ -19,7 +19,7 @@ interface SettingsResponse {
 type TestResult = { ok: true; text: string } | { ok: false; error: string };
 
 const HINTS: Record<Kind, TranslationKey> = {
-  'google-free': 'hintGoogleFree', google: 'hintGoogle', ollama: 'hintOllama', compatible: 'hintCompatible', codex: 'hintCodex',
+  'microsoft-free': 'hintMicrosoftFree', google: 'hintGoogle', ollama: 'hintOllama', compatible: 'hintCompatible', codex: 'hintCodex',
 };
 const isKind = (value: string): value is Kind => (KINDS as readonly string[]).includes(value);
 

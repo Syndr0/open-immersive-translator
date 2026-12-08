@@ -18,6 +18,27 @@ test('long strings split losslessly without cutting protected IDs or Unicode pai
   assert.equal(parts.filter(part => part.includes('⟪OIT_123⟫')).length, 1);
 });
 
+test('long text splits at the end of a sentence when one ends past the middle of the budget', () => {
+  const source = 'The first sentence is short. The second sentence keeps going for quite a while';
+  assert.deepEqual(splitText(source, 50), ['The first sentence is short. ', 'The second sentence keeps going for quite a while']);
+  assert.deepEqual(splitText('第一句话写得稍微长一点。第二句话短一些。', 16), ['第一句话写得稍微长一点。', '第二句话短一些。']);
+  // With no sentence end past the middle, it falls back to a space.
+  assert.deepEqual(splitText('one two three four five six seven eight nine ten', 20).join(''), 'one two three four five six seven eight nine ten');
+});
+
+test('the parts of a long block are rejoined with a space where the source had one, except in Chinese and Japanese', async () => {
+  const provider: Provider = { kind: 'fixture', model: 'v1', configured: true, batch: { maxSegments: 1, maxCharacters: 40 },
+    // Like a real translator, it drops the space at the end of each part.
+    async translate(segments) { return segments.map(segment => ({ id: segment.id, text: segment.text.trim().toUpperCase() })); } };
+  const text = 'The first sentence is here. The second one follows it.';
+  const french = await new TranslationBroker(provider).translate({ segments: [{ id: 'a', text }], targetLanguage: 'fr' });
+  assert.equal(french.results[0]?.text, 'THE FIRST SENTENCE IS HERE. THE SECOND ONE FOLLOWS IT.');
+  const chinese = await new TranslationBroker(provider).translate({ segments: [{ id: 'a', text }], targetLanguage: 'zh-Hans' });
+  assert.equal(chinese.results[0]?.text, 'THE FIRST SENTENCE IS HERE.THE SECOND ONE FOLLOWS IT.');
+  const thai = await new TranslationBroker(provider).translate({ segments: [{ id: 'a', text }], targetLanguage: 'th' });
+  assert.equal(thai.results[0]?.text, 'THE FIRST SENTENCE IS HERE. THE SECOND ONE FOLLOWS IT.');
+});
+
 test('cache is keyed by target language and provider output is associated with original IDs', async () => {
   let calls = 0;
   const provider: Provider = { kind: 'fixture', model: 'v1', configured: true,
@@ -53,6 +74,17 @@ test('concurrency permits are released after errors and cancellation does not co
   assert.equal(peak, 2); assert.equal(result.results.length, 2); assert.equal(result.errors.length, 1);
   const controller = new AbortController(); controller.abort(new Error('cancelled'));
   assert.match((await broker.translate({ segments: [{ id: 'last', text: 'late' }], targetLanguage: 'fr' }, controller.signal)).errors[0]!.message, /cancelled/);
+});
+
+test('a provider runs as many requests at once as it declares, up to 16', async () => {
+  for (const [declared, expected] of [[12, 12], [99, 16]] as const) {
+    let running = 0, peak = 0;
+    const provider: Provider = { kind: 'fixture', model: 'v1', configured: true, concurrency: declared, batch: { maxSegments: 1, maxCharacters: 100 },
+      async translate(segments) { running++; peak = Math.max(peak, running); await new Promise(resolve => setTimeout(resolve, 5)); running--; return segments; } };
+    const segments = Array.from({ length: 40 }, (_, index) => ({ id: String(index), text: `Paragraph ${index}.` }));
+    const result = await new TranslationBroker(provider).translate({ segments, targetLanguage: 'fr' });
+    assert.equal(result.results.length, 40); assert.equal(peak, expected);
+  }
 });
 
 test('duplicate text shares work within a request without merging segment identities', async () => {

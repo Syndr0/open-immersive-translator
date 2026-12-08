@@ -54,7 +54,7 @@ On a Mac, the menu-bar panel takes documents dropped on it or on its icon, shows
 
 ### Your choice of translation service
 
-- **Google Translate**, free and ready to use
+- **Microsoft Translator**, free and ready to use
 - **Google Cloud Translation**
 - **Any OpenAI-compatible API**, such as DeepSeek or OpenAI
 - **Local models** through Ollama

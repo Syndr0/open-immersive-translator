@@ -223,7 +223,8 @@ export class PageTranslator {
         this.failParagraph(record, 'This paragraph is too long. Split it into smaller blocks.');
         continue;
       }
-      if (selected.length && (selected.length >= 32 || size + record.source.text.length > 24000)) break;
+      // One request carries a screenful; the server spreads it across parallel provider calls.
+      if (selected.length && (selected.length >= 64 || size + record.source.text.length > 48000)) break;
       record.status = 'pending'; selected.push(record); size += record.source.text.length;
       const pending = this.wrapper(record);
       pending.setAttribute('data-oit-pending', 'true'); pending.setAttribute('aria-busy', 'true');
