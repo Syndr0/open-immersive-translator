@@ -57,8 +57,11 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env): Provider 
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Provider base URL must be HTTP(S) without embedded credentials');
   const model = kind === 'ollama' ? env.OLLAMA_MODEL || 'qwen3.5:2b' : env.COMPATIBLE_MODEL || 'local-model';
-  // Thinking controls vary by model; only the known Qwen3.5 family gets this preference.
-  const disableThinking = kind === 'ollama' && /^qwen3\.5(?::|$)/.test(model);
+  // Thinking controls vary by service and a field a server does not know can fail the
+  // request, so only services known to accept one get it: the Qwen3.5 family on Ollama,
+  // and DeepSeek's own API, whose models think by default (its reasoner models are left as chosen).
+  const disableThinking = kind === 'ollama' ? /^qwen3\.5(?::|$)/.test(model)
+    : url.hostname === 'api.deepseek.com' && !/reasoner/i.test(model);
   const apiKey = kind === 'compatible' ? env.COMPATIBLE_API_KEY : undefined;
   // A hosted model translates many paragraphs per request and serves several requests
   // at once. A local model shares one machine, so it gets smaller batches, one at a time.
@@ -102,7 +105,7 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env): Provider 
         headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
         body: JSON.stringify(kind === 'ollama'
           ? { model, messages, stream: false, format: 'json', ...(disableThinking ? { think: false } : {}), options: { temperature: 0 } }
-          : { model, messages, stream: false, temperature: 0, response_format: { type: 'json_object' } }),
+          : { model, messages, stream: false, temperature: 0, response_format: { type: 'json_object' }, ...(disableThinking ? { thinking: { type: 'disabled' } } : {}) }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       });
     } catch (error) {

@@ -60,12 +60,40 @@ for (const { kind, name, expectedModel, modelOverride, expectedThink } of cases)
         assert.deepEqual(recorded.input.response_format, { type: 'json_object' });
         assert.equal(recorded.input.temperature, 0);
         assert.equal('think' in recorded.input, false);
+        assert.equal('thinking' in recorded.input, false);
         assert.equal('format' in recorded.input, false);
         assert.equal('options' in recorded.input, false);
       }
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 }
+
+test('DeepSeek API requests turn thinking off, except for reasoner models and other hosts', async () => {
+  const realFetch = globalThis.fetch;
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const input = JSON.parse(String(init!.body));
+    bodies.push(input);
+    const payload = JSON.parse(input.messages[1].content);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ segments: payload.segments }) } }] }), { headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    const cases = [
+      { base: 'https://api.deepseek.com/v1', model: 'deepseek-flash', thinking: { type: 'disabled' } },
+      { base: 'https://api.deepseek.com', model: 'deepseek-chat', thinking: { type: 'disabled' } },
+      { base: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner', thinking: undefined },
+      { base: 'https://openrouter.example/api/v1', model: 'deepseek-flash', thinking: undefined },
+    ];
+    const namespaces = new Set<string>();
+    for (const { base, model, thinking } of cases) {
+      const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: base, COMPATIBLE_MODEL: model });
+      await new TranslationBroker(provider).translate({ segments: [{ id: 's', text: `Hello from ${base} ${model}` }], targetLanguage: 'fr' });
+      assert.deepEqual(bodies.at(-1)!.thinking, thinking, `${base} ${model}`);
+      namespaces.add(provider.cacheNamespace!);
+    }
+    assert.equal(namespaces.size, cases.length);
+  } finally { globalThis.fetch = realFetch; }
+});
 
 /** An OpenAI-compatible stand-in that records batch sizes and how many requests overlap. */
 async function batchingService(options: { dropLastWhenLarger?: number; delayMs?: number } = {}) {
