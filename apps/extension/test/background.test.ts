@@ -9,7 +9,7 @@ import type { PageStatus } from '../src/engine';
 const bundle = (await build({ entryPoints: [fileURLToPath(new URL('../src/background.ts', import.meta.url))], bundle: true, write: false, platform: 'browser', format: 'iife' })).outputFiles[0]!.text;
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
-function background(fetcher: () => Promise<unknown> = async () => ({ ok: true, provider: { configured: true, kind: 'test' } })) {
+function background(fetcher: (url: string, init?: { method?: string; body?: string }) => Promise<unknown> = async () => ({ ok: true, provider: { configured: true, kind: 'test' } })) {
   let listener!: (message: unknown, sender: unknown, respond: (value: unknown) => void) => boolean;
   const sent: Array<{ tabId: number; message: { type: string; settings?: { backendUrl: string; targetLanguage: string } }; frameId: number }> = [];
   const injections: unknown[] = [], styles: unknown[] = [];
@@ -29,9 +29,9 @@ function background(fetcher: () => Promise<unknown> = async () => ({ ok: true, p
     },
     tabs: { async sendMessage(tabId: number, message: typeof sent[number]['message'], options: { frameId: number }) { sent.push(plain({ tabId, message, frameId: options.frameId })); return message.type === 'oit:page-status' ? frameStates.get(options.frameId) : { ok: true }; }, onRemoved: { addListener() {} } },
   };
-  runInNewContext(bundle, { chrome, URL, AbortSignal, fetch: async () => {
+  runInNewContext(bundle, { chrome, URL, AbortSignal, fetch: async (url: string, init?: { method?: string; body?: string }) => {
     fetches++;
-    const body = await fetcher();
+    const body = await fetcher(String(url), init);
     return { ok: true, json: async () => body };
   } });
   return { sent, injections, styles, session, local, frameStates, fetches: () => fetches,
@@ -138,6 +138,23 @@ test('a tab cannot use the launcher permission to send arbitrary popup commands'
   for (const type of ['oit:start-tab', 'oit:restore-tab', 'oit:save-settings', 'oit:reader', 'oit:health']) assert.match((await worker.send({ type, tabId: 999 }, sender)).error!, /only in the extension popup/);
   assert.deepEqual(worker.sent, []);
   assert.equal(worker.fetches(), 0);
+});
+
+test('the popup shows and switches the website service, which is never a CLI', async () => {
+  const requests: Array<{ url: string; body?: string }> = [];
+  const worker = background(async (url, init) => {
+    requests.push({ url, body: init?.body });
+    return url.endsWith('/api/health') ? { ok: true, provider: { configured: true, kind: 'codex' }, website: { configured: true, kind: 'microsoft-free' } } : { active: { kind: 'microsoft-free' }, services: [], models: [] };
+  });
+  const health = await worker.send({ type: 'oit:health' }, {}) as unknown as { provider: { kind: string } };
+  assert.equal(health.provider.kind, 'microsoft-free');
+  await worker.send({ type: 'oit:services' }, {});
+  assert.match(requests.at(-1)!.url, /\/api\/settings\/services\?for=website$/);
+  await worker.send({ type: 'oit:switch-service', kind: 'ollama' }, {});
+  assert.deepEqual(JSON.parse(requests.at(-1)!.body!), { kind: 'ollama', for: 'website' });
+  // A server older than the extension reports one service for everything.
+  const older = background(async () => ({ ok: true, provider: { configured: true, kind: 'ollama' } }));
+  assert.equal((await older.send({ type: 'oit:health' }, {}) as unknown as { provider: { kind: string } }).provider.kind, 'ollama');
 });
 
 test('the first valid health reply is remembered so the popup can tell "stopped" from "never set up"', async () => {

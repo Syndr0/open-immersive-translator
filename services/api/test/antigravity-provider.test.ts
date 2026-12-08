@@ -173,9 +173,10 @@ test('settings saved before Antigravity existed still load, with its default mod
   const directory = await mkdtemp(join(tmpdir(), 'oit-settings-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const old = settingsFromEnv({ TRANSLATION_PROVIDER: 'codex' }) as Partial<ReturnType<typeof settingsFromEnv>>;
-  delete old.antigravity;
+  delete old.antigravity; delete old.websiteKind;
   await writeFile(join(directory, 'settings.json'), JSON.stringify({ version: 1, provider: old }));
   const loaded = await new SettingsFile(directory).load();
   assert.equal(loaded?.kind, 'codex');
   assert.deepEqual(loaded?.antigravity, { model: 'gemini-4-hydrogen-low' });
+  assert.equal(loaded?.websiteKind, 'microsoft-free', 'websites never inherit a saved CLI');
 });

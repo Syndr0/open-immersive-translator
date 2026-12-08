@@ -77,7 +77,7 @@ Earlier versions used Google's unofficial web endpoint as the free default. A sa
 
 ### Use your existing Codex sign-in
 
-If Codex is already installed and signed in, it can handle both the document Translate button and website translation using your account's existing allowance. Set these backend values and restart the API:
+If Codex is already installed and signed in, it can translate documents using your account's existing allowance. Set these backend values and restart the API:
 
 ```dotenv
 TRANSLATION_PROVIDER=codex
@@ -87,9 +87,13 @@ CODEX_MODEL=gpt-6.1-sol
 
 Use an absolute `CODEX_CLI_PATH` if the desktop app cannot find `codex` on its PATH. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
 
+### Codex and Antigravity CLIs translate documents only
+
+Each batch through a CLI is a separate agent run of several seconds. That suits a document, but not a website, which sends many small requests as you scroll. So the extension never lists the two CLIs, and the API refuses them for website translation. When documents use a CLI, websites keep the last other service chosen (Microsoft Translator if none). Choosing a service in the extension then changes websites only; choosing a service other than a CLI in the reader or menu bar changes both.
+
 ### Use your existing Antigravity sign-in
 
-The Antigravity CLI (`agy`) can translate with the Gemini models of the account signed in to it. Install it with Google's installer, run `agy` once in a terminal to sign in, then choose **Antigravity translation** in Translation settings, or set:
+The Antigravity CLI (`agy`) can translate with the Gemini models of the account signed in to it. Install it with Google's installer, run `agy` once in a terminal to sign in, then choose **Antigravity CLI** in Translation settings, or set:
 
 ```dotenv
 TRANSLATION_PROVIDER=antigravity

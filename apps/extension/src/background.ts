@@ -24,7 +24,10 @@ async function request(path: string, init: RequestInit = {}, timeoutMs = 20_000)
 }
 
 async function health(): Promise<{ ok: true; provider: { configured: boolean; kind?: string; model?: string } }> {
-  const value = await request('/api/health', {}, 5_000) as { ok?: boolean; provider?: { configured?: boolean; kind?: string; model?: string } } | null;
+  type Service = { configured?: boolean; kind?: string; model?: string };
+  const reply = await request('/api/health', {}, 5_000) as { ok?: boolean; provider?: Service; website?: Service } | null;
+  // Websites have their own service, never a CLI; a server older than this extension has one for all.
+  const value = reply && { ...reply, provider: reply.website ?? reply.provider };
   if (value?.ok !== true || typeof value.provider?.configured !== 'boolean') {
     throw new Error('The selected service is not a working Open Immersive Translator backend. Check the translation server address in the extension settings.');
   }
@@ -122,10 +125,10 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   }
   // Switching only picks a service or a listed model already set up in the app; the
   // server refuses anything that would point text or a key somewhere new.
-  if (message.type === 'oit:services') return request('/api/settings/services', {}, 10_000);
+  if (message.type === 'oit:services') return request('/api/settings/services?for=website', {}, 10_000);
   if (message.type === 'oit:switch-service') {
     if (typeof message.kind !== 'string') throw new Error('Choose a translation service.');
-    return request('/api/settings/provider/active', { method: 'PUT', body: JSON.stringify({ kind: message.kind, ...(typeof message.model === 'string' ? { model: message.model } : {}) }) }, 15_000);
+    return request('/api/settings/provider/active', { method: 'PUT', body: JSON.stringify({ kind: message.kind, ...(typeof message.model === 'string' ? { model: message.model } : {}), for: 'website' }) }, 15_000);
   }
   if (message.type === 'oit:start-tab') return start(Number(message.tabId));
   if (message.type === 'oit:restore-tab') return restore(Number(message.tabId));

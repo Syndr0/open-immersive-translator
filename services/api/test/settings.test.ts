@@ -150,6 +150,63 @@ test('the quick switch changes between set-up services and listed models, from t
   }
 });
 
+test('websites never use a CLI: they keep the last other service while documents use Codex or Antigravity', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-website-test-`);
+  // Any executable stands in for the CLIs: nothing here translates.
+  const env = { TRANSLATION_PROVIDER: 'demo', CODEX_CLI_PATH: '/bin/echo', ANTIGRAVITY_CLI_PATH: '/bin/echo' };
+  const api = await createApp({ dataDir, env });
+  const { server, base } = await listen(api.app);
+  const extension = { Origin: `chrome-extension://${'a'.repeat(32)}` };
+  const health = () => fetch(`${base}/api/health`).then(r => r.json()) as Promise<{ provider: { kind: string }; website: { kind: string } }>;
+  const kinds = async () => { const value = await health(); return [value.provider.kind, value.website.kind]; };
+  const services = (headers = {}) => fetch(`${base}/api/settings/services`, { headers }).then(r => r.json()) as Promise<{ active: { kind: string }; services: Array<{ kind: string }> }>;
+  try {
+    await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'ollama' }));
+    assert.deepEqual(await kinds(), ['ollama', 'ollama'], 'a service that suits websites serves both');
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'codex' }));
+    assert.deepEqual(await kinds(), ['codex', 'ollama'], 'choosing a CLI changes documents only');
+
+    // The extension sees no CLI and cannot choose one; the app still lists both.
+    const forExtension = await services(extension);
+    assert.equal(forExtension.active.kind, 'ollama');
+    assert.deepEqual(forExtension.services.map(item => item.kind), ['microsoft-free', 'google', 'ollama', 'compatible']);
+    assert.ok((await services()).services.some(item => item.kind === 'antigravity'));
+    assert.equal((await services()).active.kind, 'codex');
+    for (const body of [{ kind: 'antigravity' }, { kind: 'codex', for: 'website' }]) {
+      const refused = await fetch(`${base}/api/settings/provider/active`, json('PUT', body, extension));
+      assert.equal(refused.status, 400);
+      assert.match((await refused.json()).error, /documents, not websites/);
+    }
+
+    // A website choice while documents use a CLI leaves the CLI in place.
+    const chosen = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'microsoft-free', for: 'website' }, extension)).then(r => r.json());
+    assert.equal(chosen.active.kind, 'microsoft-free');
+    assert.deepEqual(await kinds(), ['codex', 'microsoft-free']);
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'antigravity' }));
+    assert.deepEqual(await kinds(), ['antigravity', 'microsoft-free']);
+
+    // Both choices survive a restart.
+    const restarted = await createApp({ dataDir, env });
+    const again = await listen(restarted.app);
+    try {
+      const value = await fetch(`${again.base}/api/health`).then(r => r.json());
+      assert.deepEqual([value.provider.kind, value.website.kind], ['antigravity', 'microsoft-free']);
+    } finally { restarted.close(); await closeAll(again.server); }
+
+    // The extension changes only websites while documents use a CLI; the app's own choice of
+    // a service that suits websites serves both again.
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'ollama' }, extension));
+    assert.deepEqual(await kinds(), ['antigravity', 'ollama']);
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'microsoft-free' }));
+    assert.deepEqual(await kinds(), ['microsoft-free', 'microsoft-free']);
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'ollama' }, extension));
+    assert.deepEqual(await kinds(), ['ollama', 'ollama'], 'with no CLI in use, a choice in the extension applies to both');
+  } finally {
+    api.close(); await closeAll(server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('a saved or configured free Google service comes back as free Microsoft', async () => {
   const dir = await mkdtemp(`${tmpdir()}/oit-renamed-`);
   try {
