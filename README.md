@@ -58,7 +58,8 @@ On a Mac, the menu-bar panel takes documents dropped on it or on its icon, shows
 - **Google Cloud Translation**
 - **Any OpenAI-compatible API**, such as DeepSeek or OpenAI
 - **Local models** through Ollama
-- **Codex**, with the sign-in you already have
+- **Codex CLI**, with the sign-in you already have (documents only)
+- **Antigravity CLI**, with your Antigravity account's Gemini models (documents only)
 
 Switch services and models right from the reader, the extension or the menu bar, and the choice applies everywhere.
 

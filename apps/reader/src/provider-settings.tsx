@@ -4,7 +4,7 @@ import { type Health, jsonOptions, request } from './api';
 import { type TranslationKey, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { SERVICE_NAMES } from './service-names';
 
-const KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex'] as const;
+const KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex', 'antigravity'] as const;
 type Kind = typeof KINDS[number];
 interface SettingsResponse {
   active: Health['provider'];
@@ -14,12 +14,14 @@ interface SettingsResponse {
     compatible: { baseUrl: string; model: string; hasApiKey: boolean };
     google: { hasApiKey: boolean };
     codex: { model: string };
+    /** Absent from a server older than the reader. */
+    antigravity?: { model: string };
   };
 }
 type TestResult = { ok: true; text: string } | { ok: false; error: string };
 
 const HINTS: Record<Kind, TranslationKey> = {
-  'microsoft-free': 'hintMicrosoftFree', google: 'hintGoogle', ollama: 'hintOllama', compatible: 'hintCompatible', codex: 'hintCodex',
+  'microsoft-free': 'hintMicrosoftFree', google: 'hintGoogle', ollama: 'hintOllama', compatible: 'hintCompatible', codex: 'hintCodex', antigravity: 'hintAntigravity',
 };
 const isKind = (value: string): value is Kind => (KINDS as readonly string[]).includes(value);
 
@@ -33,6 +35,7 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
   const [compatible, setCompatible] = useState({ baseUrl: '', model: '', apiKey: '' });
   const [googleKey, setGoogleKey] = useState('');
   const [codexModel, setCodexModel] = useState('');
+  const [antigravityModel, setAntigravityModel] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; message: UiMessage } | null>(null);
@@ -42,7 +45,7 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
     setKind(isKind(next.provider.kind) ? next.provider.kind : null);
     setOllama(next.provider.ollama);
     setCompatible({ baseUrl: next.provider.compatible.baseUrl, model: next.provider.compatible.model, apiKey: '' });
-    setGoogleKey(''); setCodexModel(next.provider.codex.model);
+    setGoogleKey(''); setCodexModel(next.provider.codex.model); setAntigravityModel(next.provider.antigravity?.model ?? '');
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -57,7 +60,8 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
     ...(selected === 'ollama' ? { ollama }
       : selected === 'compatible' ? { compatible: { baseUrl: compatible.baseUrl, model: compatible.model, ...(removeKey ? { apiKey: '' } : compatible.apiKey ? { apiKey: compatible.apiKey } : {}) } }
       : selected === 'google' ? { google: removeKey ? { apiKey: '' } : googleKey ? { apiKey: googleKey } : {} }
-      : selected === 'codex' ? { codex: { model: codexModel } } : {}),
+      : selected === 'codex' ? { codex: { model: codexModel } }
+      : selected === 'antigravity' ? { antigravity: { model: antigravityModel } } : {}),
   });
 
   const server = kind === 'ollama' ? ollama.baseUrl : kind === 'compatible' ? compatible.baseUrl : '';
@@ -131,6 +135,7 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
       </>}
       {kind === 'google' && keyField(googleKey, setGoogleKey)}
       {kind === 'codex' && modelField(codexModel, setCodexModel)}
+      {kind === 'antigravity' && modelField(antigravityModel, setAntigravityModel)}
       <datalist id={`${id}-models`}>{models.map((name) => <option key={name} value={name} />)}</datalist>
     </div>}
     <div className="service-actions">

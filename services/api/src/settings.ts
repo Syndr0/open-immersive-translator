@@ -2,9 +2,19 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DEFAULT_ANTIGRAVITY_MODEL } from './antigravity-provider.ts';
 
 /** Services a user can pick in the app. `demo` stays environment-only, for tests. */
-export const PROVIDER_KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex'] as const;
+export const PROVIDER_KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex', 'antigravity'] as const;
+
+/**
+ * Services that run an agent CLI per batch. They suit documents, where a batch can take
+ * seconds, but not website translation, which needs short answers for many small requests.
+ */
+export const CLI_KINDS: readonly string[] = ['codex', 'antigravity'];
+export const forWebsites = (kind: string) => !CLI_KINDS.includes(kind);
+/** Where website translation goes when no other service has been chosen for it. */
+const DEFAULT_WEBSITE_KIND = 'microsoft-free';
 
 /** Services that were replaced: a saved or configured old name means its successor. */
 const RENAMED: Record<string, string> = { 'google-free': 'microsoft-free' };
@@ -13,11 +23,15 @@ export function currentKind(kind: string | undefined): string | undefined {
 }
 
 export interface ProviderSettings {
+  /** The service for documents, and for websites too unless it is a CLI. */
   kind: string;
+  /** The service for websites: the last one chosen that is not a CLI. */
+  websiteKind: string;
   ollama: { baseUrl: string; model: string };
   compatible: { baseUrl: string; model: string; apiKey: string };
   google: { apiKey: string };
   codex: { model: string };
+  antigravity: { model: string };
 }
 
 const text = (maximum: number) => z.string().trim().max(maximum);
@@ -28,15 +42,19 @@ const model = text(200).min(1);
 const apiKey = text(1000);
 const stored = z.object({
   kind: text(40).min(1),
+  // Settings saved before websites had their own service have none.
+  websiteKind: text(40).min(1).optional(),
   ollama: z.object({ baseUrl, model }),
   compatible: z.object({ baseUrl, model, apiKey }),
   google: z.object({ apiKey }),
   codex: z.object({ model }),
+  // Settings saved before Antigravity was offered have no entry for it.
+  antigravity: z.object({ model }).default({ model: DEFAULT_ANTIGRAVITY_MODEL }),
 });
 
 /**
  * A change request. Omitted fields keep their saved value; an empty API key clears it.
- * The Codex executable path is deliberately not settable through the API.
+ * The Codex and Antigravity executable paths are deliberately not settable through the API.
  */
 export const providerInput = z.object({
   kind: z.enum(PROVIDER_KINDS),
@@ -44,28 +62,34 @@ export const providerInput = z.object({
   compatible: z.object({ baseUrl, model, apiKey }).partial().optional(),
   google: z.object({ apiKey }).partial().optional(),
   codex: z.object({ model }).partial().optional(),
+  antigravity: z.object({ model }).partial().optional(),
 });
 export type ProviderInput = z.infer<typeof providerInput>;
+
+const websiteKindFor = (kind: string, saved?: string) => forWebsites(kind) ? kind : saved && forWebsites(saved) ? saved : DEFAULT_WEBSITE_KIND;
 
 /** Mirrors the defaults the provider factories apply to an empty environment. */
 export function settingsFromEnv(env: NodeJS.ProcessEnv): ProviderSettings {
   return {
     kind: currentKind(env.TRANSLATION_PROVIDER) || 'ollama',
+    websiteKind: websiteKindFor(currentKind(env.TRANSLATION_PROVIDER) || 'ollama'),
     ollama: { baseUrl: env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434', model: env.OLLAMA_MODEL || 'qwen3.5:2b' },
     compatible: { baseUrl: env.COMPATIBLE_BASE_URL || 'http://127.0.0.1:1234/v1', model: env.COMPATIBLE_MODEL || 'local-model', apiKey: env.COMPATIBLE_API_KEY?.trim() || '' },
     google: { apiKey: env.GOOGLE_TRANSLATE_API_KEY?.trim() || '' },
     codex: { model: env.CODEX_MODEL?.trim() || 'gpt-6.1-sol' },
+    antigravity: { model: env.ANTIGRAVITY_MODEL?.trim() || DEFAULT_ANTIGRAVITY_MODEL },
   };
 }
 
 /** The provider factories read an environment map; settings are an overlay on it. */
-export function settingsToEnv(settings: ProviderSettings, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function settingsToEnv(settings: ProviderSettings, env: NodeJS.ProcessEnv, kind = settings.kind): NodeJS.ProcessEnv {
   return { ...env,
-    TRANSLATION_PROVIDER: settings.kind,
+    TRANSLATION_PROVIDER: kind,
     OLLAMA_BASE_URL: settings.ollama.baseUrl, OLLAMA_MODEL: settings.ollama.model,
     COMPATIBLE_BASE_URL: settings.compatible.baseUrl, COMPATIBLE_MODEL: settings.compatible.model, COMPATIBLE_API_KEY: settings.compatible.apiKey,
     GOOGLE_TRANSLATE_API_KEY: settings.google.apiKey,
     CODEX_MODEL: settings.codex.model,
+    ANTIGRAVITY_MODEL: settings.antigravity.model,
   };
 }
 
@@ -74,6 +98,7 @@ const sameOrigin = (a: string, b: string) => { try { return new URL(a).origin ==
 export function mergeProviderSettings(current: ProviderSettings, input: ProviderInput): ProviderSettings {
   const next: ProviderSettings = structuredClone(current);
   next.kind = input.kind;
+  next.websiteKind = websiteKindFor(input.kind, current.websiteKind);
   if (input.ollama?.baseUrl !== undefined) next.ollama.baseUrl = input.ollama.baseUrl;
   if (input.ollama?.model !== undefined) next.ollama.model = input.ollama.model;
   if (input.compatible?.baseUrl !== undefined) next.compatible.baseUrl = input.compatible.baseUrl;
@@ -84,12 +109,13 @@ export function mergeProviderSettings(current: ProviderSettings, input: Provider
   else if (!sameOrigin(next.compatible.baseUrl, current.compatible.baseUrl)) next.compatible.apiKey = '';
   if (input.google?.apiKey !== undefined) next.google.apiKey = input.google.apiKey;
   if (input.codex?.model !== undefined) next.codex.model = input.codex.model;
+  if (input.antigravity?.model !== undefined) next.antigravity.model = input.antigravity.model;
   return next;
 }
 
 /** The saved model of a service; Google and free Microsoft have none to choose. */
 export function modelOf(settings: ProviderSettings, kind: string): string {
-  return kind === 'ollama' ? settings.ollama.model : kind === 'compatible' ? settings.compatible.model : kind === 'codex' ? settings.codex.model : '';
+  return kind === 'ollama' ? settings.ollama.model : kind === 'compatible' ? settings.compatible.model : kind === 'codex' ? settings.codex.model : kind === 'antigravity' ? settings.antigravity.model : '';
 }
 
 /**
@@ -97,16 +123,17 @@ export function modelOf(settings: ProviderSettings, kind: string): string {
  * optionally one of the models that service lists, so it can never point text or a key at
  * a new server; that is why the extension popup may use it.
  */
-export const serviceSwitch = z.object({ kind: z.enum(PROVIDER_KINDS), model: model.optional() }).strict();
+export const serviceSwitch = z.object({ kind: z.enum(PROVIDER_KINDS), model: model.optional(), for: z.literal('website').optional() }).strict();
 
 /** What a browser may see: keys are reported only as present or absent. */
 export function publicProviderSettings(settings: ProviderSettings) {
   return {
-    kind: settings.kind,
+    kind: settings.kind, websiteKind: settings.websiteKind,
     ollama: { ...settings.ollama },
     compatible: { baseUrl: settings.compatible.baseUrl, model: settings.compatible.model, hasApiKey: Boolean(settings.compatible.apiKey) },
     google: { hasApiKey: Boolean(settings.google.apiKey) },
     codex: { ...settings.codex },
+    antigravity: { ...settings.antigravity },
   };
 }
 
@@ -117,7 +144,9 @@ export class SettingsFile {
   async load(): Promise<ProviderSettings | undefined> {
     try {
       const parsed = stored.safeParse((JSON.parse(await readFile(this.path, 'utf8')) as { provider?: unknown }).provider);
-      return parsed.success ? { ...parsed.data, kind: currentKind(parsed.data.kind)! } : undefined;
+      if (!parsed.success) return undefined;
+      const kind = currentKind(parsed.data.kind)!;
+      return { ...parsed.data, kind, websiteKind: websiteKindFor(kind, currentKind(parsed.data.websiteKind)) };
     } catch { return undefined; }
   }
   async save(provider: ProviderSettings | undefined): Promise<void> {

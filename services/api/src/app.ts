@@ -17,7 +17,7 @@ import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
 import katex from 'katex';
-import { PROVIDER_KINDS, SettingsFile, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
+import { PROVIDER_KINDS, SettingsFile, forWebsites, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
 const language = z.string().trim().min(2).max(60).regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/, 'Use a language tag such as en, zh-Hans or auto');
 const requestSchema = z.object({
@@ -61,9 +61,25 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     catch { saved = undefined; }
   }
   let broker = new TranslationBroker(provider, store);
+  // Websites never go to a CLI: they share the documents' service when it suits them,
+  // and otherwise use the last other service chosen.
+  const websiteProviderFor = (documents: Provider): Provider => {
+    if (forWebsites(documents.kind)) return documents;
+    const settings = saved ?? settingsFromEnv(env);
+    try { return providerFromEnv(settingsToEnv(settings, env, settings.websiteKind)); }
+    catch { return providerFromEnv({ ...env, TRANSLATION_PROVIDER: 'microsoft-free' }); }
+  };
+  let websiteProvider = websiteProviderFor(provider);
+  let websiteBroker = websiteProvider === provider ? broker : new TranslationBroker(websiteProvider, store);
+  const useProvider = (next: Provider) => {
+    provider = next; broker = new TranslationBroker(provider, store);
+    websiteProvider = websiteProviderFor(provider);
+    websiteBroker = websiteProvider === provider ? broker : new TranslationBroker(websiteProvider, store);
+  };
+  const describe = (value: Provider) => ({ kind: value.kind, model: value.model, configured: value.configured });
   const providerSettings = (): ProviderSettings => saved ?? settingsFromEnv(env);
   const settingsView = () => ({
-    active: { kind: provider.kind, model: provider.model, configured: provider.configured },
+    active: describe(provider), website: describe(websiteProvider),
     source: saved ? 'saved' : 'environment', provider: publicProviderSettings(providerSettings()),
   });
   const jobs = new Map<string, TranslationJob>();
@@ -98,7 +114,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     return true;
   }
 
-  app.get('/api/health', (_request, response) => response.json({ ok: true, version, provider: { kind: provider.kind, model: provider.model, configured: provider.configured } }));
+  app.get('/api/health', (_request, response) => response.json({ ok: true, version, provider: describe(provider), website: describe(websiteProvider) }));
   // Settings can redirect where text and API keys are sent, so only the app's own
   // pages and local tools may change them; browser extensions may not.
   const appOnly: express.RequestHandler = (request, response, next) => {
@@ -112,32 +128,42 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   };
   const adoptSettings = async (next: { settings: ProviderSettings; provider: Provider }) => {
     await settingsFile.save(next.settings);
-    saved = next.settings; provider = next.provider; broker = new TranslationBroker(provider, store);
+    saved = next.settings; useProvider(next.provider);
   };
   const isConfigured = (settings: ProviderSettings) => { try { return providerFromEnv(settingsToEnv(settings, env)).configured; } catch { return false; } };
   const modelsOf = (settings: ProviderSettings) => listModels(settings, AbortSignal.timeout(6_000)).catch(() => [] as string[]);
   // The services and models a quick switch offers: every service that is set up, and the
   // models the active one lists. Read-only and without keys, so the extension may ask too.
-  const serviceChoices = async () => {
+  // For websites (the extension) the list leaves out the CLIs.
+  const serviceChoices = async (website: boolean) => {
     const current = providerSettings();
-    const models = await modelsOf(current);
-    const model = modelOf(current, current.kind);
+    const active = website ? websiteProvider : provider;
+    const listed = { ...current, kind: active.kind };
+    const models = await modelsOf(listed);
+    const model = modelOf(current, active.kind);
     return {
-      active: { kind: provider.kind, model: provider.model, configured: provider.configured },
-      services: PROVIDER_KINDS.map(kind => ({ kind, model: modelOf(current, kind), configured: isConfigured({ ...current, kind }) })),
+      active: describe(active),
+      services: PROVIDER_KINDS.filter(kind => !website || forWebsites(kind)).map(kind => ({ kind, model: modelOf(current, kind), configured: isConfigured({ ...current, kind }) })),
       models: model && !models.includes(model) && models.length ? [model, ...models] : models,
     };
   };
+  const forWebsite = (request: express.Request) => request.query.for === 'website' || Boolean(request.get('Origin')?.startsWith('chrome-extension://'));
   app.get('/api/settings', (_request, response) => response.json(settingsView()));
-  app.get('/api/settings/services', async (_request, response) => response.json(await serviceChoices()));
+  app.get('/api/settings/services', async (request, response) => response.json(await serviceChoices(forWebsite(request))));
   app.put('/api/settings/provider/active', async (request, response) => {
-    const { kind, model } = serviceSwitch.parse(request.body);
+    const { kind, model, for: scope } = serviceSwitch.parse(request.body);
+    const website = scope === 'website' || forWebsite(request);
+    if (website && !forWebsites(kind)) throw new ClientError('The Codex and Antigravity CLIs translate documents, not websites. Choose another service for websites.');
     const current = providerSettings();
     if (model !== undefined && model !== modelOf(current, kind) && !(await modelsOf({ ...current, kind })).includes(model)) throw new ClientError('Choose one of the models this service lists, or set the model in Translation settings.');
-    const next = candidateProvider(model === undefined || !['ollama', 'compatible', 'codex'].includes(kind) ? { kind } : { kind, [kind]: { model } });
+    const next = candidateProvider(model === undefined || !['ollama', 'compatible', 'codex', 'antigravity'].includes(kind) ? { kind } : { kind, [kind]: { model } });
     if (!next.provider.configured) throw new ClientError('Set up this service in Translation settings first.');
-    await adoptSettings(next);
-    response.json(await serviceChoices());
+    // Choosing a website service while documents use a CLI leaves the documents' CLI as it is.
+    if (website && !forWebsites(current.kind)) {
+      const settings = { ...next.settings, kind: current.kind, websiteKind: kind };
+      await adoptSettings({ settings, provider: providerFromEnv(settingsToEnv(settings, env)) });
+    } else await adoptSettings(next);
+    response.json(await serviceChoices(website));
   });
   app.put('/api/settings/provider', appOnly, async (request, response) => {
     await adoptSettings(candidateProvider(request.body));
@@ -146,7 +172,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.delete('/api/settings/provider', appOnly, async (_request, response) => {
     const next = providerFromEnv(env);
     await settingsFile.save(undefined);
-    saved = undefined; provider = next; broker = new TranslationBroker(provider, store);
+    saved = undefined; useProvider(next);
     response.json(settingsView());
   });
   // Tries unsaved choices with one real sentence, so mistakes surface before saving.
@@ -169,7 +195,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.post('/api/translate', async (request, response) => {
     const input = requestSchema.parse(request.body);
     if (input.segments.reduce((sum, segment) => sum + segment.text.length, 0) > 200_000) { response.status(400).json({ error: 'Request exceeds 200000 characters' }); return; }
-    response.json(await broker.translate(input));
+    response.json(await websiteBroker.translate(input));
   });
   // Short start/status requests survive MV3 worker suspension and slow local models.
   app.post('/api/translation-jobs', (request, response) => {
@@ -180,7 +206,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     response.status(202).json({ jobId: job.id });
     // A job keeps the service it started with if the user switches meanwhile.
-    const jobBroker = broker;
+    const jobBroker = websiteBroker;
     void (async () => {
       job.status = 'running';
       const result = await jobBroker.translate(input, controller.signal, snapshot => {

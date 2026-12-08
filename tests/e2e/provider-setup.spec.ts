@@ -9,7 +9,7 @@ async function pretendService(page: Page, active: Active, keys: { google?: boole
   await page.route('**/api/settings', route => route.fulfill({ json: { active, source: 'environment', provider: {
     kind: active.kind, ollama: { baseUrl: 'http://127.0.0.1:11434', model: 'qwen3.5:2b' },
     compatible: { baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model', hasApiKey: false },
-    google: { hasApiKey: !!keys.google }, codex: { model: 'gpt-6.1-sol' },
+    google: { hasApiKey: !!keys.google }, codex: { model: 'gpt-6.1-sol' }, antigravity: { model: 'gemini-4-hydrogen-low' },
   } } }));
 }
 
@@ -23,7 +23,7 @@ test('services are listed in both interface languages with the active one select
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   let dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Translation service' })).toBeVisible();
-  await expect(dialog.getByRole('radio')).toHaveCount(5);
+  await expect(dialog.getByRole('radio')).toHaveCount(6);
   await expect(dialog.getByRole('radio', { name: /Google Cloud Translation/ })).toBeChecked();
   await expect(dialog).toContainText('Needs a Google Cloud API key');
   await expect(dialog.getByRole('link', { name: 'Google Cloud setup guide' })).toHaveAttribute('href', 'https://docs.cloud.google.com/translate/docs/setup');
@@ -69,12 +69,12 @@ test('a missing Google API key leaves document import available and translation 
 test('the free Microsoft service explains itself next to a configured Codex service', async ({ page }) => {
   await pretendService(page, { kind: 'codex', model: 'gpt-6.1-sol', configured: true });
   await page.goto('/');
-  await expect(page.locator('.provider-card')).toContainText('Codex translation');
+  await expect(page.locator('.provider-card')).toContainText('Codex CLI');
   await expect(page.locator('.provider-card')).toContainText('gpt-6.1-sol');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('radio', { name: /Codex translation/ })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /Codex CLI/ })).toBeChecked();
   await expect(dialog.getByLabel('Model', { exact: true })).toHaveValue('gpt-6.1-sol');
   await expect(dialog).toContainText('Uses the Codex CLI already signed in on this computer.');
   await dialog.getByRole('radio', { name: /Microsoft Translator \(free\)/ }).check();
@@ -83,7 +83,7 @@ test('the free Microsoft service explains itself next to a configured Codex serv
 
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await page.getByTestId('ui-language').click();
-  await expect(page.locator('.provider-card')).toContainText('Codex 翻译');
+  await expect(page.locator('.provider-card')).toContainText('Codex CLI');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   await page.getByRole('dialog').getByRole('radio', { name: /微软翻译（免费）/ }).check();

@@ -10,7 +10,7 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 - **Interface:** switch between Chinese and English with the **中 / EN** control. Your choice is saved separately from the document translation language.
 - **Agent help:** attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
 - **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
-- **Providers:** free Microsoft Translator without a key, Google Cloud Translation, local Ollama, an installed Codex CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
+- **Providers:** free Microsoft Translator without a key, Google Cloud Translation, local Ollama, an installed Codex or Antigravity CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
 - **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
 - **Papers:** with the [MinerU parser](../workers/mineru/README.md), PDFs keep inline and display math as LaTeX (rendered with KaTeX), tables (each cell translated beside its source), figures, captions, footnotes and references. Docling is a lighter alternative and the fallback. The built-in parser needs no Python: it recovers headings, lists, captions and references from the text layer, but not math, figures or table grids.
 
@@ -43,7 +43,7 @@ Open **http://127.0.0.1:5173** for the document workspace. The API listens on **
 
 ### Choose the translation service in the app
 
-Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Microsoft Translator (free), Google Cloud Translation, Ollama, an OpenAI-compatible API or Codex, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
+Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Microsoft Translator (free), Google Cloud Translation, Ollama, an OpenAI-compatible API, Codex or Antigravity, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
 
 - The same menu, and the service line in the extension popup, switch at once between services that are already set up and between the models the current service lists. They cannot change a server address or key; that stays in **Translation settings**.
 - A choice saved in the app is stored in `settings.json` in the data folder and takes precedence over `.env`. The `.env` values below remain the defaults until something is saved.
@@ -77,7 +77,7 @@ Earlier versions used Google's unofficial web endpoint as the free default. A sa
 
 ### Use your existing Codex sign-in
 
-If Codex is already installed and signed in, it can handle both the document Translate button and website translation using your account's existing allowance. Set these backend values and restart the API:
+If Codex is already installed and signed in, it can translate documents using your account's existing allowance. Set these backend values and restart the API:
 
 ```dotenv
 TRANSLATION_PROVIDER=codex
@@ -86,6 +86,23 @@ CODEX_MODEL=gpt-6.1-sol
 ```
 
 Use an absolute `CODEX_CLI_PATH` if the desktop app cannot find `codex` on its PATH. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
+
+### Codex and Antigravity CLIs translate documents only
+
+Each batch through a CLI is a separate agent run of several seconds. That suits a document, but not a website, which sends many small requests as you scroll. So the extension never lists the two CLIs, and the API refuses them for website translation. When documents use a CLI, websites keep the last other service chosen (Microsoft Translator if none). Choosing a service in the extension then changes websites only; choosing a service other than a CLI in the reader or menu bar changes both.
+
+### Use your existing Antigravity sign-in
+
+The Antigravity CLI (`agy`) can translate with the Gemini models of the account signed in to it. Install it with Google's installer, run `agy` once in a terminal to sign in, then choose **Antigravity CLI** in Translation settings, or set:
+
+```dotenv
+TRANSLATION_PROVIDER=antigravity
+ANTIGRAVITY_MODEL=gemini-4-hydrogen-low
+```
+
+`agy` is found on PATH or in `~/.local/bin`, where the installer puts it; set `ANTIGRAVITY_CLI_PATH` otherwise. `agy models` lists the models and `agy usage` the remaining quota.
+
+Each batch of up to 20 paragraphs is one `agy -p` call in a temporary workspace that holds only a translation agent. That agent replaces the CLI's default agent instructions and tools (about 10k tokens per call) with a short translation brief and the single tool print mode needs to return the JSON answer, so a call carries about 3k tokens of overhead. Four calls run at once (`TRANSLATION_CONCURRENCY` changes it). The conversation the CLI saves for each call is deleted afterwards. API keys in the backend environment are not passed to it. Print mode takes its prompt only as a command-line argument, so the batch text is briefly visible to other processes of the same user.
 
 ### Use Google Translate without a local model
 
