@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { closeSync, openSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import { formatTable, type BlockType, type DocumentBlock } from '@oit/core';
@@ -214,20 +215,30 @@ export class MineruService {
       if (await this.healthy(origin)) return origin;
       const command = resolve(this.root, this.env.MINERU_COMMAND || '.venv-mineru/bin/mineru-kit');
       await mkdir(this.workDirectory, { recursive: true });
-      const child = spawn(command, ['api-server', '--host', '127.0.0.1', '--port', String(port), '--tier', this.env.MINERU_TIER || 'standard', '--preload-models',
-        '--retention-seconds', '600', '--upload-dir', join(this.workDirectory, 'uploads')], { cwd: this.workDirectory, stdio: ['ignore', 'ignore', 'pipe'], shell: false,
-        // ONNX Runtime inside MinerU reports usage to Microsoft while models load, and loading
-        // waits for it: behind a proxy that holds the connection open, MinerU never came up.
-        env: { ...process.env, ORT_DISABLE_TELEMETRY: process.env.ORT_DISABLE_TELEMETRY ?? '1' } });
+      // MinerU's log goes to a file, not a pipe to this process: the server outlives a restart of
+      // this process and is reused, and once a pipe's reader is gone every log line MinerU writes
+      // fails with "Broken pipe", and so does every PDF it is reading.
+      const logPath = join(this.workDirectory, 'mineru.log');
+      let log: number | undefined;
+      try { log = openSync(logPath, 'w'); } catch { /* no log, then */ }
+      let child: ChildProcess;
+      try {
+        child = spawn(command, ['api-server', '--host', '127.0.0.1', '--port', String(port), '--tier', this.env.MINERU_TIER || 'standard', '--preload-models',
+          '--retention-seconds', '600', '--upload-dir', join(this.workDirectory, 'uploads')], { cwd: this.workDirectory, stdio: ['ignore', 'ignore', log ?? 'ignore'], shell: false,
+          // ONNX Runtime inside MinerU reports usage to Microsoft while models load, and loading
+          // waits for it: behind a proxy that holds the connection open, MinerU never came up.
+          env: { ...process.env, ORT_DISABLE_TELEMETRY: process.env.ORT_DISABLE_TELEMETRY ?? '1' } });
+      } finally { if (log !== undefined) closeSync(log); }
       this.child = child;
       // A crash after start-up (out of memory, killed) must not leave a dead address
       // cached: the next import starts a fresh server.
       child.once('exit', () => { if (this.child === child) { this.child = undefined; this.ready = undefined; } });
-      let stderr = '';
-      child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-2000); });
       const exited = new Promise<never>((_resolve, reject) => {
         child.once('error', () => reject(new Error('Cannot start MinerU. Install it (see workers/mineru/README.md) or set MINERU_COMMAND.')));
-        child.once('exit', code => reject(new Error(`MinerU stopped (exit ${code}). ${stderr.split('\n').filter(Boolean).at(-1) ?? ''}`.trim())));
+        child.once('exit', async code => {
+          const last = log === undefined ? '' : (await readFile(logPath, 'utf8').catch(() => '')).slice(-2000).split(/[\r\n]/).filter(line => line.trim()).at(-1) ?? '';
+          reject(new Error(`MinerU stopped (exit ${code}). ${last}`.trim()));
+        });
       });
       exited.catch(() => {});
       const deadline = Date.now() + 180_000;

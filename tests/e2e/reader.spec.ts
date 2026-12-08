@@ -15,7 +15,9 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await expect(page.getByRole('heading', { name: 'reading-notes.md', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'reading-notes.md' })).toHaveCount(1);
   await page.getByRole('button', { name: 'Translate document', exact: true }).click();
-  await expect(page.getByText('Translation complete. You can edit any translated paragraph before exporting.')).toBeVisible();
+  // Translation has finished once Download is available; nothing announces it.
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeEnabled();
+  await expect(page.locator('.message[role="status"]')).toHaveCount(0);
   // A finished translation leaves nothing for the Translate button to do.
   await expect(page.getByRole('button', { name: /^Translate (again|document)$/ })).toHaveCount(0);
   await expect(page.locator('.translated-content').first()).toContainText('[Demo');
@@ -146,7 +148,9 @@ test('papers render math with KaTeX and translate table cells beside their sourc
   });
   await expect(page.getByRole('heading', { name: 'paper-elements.md' })).toBeVisible();
   await page.getByRole('button', { name: 'Translate document', exact: true }).click();
-  await expect(page.getByText('Translation complete.', { exact: false })).toBeVisible();
+  // Translation has finished once Download is available; nothing announces it.
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeEnabled();
+  await expect(page.locator('.message[role="status"]')).toHaveCount(0);
   await expect(page.locator('.block-paragraph .source-content .katex')).toHaveCount(1);
   await expect(page.locator('.block-paragraph .translated-content .katex')).toHaveCount(1);
   const table = page.locator('.block-table table');

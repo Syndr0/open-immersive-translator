@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, Check, Columns2, FileText, LoaderCircle, Maximize, Minimize,
+  AlertCircle, ArrowDownToLine, Columns2, FileText, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Trash2, Upload, X,
 } from 'lucide-react';
 import {
@@ -17,7 +17,7 @@ import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
 import { Segmented } from './segmented';
 import { type Mode, ReadingBlock } from './reading-block';
-import { isPendingFormula, isTranslatable } from '@oit/core/document';
+import { isTranslatable } from '@oit/core/document';
 
 const LANGUAGES = [
   ['zh-Hans', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'],
@@ -48,7 +48,6 @@ function ReaderApp() {
   const [busy, setBusy] = useState<'upload' | 'load' | null>(null);
   const [job, setJob] = useState<TranslationJob | null>(null);
   const [error, setError] = useState<UiMessage>(initialLink.invalid ? { key: 'invalidDocumentLink' } : '');
-  const [notice, setNotice] = useState<UiMessage>('');
   const [dragging, setDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [original, setOriginal] = useState(false);
@@ -211,7 +210,7 @@ function ReaderApp() {
   async function selectDocument(id: string, language = target) {
     const { generation, signal } = beginAction();
     void cancelPrevious();
-    setBusy('load'); setError(''); setNotice(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
+    setBusy('load'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>(documentPath(id, language), { signal });
       if (generation !== epoch.current) return;
@@ -234,7 +233,7 @@ function ReaderApp() {
     beginAction();
     void cancelPrevious();
     setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
-    setError(''); setNotice(''); setMobileSidebar(false);
+    setError(''); setMobileSidebar(false);
     clearLocation();
   }
 
@@ -251,7 +250,7 @@ function ReaderApp() {
     setLibrary((previous) => previous.filter((entry) => entry.id !== item.id));
     writeRecentIds(readRecentIds().filter((id) => id !== item.id));
     if (current) {
-      setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null); setNotice('');
+      setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
       clearLocation();
     }
   }
@@ -262,7 +261,7 @@ function ReaderApp() {
     if (file.size > MAX_UPLOAD_BYTES) { setError({ key: 'fileTooLarge' }); return; }
     const { generation, signal } = beginAction();
     void cancelPrevious();
-    setBusy('upload'); setError(''); setNotice(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
+    setBusy('upload'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>('/api/documents', {
         method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
@@ -284,7 +283,7 @@ function ReaderApp() {
     const currentDocument = document;
     const currentTarget = target;
     const { generation, signal } = beginAction();
-    setError(''); setNotice('');
+    setError('');
     setJob({ id: '', status: 'queued', completed: 0, total: currentDocument.blocks.filter(isTranslatable).length });
     try {
       const started = await request<{ jobId: string }>(`/api/documents/${encodeURIComponent(currentDocument.id)}/translate`, jsonOptions({ targetLanguage: currentTarget, sourceLanguage: 'auto' }, signal));
@@ -309,9 +308,7 @@ function ReaderApp() {
         }
         if (finished) {
           activeJob.current = null;
-          if (next.status === 'completed') setNotice({ key: 'completedNotice' });
-          else if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
-          else setNotice({ key: 'stoppedNotice' });
+          if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
           break;
         }
         await wait(850, signal);
@@ -330,7 +327,6 @@ function ReaderApp() {
     await cancelPrevious();
     if (generation !== epoch.current) return;
     setJob((previous) => previous ? { ...previous, status: 'cancelled' } : null);
-    setNotice({ key: 'stoppedNotice' });
     if (document) {
       try {
         const response = await request<DocumentResponse>(documentPath(document.id, target), { signal });
@@ -378,7 +374,6 @@ function ReaderApp() {
   const running = isRunning(job);
   // Once every block is translated there is nothing left for the button to do.
   const complete = !!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount;
-  const pendingFormulas = document?.blocks.filter(isPendingFormula).length ?? 0;
   // The server's progress counts pages still being read, so it never runs ahead and falls back.
   const progress = Math.min(100, Math.round((job?.progress ?? (job?.total ? job.completed / job.total : 0)) * 100));
   const offline = !health && !healthLoading;
@@ -430,7 +425,6 @@ function ReaderApp() {
           {offline && <div className="message warning"><AlertCircle size={18} /><span>{t('serverOfflineTitle')}</span><button className="text-button" onClick={() => void refreshHealth()}><RefreshCw size={14} />{t('reconnect')}</button></div>}
           {demo && <div className="message warning"><AlertCircle size={18} /><span>{t('demoTitle')}</span><button className="text-button" onClick={openSettings}>{t('setupProvider')}</button></div>}
           {error && <div className="message error" role="alert"><AlertCircle size={18} /><span>{showMessage(error, t)}</span><button className="icon-button" aria-label={t('dismissError')} onClick={() => setError('')}><X size={16} /></button></div>}
-          {notice && <div className="message success" role="status"><Check size={18} /><span>{showMessage(notice, t)}</span><button className="icon-button" aria-label={t('dismissNotification')} onClick={() => setNotice('')}><X size={16} /></button></div>}
 
           {!document && !busy ? (
             <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); void upload(event.dataTransfer.files[0]); }}>
@@ -463,8 +457,6 @@ function ReaderApp() {
                 </div>
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
-              {pendingFormulas > 0 && !document.parsing && <div className="formula-note" role="note"><span>{t('formulasPending', { count: pendingFormulas })}</span></div>}
-              {document.warnings.length > 0 && <details className="document-warnings"><summary>{t('documentNotes', { count: document.warnings.length })}</summary><ul>{document.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
               <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>
                 {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
                 <article className={`paper mode-${mode}`} lang={mode === 'translated' ? target : 'und'}>
