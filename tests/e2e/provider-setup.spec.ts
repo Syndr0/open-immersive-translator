@@ -23,7 +23,7 @@ test('services are listed in both interface languages with the active one select
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   let dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Translation service' })).toBeVisible();
-  await expect(dialog.getByRole('radio')).toHaveCount(5);
+  await expect(dialog.getByRole('radio')).toHaveCount(6);
   await expect(dialog.getByRole('radio', { name: /Google Cloud Translation/ })).toBeChecked();
   await expect(dialog).toContainText('Needs a Google Cloud API key');
   await expect(dialog.getByRole('link', { name: 'Google Cloud setup guide' })).toHaveAttribute('href', 'https://docs.cloud.google.com/translate/docs/setup');
