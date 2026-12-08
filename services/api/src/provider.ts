@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Provider, Segment } from '@oit/core';
 import { googleProvider } from './google-provider.ts';
 import { codexProvider } from './codex-provider.ts';
+import { antigravityProvider } from './antigravity-provider.ts';
 import { microsoftFreeProvider } from './microsoft-free-provider.ts';
 import { currentKind } from './settings.ts';
 
@@ -44,6 +45,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export function providerFromEnv(env: NodeJS.ProcessEnv = process.env): Provider {
   const kind = currentKind(env.TRANSLATION_PROVIDER) || 'ollama';
   if (kind === 'codex') return codexProvider(env);
+  if (kind === 'antigravity') return antigravityProvider(env);
   if (kind === 'google') return googleProvider(env.GOOGLE_TRANSLATE_API_KEY);
   if (kind === 'microsoft-free') return microsoftFreeProvider();
   if (kind === 'demo') return {
@@ -53,7 +55,7 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env): Provider 
       return segments.map(s => ({ id: s.id, text: `[Demo · ${target}] ${s.text}` }));
     },
   };
-  if (!['ollama', 'compatible'].includes(kind)) throw new Error('TRANSLATION_PROVIDER must be microsoft-free, ollama, compatible, google, codex or demo');
+  if (!['ollama', 'compatible'].includes(kind)) throw new Error('TRANSLATION_PROVIDER must be microsoft-free, ollama, compatible, google, codex, antigravity or demo');
   const base = (kind === 'ollama' ? env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434' : env.COMPATIBLE_BASE_URL || 'http://127.0.0.1:1234/v1').replace(/\/$/, '');
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Provider base URL must be HTTP(S) without embedded credentials');

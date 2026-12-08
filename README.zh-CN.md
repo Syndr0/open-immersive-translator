@@ -59,6 +59,7 @@
 - **任意 OpenAI 兼容接口**，例如 DeepSeek 或 OpenAI
 - **本地模型**，通过 Ollama 运行
 - **Codex**，沿用你已有的登录状态
+- **Antigravity CLI**，使用你 Antigravity 账号的 Gemini 模型
 
 在阅读器、浏览器扩展和菜单栏里都能直接切换服务和模型，切换后全局生效。
 

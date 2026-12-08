@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DEFAULT_ANTIGRAVITY_MODEL } from './antigravity-provider.ts';
 
 /** Services a user can pick in the app. `demo` stays environment-only, for tests. */
-export const PROVIDER_KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex'] as const;
+export const PROVIDER_KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex', 'antigravity'] as const;
 
 /** Services that were replaced: a saved or configured old name means its successor. */
 const RENAMED: Record<string, string> = { 'google-free': 'microsoft-free' };
@@ -18,6 +19,7 @@ export interface ProviderSettings {
   compatible: { baseUrl: string; model: string; apiKey: string };
   google: { apiKey: string };
   codex: { model: string };
+  antigravity: { model: string };
 }
 
 const text = (maximum: number) => z.string().trim().max(maximum);
@@ -32,11 +34,13 @@ const stored = z.object({
   compatible: z.object({ baseUrl, model, apiKey }),
   google: z.object({ apiKey }),
   codex: z.object({ model }),
+  // Settings saved before Antigravity was offered have no entry for it.
+  antigravity: z.object({ model }).default({ model: DEFAULT_ANTIGRAVITY_MODEL }),
 });
 
 /**
  * A change request. Omitted fields keep their saved value; an empty API key clears it.
- * The Codex executable path is deliberately not settable through the API.
+ * The Codex and Antigravity executable paths are deliberately not settable through the API.
  */
 export const providerInput = z.object({
   kind: z.enum(PROVIDER_KINDS),
@@ -44,6 +48,7 @@ export const providerInput = z.object({
   compatible: z.object({ baseUrl, model, apiKey }).partial().optional(),
   google: z.object({ apiKey }).partial().optional(),
   codex: z.object({ model }).partial().optional(),
+  antigravity: z.object({ model }).partial().optional(),
 });
 export type ProviderInput = z.infer<typeof providerInput>;
 
@@ -55,6 +60,7 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv): ProviderSettings {
     compatible: { baseUrl: env.COMPATIBLE_BASE_URL || 'http://127.0.0.1:1234/v1', model: env.COMPATIBLE_MODEL || 'local-model', apiKey: env.COMPATIBLE_API_KEY?.trim() || '' },
     google: { apiKey: env.GOOGLE_TRANSLATE_API_KEY?.trim() || '' },
     codex: { model: env.CODEX_MODEL?.trim() || 'gpt-6.1-sol' },
+    antigravity: { model: env.ANTIGRAVITY_MODEL?.trim() || DEFAULT_ANTIGRAVITY_MODEL },
   };
 }
 
@@ -66,6 +72,7 @@ export function settingsToEnv(settings: ProviderSettings, env: NodeJS.ProcessEnv
     COMPATIBLE_BASE_URL: settings.compatible.baseUrl, COMPATIBLE_MODEL: settings.compatible.model, COMPATIBLE_API_KEY: settings.compatible.apiKey,
     GOOGLE_TRANSLATE_API_KEY: settings.google.apiKey,
     CODEX_MODEL: settings.codex.model,
+    ANTIGRAVITY_MODEL: settings.antigravity.model,
   };
 }
 
@@ -84,12 +91,13 @@ export function mergeProviderSettings(current: ProviderSettings, input: Provider
   else if (!sameOrigin(next.compatible.baseUrl, current.compatible.baseUrl)) next.compatible.apiKey = '';
   if (input.google?.apiKey !== undefined) next.google.apiKey = input.google.apiKey;
   if (input.codex?.model !== undefined) next.codex.model = input.codex.model;
+  if (input.antigravity?.model !== undefined) next.antigravity.model = input.antigravity.model;
   return next;
 }
 
 /** The saved model of a service; Google and free Microsoft have none to choose. */
 export function modelOf(settings: ProviderSettings, kind: string): string {
-  return kind === 'ollama' ? settings.ollama.model : kind === 'compatible' ? settings.compatible.model : kind === 'codex' ? settings.codex.model : '';
+  return kind === 'ollama' ? settings.ollama.model : kind === 'compatible' ? settings.compatible.model : kind === 'codex' ? settings.codex.model : kind === 'antigravity' ? settings.antigravity.model : '';
 }
 
 /**
@@ -107,6 +115,7 @@ export function publicProviderSettings(settings: ProviderSettings) {
     compatible: { baseUrl: settings.compatible.baseUrl, model: settings.compatible.model, hasApiKey: Boolean(settings.compatible.apiKey) },
     google: { hasApiKey: Boolean(settings.google.apiKey) },
     codex: { ...settings.codex },
+    antigravity: { ...settings.antigravity },
   };
 }
 

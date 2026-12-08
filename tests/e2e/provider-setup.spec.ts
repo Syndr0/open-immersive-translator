@@ -9,7 +9,7 @@ async function pretendService(page: Page, active: Active, keys: { google?: boole
   await page.route('**/api/settings', route => route.fulfill({ json: { active, source: 'environment', provider: {
     kind: active.kind, ollama: { baseUrl: 'http://127.0.0.1:11434', model: 'qwen3.5:2b' },
     compatible: { baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model', hasApiKey: false },
-    google: { hasApiKey: !!keys.google }, codex: { model: 'gpt-6.1-sol' },
+    google: { hasApiKey: !!keys.google }, codex: { model: 'gpt-6.1-sol' }, antigravity: { model: 'gemini-4-hydrogen-low' },
   } } }));
 }
 

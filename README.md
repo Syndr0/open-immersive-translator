@@ -59,6 +59,7 @@ On a Mac, the menu-bar panel takes documents dropped on it or on its icon, shows
 - **Any OpenAI-compatible API**, such as DeepSeek or OpenAI
 - **Local models** through Ollama
 - **Codex**, with the sign-in you already have
+- **Antigravity CLI**, with your Antigravity account's Gemini models
 
 Switch services and models right from the reader, the extension or the menu bar, and the choice applies everywhere.
 
