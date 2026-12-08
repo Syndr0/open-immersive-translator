@@ -179,3 +179,59 @@ createServer((request, response) => {
     assert.deepEqual((await readFile(`${directory}/starts.log`, 'utf8')).trim().split('\n'), ['start 1', 'start 1']);
   } finally { service.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('a MinerU server left running by an earlier API process still reads PDFs', async () => {
+  const { MineruService } = await import('../src/mineru.ts');
+  const { writeFile, readFile, chmod } = await import('node:fs/promises');
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const directory = await mkdtemp(`${tmpdir()}/oit-mineru-orphan-`);
+  const command = `${directory}/fake-mineru.mjs`;
+  // Stands in for mineru-kit: logs a line for every task, as MinerU logs progress, and fails the task if it cannot.
+  await writeFile(command, `#!/usr/bin/env node
+import { createServer } from 'node:http';
+import { writeFileSync, writeSync } from 'node:fs';
+writeFileSync('pid', String(process.pid));
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+createServer((request, response) => {
+  if (request.url === '/v1/health') { response.end('{}'); return; }
+  try { writeSync(2, 'reading a page\\n'); response.statusCode = 404; } catch { response.statusCode = 500; }
+  response.end();
+}).listen(port, '127.0.0.1');
+`);
+  await chmod(command, 0o755);
+  const probe = createServer(); await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = (probe.address() as AddressInfo).port; await new Promise<void>(resolve => probe.close(() => resolve()));
+  const env = { PARSER: 'mineru', MINERU_COMMAND: command, MINERU_PORT: String(port) };
+  // An earlier API process starts MinerU, then exits without stopping it.
+  const earlier = `${directory}/earlier-api.mts`;
+  await writeFile(earlier, `import { MineruService } from ${JSON.stringify(fileURLToPath(new URL('../src/mineru.ts', import.meta.url)))};
+await new MineruService(${JSON.stringify(env)}, '/', ${JSON.stringify(directory)}).parse('x.pdf', Buffer.from('%PDF')).catch(() => {});
+process.exit(0);
+`);
+  assert.equal(spawnSync(process.execPath, ['--import', 'tsx', earlier], { cwd: fileURLToPath(new URL('..', import.meta.url)), stdio: 'ignore' }).status, 0);
+  const service = new MineruService(env, '/', directory);
+  try {
+    // The server it left is reused, and can still write its log: the task reaches it and is answered.
+    await assert.rejects(service.parse('x.pdf', Buffer.from('%PDF')), /MinerU returned HTTP 404/);
+    assert.match(await readFile(`${directory}/mineru.log`, 'utf8'), /reading a page\nreading a page/);
+  } finally {
+    const pid = Number(await readFile(`${directory}/pid`, 'utf8').catch(() => '0'));
+    if (pid) try { process.kill(pid); } catch { /* already gone */ }
+    service.close(); await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a MinerU server that cannot start says why, from its log', async () => {
+  const { MineruService } = await import('../src/mineru.ts');
+  const { writeFile, chmod } = await import('node:fs/promises');
+  const directory = await mkdtemp(`${tmpdir()}/oit-mineru-fails-`);
+  const command = `${directory}/fake-mineru.mjs`;
+  await writeFile(command, `#!/usr/bin/env node
+process.stderr.write('loading models\\nModel weights are missing\\n', () => process.exit(3));
+`);
+  await chmod(command, 0o755);
+  const service = new MineruService({ PARSER: 'mineru', MINERU_COMMAND: command, MINERU_PORT: '9' }, '/', directory);
+  try { await assert.rejects(service.parse('x.pdf', Buffer.from('%PDF')), /^Error: MinerU stopped \(exit 3\)\. Model weights are missing$/); }
+  finally { service.close(); await rm(directory, { recursive: true, force: true }); }
+});
