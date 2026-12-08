@@ -114,7 +114,11 @@ async function pdfTextBlocks(input: Buffer, fromPage = 1): Promise<{ blocks: Raw
       const page = await pdf.getPage(number);
       const { width, height } = page.getViewport({ scale: 1 });
       // Earlier pages stay empty, so page numbers still count from the first page.
-      pages.push({ width, height, items: number < fromPage ? [] : (await page.getTextContent()).items.filter(item => 'str' in item) });
+      if (number < fromPage) { pages.push({ width, height, items: [] }); continue; }
+      const content = await page.getTextContent();
+      // A monospaced font marks code, which the layout pass keeps line by line.
+      const items = content.items.filter(item => 'str' in item).map(item => ({ ...item, mono: content.styles[item.fontName]?.fontFamily === 'monospace' }));
+      pages.push({ width, height, items });
     }
     return { blocks: layoutBlocks(pages), pageCount: pdf.numPages };
   } finally { await close(); }
