@@ -125,25 +125,84 @@ async function batchingService(options: { dropLastWhenLarger?: number; delayMs?:
 }
 const paragraphs = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `p${index}`, text: `Paragraph ${index} about value functions.` }));
 
-test('hosted LLMs get larger parallel batches with byte-identical static system prefix for prompt caching', async () => {
+test('hosted LLMs get crisp parallel batches with byte-identical static system prefix for prompt caching', async () => {
   const service = await batchingService();
   try {
     const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, COMPATIBLE_MODEL: 'cheap-model' });
-    assert.deepEqual([provider.batch?.maxSegments, provider.batch?.maxCharacters, provider.concurrency], [25, 12_000, 8]);
+    assert.deepEqual([provider.batch?.maxSegments, provider.batch?.maxCharacters, provider.concurrency], [12, 5_000, 16]);
     const result = await new TranslationBroker(provider).translate({
-      segments: paragraphs(210),
+      segments: paragraphs(200),
       targetLanguage: 'zh-Hans',
       context: 'Title: Paper\n\nGlossary:\nvalue function=价值函数',
-      segmentContext: { p0: 'Section: 1. Intro', p25: 'Section: 2. Method\nPreceding text: Earlier words.' },
+      segmentContext: { p0: 'Section: 1. Intro', p12: 'Section: 2. Method\nPreceding text: Earlier words.' },
     });
-    assert.equal(result.errors.length, 0); assert.equal(result.results.length, 210);
-    assert.deepEqual(service.sizes.sort((a, b) => b - a), [25, 25, 25, 25, 25, 25, 25, 25, 10]);
-    assert.equal(service.peak(), 8);
+    assert.equal(result.errors.length, 0); assert.equal(result.results.length, 200);
+    assert.deepEqual(service.sizes.sort((a, b) => b - a), [...Array(16).fill(12), 8]);
+    assert.equal(service.peak(), 16);
     // Every batch shares the exact same system prompt prefix (static Title + Glossary, no dynamic local tail).
     assert.equal(new Set(service.systems).size, 1);
     assert.match(service.systems[0]!, /Title: Paper\n\nGlossary:\nvalue function=价值函数/);
     assert.doesNotMatch(service.systems[0]!, /Preceding text:/);
   } finally { await new Promise<void>(resolve => service.server.close(() => resolve())); }
+});
+
+test('a batch with aligned keys keeps valid peers and retries only entries with broken markers', async () => {
+  const sizes: number[] = [];
+  let droppedOnce = false;
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request) body += String(part);
+    const payload = parseUserMap(JSON.parse(body).messages[1].content);
+    const entries = Object.entries(payload);
+    sizes.push(entries.length);
+    const out: Record<string, string> = {};
+    for (const [k, v] of entries) {
+      if (!droppedOnce && k === '3') { droppedOnce = true; out[k] = 'Dropped marker text'; }
+      else out[k] = `T:${v}`;
+    }
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: base, COMPATIBLE_MODEL: 'm', TRANSLATION_RETRY_BASE_MS: '1' });
+    const inputs = Array.from({ length: 6 }, (_, i) => ({ id: `p${i}`, text: i === 3 ? 'Value $x_i$ holds.' : `Sentence ${i}.` }));
+    const result = await new TranslationBroker(provider).translate({ segments: inputs, targetLanguage: 'zh-Hans' });
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.results.length, 6);
+    assert.equal(result.results[3]!.text, 'T:Value $x_i$ holds.');
+    // Only the 1 bad segment was retried; the 5 valid peers were never re-sent.
+    assert.deepEqual(sizes, [6, 1]);
+  } finally { await close(server); }
+});
+
+test('a permanently corrupted segment is isolated without failing its valid batch peers', async () => {
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request) body += String(part);
+    const payload = parseUserMap(JSON.parse(body).messages[1].content);
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(payload)) {
+      out[k] = v.includes('⟪OIT_0⟫') ? 'Always drops protected marker' : `T:${v}`;
+    }
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: base, COMPATIBLE_MODEL: 'm', TRANSLATION_RETRY_BASE_MS: '1' });
+    const inputs = [
+      { id: 'a', text: 'First sentence.' },
+      { id: 'b', text: 'Keep $E=mc^2$ intact.' },
+      { id: 'c', text: 'Third sentence.' },
+    ];
+    const result = await new TranslationBroker(provider).translate({ segments: inputs, targetLanguage: 'zh-Hans' });
+    assert.deepEqual(result.results.map(r => r.id), ['a', 'c']);
+    assert.equal(result.errors.length, 1);
+    assert.equal(result.errors[0]!.id, 'b');
+  } finally { await close(server); }
 });
 
 test('a batch with a missing paragraph is split and retried instead of failing every paragraph', async () => {

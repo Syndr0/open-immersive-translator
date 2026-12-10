@@ -138,6 +138,41 @@ export function validateMapOutput(value: unknown, inputs: Segment[], label: stri
   return outputs;
 }
 
+/**
+ * Like validateMapOutput, but when all expected keys "0".."n-1" are present (so alignment is
+ * guaranteed 1-to-1 with no skipped/shifted keys), separates valid peers from individual entries
+ * that failed emptiness or protected-marker checks so callers retry only the bad entries.
+ */
+export function partitionMapOutput(value: unknown, inputs: Segment[], label: string): { valid: Map<string, Segment>; failed: Segment[]; firstError?: Error } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CliProviderError(`${label} returned an invalid structured translation.`, { invalid: true });
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).length !== inputs.length) throw new CliProviderError(`${label} returned a mismatched translation count.`, { invalid: true });
+  for (let i = 0; i < inputs.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(record, String(i))) throw new CliProviderError(`${label} returned invalid, duplicate or unknown segment IDs.`, { invalid: true });
+  }
+  const valid = new Map<string, Segment>();
+  const failed: Segment[] = [];
+  let firstError: Error | undefined;
+  for (let i = 0; i < inputs.length; i++) {
+    const text = record[String(i)];
+    const source = inputs[i]!;
+    if (typeof text !== 'string') {
+      firstError ??= new CliProviderError(`${label} returned an invalid translation entry.`, { invalid: true });
+      failed.push(source);
+    } else if (source.text.trim() && !text.trim()) {
+      firstError ??= new CliProviderError(`${label} returned an empty translation.`, { invalid: true });
+      failed.push(source);
+    } else if (JSON.stringify((source.text.match(MARKER) ?? []).sort()) !== JSON.stringify((text.match(MARKER) ?? []).sort())) {
+      firstError ??= new CliProviderError(`${label} changed or omitted a protected math/code/link token.`, { invalid: true });
+      failed.push(source);
+    } else {
+      valid.set(source.id, { id: source.id, text });
+    }
+  }
+  if (!valid.size && firstError) throw firstError;
+  return { valid, failed, firstError };
+}
+
 /** Validates Batch-0 joint output {"g":{...},"t":{"0":"..."}} (or direct {"0":"..."} if glossary omitted). */
 export function validateJointOutput(value: unknown, inputs: Segment[], label: string): { segments: Segment[]; glossary?: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CliProviderError(`${label} returned an invalid structured translation.`, { invalid: true });
