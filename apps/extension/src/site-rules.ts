@@ -16,14 +16,24 @@ export interface SiteRule {
 }
 
 interface Entry extends SiteRule {
-  host: RegExp;
+  /** Matched against `location.hostname`; omitted means any host. */
+  host?: RegExp;
   /** Matched against `location.pathname`; omitted means every page of the host. */
   path?: RegExp;
+  /**
+   * A selector the page must match. Docs generators and forum software mark
+   * their pages the same way on every domain, so one entry covers them all.
+   */
+  detect?: string;
 }
 
 const list = (...selectors: string[]) => selectors.join(',');
 
-/** The first entry whose host and path match wins; no match means whole-page translation. */
+/**
+ * The first entry whose host, path and detection all match wins; no match means
+ * whole-page translation. Site entries come before tool entries, so a known
+ * site keeps its own rule even when it is built with a detected tool.
+ */
 const RULES: Entry[] = [
   {
     // Posts (quoted ones too), bios, link cards, Community Notes and articles.
@@ -138,9 +148,88 @@ const RULES: Entry[] = [
   },
   { host: /^pypi\.org$/, include: list('.package-description__summary', '.project-description') },
   { host: /^(?:www\.)?npmjs\.com$/, include: '#readme' },
+  {
+    // Go package docs: package overview and doc comments. Declarations, the index,
+    // "Added in" versions and example code stay original.
+    host: /^pkg\.go\.dev$/,
+    include: list('.Documentation-content', '.UnitReadme-content', '.UnitHeader-overview'),
+    exclude: list(
+      '.Documentation-toc', '.Documentation-index', '.Documentation-declaration', '.Documentation-sinceVersion',
+      '.Documentation-typeHeader', '.Documentation-typeFuncHeader', '.Documentation-typeMethodHeader', '.Documentation-functionHeader',
+      '.Documentation-exampleButtonsContainer', '.Documentation-exampleOutputLabel', '.Documentation-exampleCode', '.Documentation-exampleOutput',
+    ),
+  },
+
+  // Docs generators and forum software, detected on any domain.
+  {
+    // Docusaurus docs and blog pages (custom home pages keep whole-page translation).
+    detect: 'html.plugin-docs, html.plugin-blog',
+    include: list('.theme-doc-markdown', 'article .markdown', 'article header h1', 'article header h2'),
+    exclude: list(
+      '.hash-link', '.theme-doc-toc-mobile', '.theme-doc-footer', '.theme-blog-footer-edit-meta-row', '.theme-code-block',
+      '.theme-doc-version-badge', '.theme-doc-breadcrumbs', '.theme-last-updated', '.theme-edit-this-page',
+    ),
+  },
+  {
+    // VitePress: the doc body, and the hero text and feature cards on home pages.
+    detect: 'meta[name="generator"][content^="VitePress"]',
+    include: list('.vp-doc', '.VPHero .text', '.VPHero .tagline', '.VPFeature .title', '.VPFeature .details'),
+    exclude: list('.header-anchor', '.vp-code-block-title', '.vp-code-group .tabs', '.lang', '.edit-link', '.prev-next', '.pager-link'),
+  },
+  {
+    // Material for MkDocs and Zensical.
+    detect: '[data-md-component="content"]',
+    include: '.md-content',
+    exclude: list('.md-content__button', '.md-path', '.headerlink', '.md-source-file', '.md-feedback', '.tabbed-labels', '.md-tags', '.md-annotation__index', '.md-clipboard'),
+  },
+  {
+    // Sphinx with any theme (Python docs, Read the Docs, Furo, PyData, Alabaster, Book):
+    // the main article. API signatures, permalinks, source links, toctrees,
+    // in-page tables of contents and previous/next links stay original.
+    detect: 'script[src*="documentation_options.js"], html[data-content_root]',
+    include: '[role="main"]',
+    exclude: list(
+      '.headerlink', '.viewcode-link', '.viewcode-back', 'dt.sig', '.sig', '.toctree-wrapper', '.related', '.sphinxsidebar',
+      '.rst-footer-buttons', '.wy-breadcrumbs', '.bd-sidebar-secondary', '.bd-toc', '.bd-header-article', '.bd-footer-article',
+      '.prev-next-area', '.prev-next-footer', '.content-icon-container', '.related-pages', '.sd-tab-label', '.tab-set > label', '.copybtn', '.citation',
+      'nav', 'footer',
+    ),
+  },
+  {
+    // GitBook: page title and description, then the page blocks.
+    detect: 'meta[name="generator"][content^="GitBook"]',
+    include: list('header:has(+ .contents) h1', 'header:has(+ .contents) > p', '.contents[data-content-ref-root]'),
+  },
+  {
+    // rustdoc (docs.rs, the standard library): doc comments and item summaries,
+    // not signatures, item names or stability badges.
+    detect: 'meta[name="generator"][content="rustdoc"]',
+    include: list('.docblock', '.docblock-short'),
+    exclude: list(
+      '.doc-anchor', '.code-header', '.example-wrap', '.stab', '.tooltip',
+      // Hundreds of near-identical trait impl notes ("Performs the conversion.").
+      '#trait-implementations-list', '#synthetic-implementations-list', '#blanket-implementations-list',
+    ),
+  },
+  {
+    // Discourse forums: topic titles, topic lists and posts. Usernames, dates,
+    // categories, tags, like counts and quote attributions stay original.
+    detect: 'meta[name="generator"][content^="Discourse"]',
+    include: list('h1[data-topic-id]', 'a.raw-topic-link', '.topic-excerpt', '.cooked'),
+    exclude: list('aside.quote > .title', '.lightbox-wrapper .meta', '.topic-statuses'),
+  },
+  {
+    // Mastodon (any instance): posts, link cards and profile bios; not names, handles or counters.
+    detect: '#mastodon',
+    include: list('.status__content__text', '.status-card__title', '.status-card__description', '.account__header__content'),
+  },
 ];
 
 const cache = new WeakMap<Document, { href: string; rule?: SiteRule }>();
+
+function detected(document: Document, selector: string): boolean {
+  try { return !!document.querySelector(selector); } catch { return false; }
+}
 
 /** Re-evaluated when a single-page app changes its URL. */
 export function siteRule(document: Document): SiteRule | undefined {
@@ -152,7 +241,8 @@ export function siteRule(document: Document): SiteRule | undefined {
   const known = cache.get(document);
   if (known?.href === href) return known.rule;
   host = host.toLowerCase();
-  const rule = RULES.find(entry => entry.host.test(host) && (!entry.path || entry.path.test(path)));
+  const rule = RULES.find(entry => (!entry.host || entry.host.test(host)) && (!entry.path || entry.path.test(path))
+    && (!entry.detect || detected(document, entry.detect)));
   const value = rule ? { include: rule.include, exclude: rule.exclude } : undefined;
   cache.set(document, { href, rule: value });
   return value;

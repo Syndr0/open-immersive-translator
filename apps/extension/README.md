@@ -24,8 +24,22 @@ On these sites, [`src/site-rules.ts`](src/site-rules.ts) limits translation to w
 | MDN | The article | Sidebars, table of contents, compatibility tables, live examples |
 | PubMed, Google Scholar, Google Search | Result titles and snippets, PubMed titles and abstracts | Authors, venues, URLs, result tags |
 | OpenReview, PyPI, npm | Paper titles and note fields, package summaries and READMEs | Field labels, metadata, navigation |
+| pkg.go.dev | Package overview and doc comments | Declarations, index, versions, example code |
 
-Every other site is translated as a whole page with the filters above.
+Docs generators and forum software are recognized on any domain from the markers they put in every page, so one rule covers every site built with them. A site rule above takes precedence:
+
+| Built with | Examples | Translated | Left original |
+| --- | --- | --- | --- |
+| Docusaurus | React Native, Jest, Docusaurus docs and blogs | Doc and blog article | Sidebar, table of contents, breadcrumbs, version badge, edit links |
+| VitePress | Vite, Vue, Vitest, VitePress | Doc body; hero and feature text on home pages | Sidebar, outline, code-group tabs, prev/next links |
+| Material for MkDocs, Zensical | FastAPI, Pydantic, uv | Article | Navigation, breadcrumbs, permalinks, tab labels |
+| Sphinx (any theme) | Python, NumPy, pandas, PyTorch, Read the Docs projects | Main article | API signatures, permalinks, toctrees, in-page contents, prev/next links |
+| GitBook | GitBook-hosted docs | Page title, description and blocks | Navigation and page outline |
+| rustdoc | docs.rs, the Rust standard library | Doc comments and item summaries | Signatures, item names, stability badges, trait-implementation lists |
+| Discourse | discuss.pytorch.org, discuss.huggingface.co, community.openai.com | Topic titles, topic lists, posts | Usernames, dates, categories, likes, quote attributions |
+| Mastodon | Any instance | Posts, link cards, bios | Names, handles, counters |
+
+Text inside a closed `<details>` element counts as hidden until it is opened. Every other site is translated as a whole page with the filters above.
 
 Before submitting paragraphs, the extension uses [Chrome's built-in language detection](https://developer.chrome.com/docs/extensions/reference/api/i18n#method-detectLanguage). Confident target-language paragraphs and explicit matching source/target settings are left unchanged without a translation job. Mixed or uncertain paragraphs remain eligible; a page-wide `lang` attribute alone never suppresses foreign text. Detection has a short timeout and no model download. Chinese script conversion stays enabled when the detector reports only generic `zh`. Any identical or whitespace-equivalent returned text is not inserted twice and is counted as **unchanged**, separately from translated paragraphs.
 

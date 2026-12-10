@@ -313,3 +313,61 @@ test('rules follow single-page navigation and only apply on their paths', () => 
     ['The borrow checker explained', 'Rust uses ownership to manage memory.']);
   assert.equal(texts('<div id="search"><h3>Unrelated page heading</h3></div>', 'https://www.google.com/maps').length, 1);
 });
+
+test('docs generators are detected on any domain and translate only the article', () => {
+  // Docusaurus
+  assert.deepEqual(texts(`
+    <nav class="theme-layout-navbar"><a href="/docs">Docs</a><a href="/blog">Blog</a></nav>
+    <aside class="theme-doc-sidebar-container"><a class="theme-doc-sidebar-item-link">Getting started</a></aside>
+    <div class="theme-doc-markdown markdown"><header><h1>Introduction</h1></header><p>Ship a documentation site in no time.<a class="hash-link" href="#x">​</a></p></div>
+    <div class="theme-doc-toc-desktop"><a href="#a">Fast track</a></div>
+    <footer class="theme-doc-footer"><a class="theme-edit-this-page">Edit this page</a></footer>`.replace('<nav', '<html class="plugin-docs plugin-id-default"><body><nav'),
+    'https://docs.example.dev/docs'), ['Introduction', 'Ship a documentation site in no time.']);
+  // VitePress
+  assert.deepEqual(texts(`<meta name="generator" content="VitePress v2.0.0">
+    <aside class="VPSidebar"><a class="VPLink">Routing</a></aside>
+    <div class="vp-doc"><h1>Getting Started<a class="header-anchor" href="#x">​</a></h1><p>Try it in your browser.</p></div>
+    <a class="pager-link prev" href="/a"><span>Previous page</span></a>`,
+    'https://vitepress.dev/guide/getting-started'), ['Getting Started', 'Try it in your browser.']);
+  // Material for MkDocs
+  assert.deepEqual(texts(`
+    <nav class="md-nav"><a class="md-nav__link">Tutorial - User Guide</a></nav>
+    <div class="md-content" data-md-component="content"><article class="md-content__inner md-typeset">
+    <nav class="md-path"><a class="md-path__link">Learn</a></nav><h1>First Steps<a class="headerlink" href="#">¶</a></h1><p>The simplest file looks like this.</p></article></div>`,
+    'https://fastapi.tiangolo.com/tutorial/first-steps/'), ['First Steps', 'The simplest file looks like this.']);
+  // Sphinx (any theme)
+  assert.deepEqual(texts(`<script src="_static/documentation_options.js"></script>
+    <div class="sphinxsidebar"><h3>Navigation</h3><p>Previous topic</p></div>
+    <div class="body" role="main"><h1><code class="xref py py-mod docutils literal notranslate"><span class="pre">functools</span></code> — Higher-order functions<a class="headerlink" href="#">¶</a></h1>
+    <dl class="py function"><dt class="sig sig-object py">functools.cache(user_function)</dt><dd><p>Simple lightweight unbounded function cache.</p></dd></dl>
+    <div class="toctree-wrapper"><ul><li><a href="x.html">Installation guide</a></li></ul></div></div>`,
+    'https://docs.python.org/3/library/functools.html'), ['— Higher-order functions', 'Simple lightweight unbounded function cache.']);
+  // rustdoc
+  assert.deepEqual(texts(`<meta name="generator" content="rustdoc">
+    <nav class="sidebar"><a href="#">Derive Macros</a></nav>
+    <div class="main-heading"><h1>Crate serde</h1></div>
+    <div class="docblock"><h2><a class="doc-anchor" href="#serde">§</a>Serde</h2><p>Serde is a framework for serializing data.</p></div>
+    <div id="trait-implementations-list"><div class="docblock"><p>Performs the conversion.</p></div></div>`,
+    'https://docs.rs/serde/latest/serde/'), ['Serde', 'Serde is a framework for serializing data.']);
+  // A site rule wins over a detected tool; pages without a tool marker stay whole-page.
+  assert.deepEqual(texts('<script src="_static/documentation_options.js"></script><div role="main"><p>Main article.</p></div><p>Elsewhere words.</p>', 'https://example.com/docs/'),
+    ['Main article.']);
+  assert.deepEqual(texts('<div role="main"><p>Main article.</p></div><p>Elsewhere words.</p>', 'https://example.com/docs/'), ['Main article.', 'Elsewhere words.']);
+});
+
+test('Discourse forums translate titles and posts, not names, dates or quote attributions', () => {
+  assert.deepEqual(texts(`<meta name="generator" content="Discourse 2026.11.0">
+    <h1 data-topic-id="1"><span class="topic-statuses"></span><a class="fancy-title" href="/t/1">How do you filter uncertain annotations?</a></h1>
+    <div class="topic-meta-data"><span class="names"><a href="/u/ada">ada_lovelace</a></span><span class="relative-date">2h</span></div>
+    <div class="cooked"><aside class="quote"><div class="title">alan said:</div><blockquote><p>Quoted text from an earlier post.</p></blockquote></aside><p>I am building a dataset for robots.</p></div>
+    <div class="post-controls"><span>3 likes</span></div>`,
+    'https://discuss.pytorch.org/t/1'), ['How do you filter uncertain annotations?', 'Quoted text from an earlier post.', 'I am building a dataset for robots.']);
+});
+
+test('text inside a closed <details> is hidden until it opens', () => {
+  const document = new JSDOM('<!DOCTYPE html><details><summary>Show the explanation</summary><p>Hidden explanation text.</p></details>', { url: 'https://example.com/' }).window.document;
+  const read = () => scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText);
+  assert.deepEqual(read(), ['Show the explanation']);
+  document.querySelector('details')!.setAttribute('open', '');
+  assert.deepEqual(read(), ['Show the explanation', 'Hidden explanation text.']);
+});

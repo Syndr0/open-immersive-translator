@@ -83,6 +83,9 @@ export function hidden(element: Element, cache?: Map<Element, boolean>): boolean
 function hiddenSelf(current: Element): boolean {
   {
     if (current.hasAttribute('hidden') || current.getAttribute('aria-hidden')?.trim().toLowerCase() === 'true') return true;
+    // A closed <details> renders only its summary.
+    const parent = current.parentElement;
+    if (parent?.tagName === 'DETAILS' && !parent.hasAttribute('open') && !(current.tagName === 'SUMMARY' && parent.querySelector(':scope > summary') === current)) return true;
     const style = current.ownerDocument.defaultView?.getComputedStyle(current);
     if (!style) return false;
     if (style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility) || style.opacity === '0' || style.getPropertyValue('content-visibility') === 'hidden') return true;
