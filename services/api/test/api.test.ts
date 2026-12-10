@@ -339,12 +339,12 @@ test('library lists documents newest first and delete removes source, record and
   } finally { release?.(); api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
-test('papers: Docling output is validated, figures are stored and served, tables translate per cell with context', async () => {
+test('papers: Docling output is validated, figures and tables stay original images, references stay untranslated, and batches receive local context', async () => {
   // A dot-folder, like the default .data directory, must still serve files.
   const root = await mkdtemp(`${tmpdir()}/oit-paper-test-`), dataDir = `${root}/.data`;
   const worker = `${root}/fake-docling.sh`;
-  // Stands in for the Python worker: writes one figure and prints structured blocks, some invalid.
-  await writeFile(worker, `#!/bin/sh\nprintf 'PNGDATA' > "$3/figure-1.png"\nprintf 'secret' > "$3/../input-copy.txt"\ncat <<'JSON'\n${JSON.stringify({ pageCount: 2, blocks: [
+  // Stands in for the Python worker: writes figure and table images and prints structured blocks, some invalid.
+  await writeFile(worker, `#!/bin/sh\nprintf 'PNGDATA' > "$3/figure-1.png"\nprintf 'TABLEPNG' > "$3/table-1.png"\nprintf 'secret' > "$3/../input-copy.txt"\ncat <<'JSON'\n${JSON.stringify({ pageCount: 2, blocks: [
     { type: 'heading', text: 'A Paper Title', level: 1, page: 1 },
     { type: 'heading', text: 'Abstract', level: 2, page: 1 },
     { type: 'paragraph', text: 'We study tables and figures.', page: 1 },
@@ -353,8 +353,9 @@ test('papers: Docling output is validated, figures are stored and served, tables
     { type: 'script', text: 'not a block type' },
     { type: 'caption', text: 'Figure 1: An overview.', page: 1 },
     { type: 'formula', text: 'E = mc^2', page: 2 },
-    { type: 'table', text: '| Model | Size |\n| --- | --- |\n| prior only | 2B |', page: 2 },
+    { type: 'table', text: '', asset: 'table-1.png', page: 2 },
     { type: 'list', text: 'First contribution.', marker: '1.', page: 2 },
+    { type: 'reference', text: '[1] A. Author. Paper title. 2025.', page: 2 },
   ] })}\nJSON\n`, { mode: 0o755 });
   const contexts: Array<string | undefined> = [];
   const provider: Provider = { ...fixture, async translate(segments, _source, target, _signal, context) {
@@ -368,12 +369,15 @@ test('papers: Docling output is validated, figures are stored and served, tables
     const upload = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'paper.pdf' }, body: '%PDF-1.7 fake' });
     assert.equal(upload.status, 201);
     const { document } = await upload.json();
-    assert.deepEqual(document.blocks.map((block: { type: string }) => block.type), ['heading', 'heading', 'paragraph', 'figure', 'caption', 'formula', 'table', 'list']);
+    assert.deepEqual(document.blocks.map((block: { type: string }) => block.type), ['heading', 'heading', 'paragraph', 'figure', 'caption', 'formula', 'table', 'list', 'reference']);
     assert.equal('assets' in document, false);
     const figure = document.blocks.find((block: { type: string }) => block.type === 'figure');
     const image = await fetch(`${base}/api/documents/${document.id}/assets/${figure.asset}`);
     assert.equal(image.status, 200); assert.equal(image.headers.get('content-type'), 'image/png'); assert.equal(await image.text(), 'PNGDATA');
     assert.match(image.headers.get('cache-control')!, /immutable/);
+    const table = document.blocks.find((block: { type: string }) => block.type === 'table');
+    const tableImage = await fetch(`${base}/api/documents/${document.id}/assets/${table.asset}`);
+    assert.equal(tableImage.status, 200); assert.equal(await tableImage.text(), 'TABLEPNG');
     for (const name of ['figure-2.png', '..%2Finput.pdf', 'input-copy.txt']) {
       const missing = await fetch(`${base}/api/documents/${document.id}/assets/${name}`);
       assert.equal(missing.status, 404); assert.doesNotMatch(missing.headers.get('cache-control') ?? '', /immutable/);
@@ -382,20 +386,74 @@ test('papers: Docling output is validated, figures are stored and served, tables
     const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) }).then(r => r.json());
     let job;
     for (let i = 0; i < 100; i++) { job = await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json()); if (job.status !== 'queued' && job.status !== 'running') break; await new Promise(resolve => setTimeout(resolve, 5)); }
-    assert.equal(job.status, 'completed'); assert.equal(job.total, 6); assert.equal(job.completed, 6);
-    assert.ok(contexts.every(context => context === 'Title: A Paper Title\nAbstract: We study tables and figures.'));
+    assert.equal(job.status, 'completed'); assert.equal(job.total, 5); assert.equal(job.completed, 5);
+    assert.ok(contexts.every(context => context?.startsWith('Title: A Paper Title\nAbstract: We study tables and figures.')));
+    assert.ok(contexts.some(context => context?.includes('Section: Abstract\nPreceding text: We study tables and figures.')));
     const { translations } = await fetch(`${base}/api/documents/${document.id}?targetLanguage=fr`).then(r => r.json());
-    const table = document.blocks.find((block: { type: string }) => block.type === 'table');
-    assert.equal(translations.units[table.id], '| fr: Model | fr: Size |\n| --- | --- |\n| fr: prior only | 2B |');
-    assert.equal(Object.keys(translations.units).length, 6, 'figure and formula are not translated');
+    assert.equal(translations.units[table.id], undefined, 'tables are never translated');
+    const reference = document.blocks.find((block: { type: string }) => block.type === 'reference');
+    assert.equal(translations.units[reference.id], undefined, 'references are never translated');
+    assert.equal(Object.keys(translations.units).length, 5, 'figure, formula, table and reference are not translated');
     const html = await fetch(`${base}/api/documents/${document.id}/export?format=html&targetLanguage=fr`).then(r => r.text());
     assert.ok(html.includes(`<img src="data:image/png;base64,${Buffer.from('PNGDATA').toString('base64')}"`));
+    assert.ok(html.includes(`<img src="data:image/png;base64,${Buffer.from('TABLEPNG').toString('base64')}"`));
     assert.ok(html.includes('<annotation encoding="application/x-tex">E = mc^2</annotation>'));
-    assert.ok(html.includes('prior only<span class="cell-translation">fr: prior only</span>'));
+    assert.ok(html.includes('[1] A. Author. Paper title. 2025.'));
 
     assert.equal((await fetch(`${base}/api/documents/${document.id}`, { method: 'DELETE' })).status, 204);
     await assert.rejects(stat(`${dataDir}/assets/${document.id}`));
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
+});
+
+test('multi-batch document translation extracts a cached glossary once and fails open if extraction errors', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-glossary-test-`);
+  let glossaryCalls = 0;
+  let failGlossary = false;
+  const contexts: Array<string | undefined> = [];
+  const provider: Provider = {
+    kind: 'mock-llm', model: 'm', configured: true, batch: { maxSegments: 2, maxCharacters: 4000 }, concurrency: 2,
+    async extractGlossary(sample) {
+      glossaryCalls++;
+      if (failGlossary) throw new Error('temporary glossary error');
+      assert.match(sample, /Limits of RLVR/);
+      return 'Glossary (use these translations consistently):\n- base model -> 基座模型';
+    },
+    async translate(segments, _source, target, _signal, context) {
+      contexts.push(context);
+      return segments.map(segment => ({ ...segment, text: `${target}: ${segment.text}` }));
+    },
+  };
+  const api = await createApp({ dataDir, provider });
+  const server = api.app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const body = '# Limits of RLVR\n\n## 1. Intro\n\nBase model reasoning.\n\nSecond paragraph.\n\nThird paragraph.';
+    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'rlvr.md' }, body }).then(r => r.json());
+    const run = async (targetLanguage: string) => {
+      const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage }) }).then(r => r.json());
+      for (let i = 0; i < 100; i++) {
+        const job = await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json());
+        if (job.status !== 'queued' && job.status !== 'running') return job;
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      throw new Error('job did not finish');
+    };
+    const first = await run('zh-Hans');
+    assert.equal(first.status, 'completed');
+    assert.equal(glossaryCalls, 1);
+    assert.ok(contexts.length >= 2);
+    assert.ok(contexts.every(context => context?.includes('- base model -> 基座模型')));
+    // A second run for the same document and language reuses the cached glossary without extracting again.
+    const second = await run('zh-Hans');
+    assert.equal(second.status, 'completed');
+    assert.equal(glossaryCalls, 1);
+
+    // If glossary extraction throws for another language, translation still completes cleanly.
+    failGlossary = true;
+    const third = await run('ja');
+    assert.equal(third.status, 'completed');
+    assert.equal(glossaryCalls, 2);
+  } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
 test('formulas kept as images are filled in with validated LaTeX from an agent', async () => {

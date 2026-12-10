@@ -140,7 +140,7 @@ test('library lists server documents and deletes the open one after confirmation
   await expect(page.locator('.library-item', { hasText: 'to-delete.md' })).toHaveCount(0);
 });
 
-test('papers render math with KaTeX and translate table cells beside their source', async ({ page }) => {
+test('papers render math with KaTeX and leave tables untranslated', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Import document', { exact: true }).setInputFiles({
     name: 'paper-elements.md', mimeType: 'text/markdown',
@@ -155,6 +155,6 @@ test('papers render math with KaTeX and translate table cells beside their sourc
   await expect(page.locator('.block-paragraph .translated-content .katex')).toHaveCount(1);
   const table = page.locator('.block-table table');
   await expect(table).toHaveCount(1);
-  await expect(table.locator('.cell-translation')).toHaveText(['[Demo · zh-Hans] Model', '[Demo · zh-Hans] Context type', '[Demo · zh-Hans] prior']);
+  await expect(table.locator('.cell-translation')).toHaveCount(0);
   await expect(table.locator('td').first()).toHaveText('SantaCoder');
 });

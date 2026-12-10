@@ -101,8 +101,11 @@ test('switching service in the app takes effect at once, survives a reload, and 
       // The model list is requested as soon as the address is typed, before any key exists.
       if (request.url === '/v1/models') { response.end(JSON.stringify({ data: [{ id: 'paper-model' }] })); return; }
       authorizations.push(request.headers.authorization);
-      const input = JSON.parse(JSON.parse(body).messages[1].content) as { segments: Array<{ id: string; text: string }> };
-      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ segments: input.segments.map(segment => ({ id: segment.id, text: `[Stand-in] ${segment.text}` })) }) } }] }));
+      // The request ends with a compact indexed map {"0":"text",...}; any lines before it are context.
+      const content = JSON.parse(body).messages[1].content as string;
+      const input = JSON.parse(content.slice(content.lastIndexOf('\n') + 1)) as Record<string, string>;
+      const output = Object.fromEntries(Object.entries(input).map(([index, text]) => [index, `[Stand-in] ${text}`]));
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
     });
   });
   await new Promise<void>(resolve => service.listen(0, '127.0.0.1', resolve));

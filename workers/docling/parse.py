@@ -24,10 +24,10 @@ def convert(path, ocr, formulas):
 
     options = PdfPipelineOptions()
     options.do_ocr = ocr
-    options.do_table_structure = True
+    options.do_table_structure = False
     options.do_formula_enrichment = formulas == "local"
     options.generate_picture_images = True
-    options.generate_page_images = True  # Crops formulas that could not be read as LaTeX.
+    options.generate_page_images = True  # Crops tables and unread formulas directly from the page image.
     options.images_scale = 2.0
     converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
     return converter.convert(path).document
@@ -53,7 +53,7 @@ def heading_level(text, first):
 def blocks_from(document, asset_dir):
     from docling_core.types.doc import CodeItem, DocItemLabel, FormulaItem, GroupItem, GroupLabel, ListItem, PictureItem, SectionHeaderItem, TableItem, TextItem
 
-    blocks, skipped, counts = [], set(), {"figure": 0, "formula": 0}
+    blocks, skipped, counts = [], set(), {"figure": 0, "formula": 0, "table": 0}
     in_references, seen_heading = False, False
 
     def save_image(item, kind="figure"):
@@ -95,9 +95,13 @@ def blocks_from(document, asset_dir):
                 blocks.append({"type": "figure", "text": "", "asset": name, "page": page(item)})
             continue
         if isinstance(item, TableItem):
-            text = table_markdown(item)
-            if text:
-                blocks.append({"type": "table", "text": text, "page": page(item)})
+            name = save_image(item, "table")
+            if name:
+                blocks.append({"type": "table", "text": "", "asset": name, "page": page(item)})
+            else:
+                text = table_markdown(item)
+                if text:
+                    blocks.append({"type": "table", "text": text, "page": page(item)})
             continue
         if not isinstance(item, TextItem):
             continue

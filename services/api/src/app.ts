@@ -1,13 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, documentContext, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, glossarySample, isPendingFormula, isTranslatable, protect, restore, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
@@ -29,7 +29,7 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const version = (JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
 const MAX_JOBS = 1000;
 /** How often a translation waiting for more pages of a PDF checks for them. */
-const PAGE_WAIT_MS = 500;
+const PAGE_WAIT_MS = 150;
 
 /**
  * Blocks a document still being read is expected to have on the pages not read yet,
@@ -315,8 +315,6 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     void (async () => {
       job.status = 'running';
       const failures: string[] = [];
-      // Enough blocks per step for every parallel request to carry a full batch.
-      const batchSize = Math.max(1, Math.min(160, (jobProvider.batch?.maxSegments ?? 8) * (jobProvider.concurrency ?? 2)));
       // Saves blocks whose every segment has arrived, as each provider request
       // finishes, so progress moves steadily and a stop keeps what was done. A newer
       // job, an edit or agent translations for this language take precedence.
@@ -328,60 +326,141 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       // with the text it has; one whose text grew since (a paragraph continued on the
       // next page) is sent again.
       const sent = new Map<string, string>();
-      let document = record.document, done = 0;
-      for (;;) {
-        controller.signal.throwIfAborted();
-        changed();
-        const translatable = document.blocks.filter(isTranslatable);
-        // While pages are still coming, the last block may continue on the next page.
-        const ready = document.parsing ? translatable.slice(0, -1) : translatable;
-        const pending = ready.filter(block => sent.get(block.id) !== block.text);
-        job.total = done + pending.length + translatable.length - ready.length + unreadEstimate(document);
-        advance(job);
-        if (!pending.length) {
-          if (!document.parsing) break;
-          await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
-        } else {
-          const batch = pending.slice(0, batchSize).map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
-          for (const { block } of batch) sent.set(block.id, block.text);
-          const before = done;
-          const settled = new Set<string>();
-          let saving: Promise<void> = Promise.resolve();
-          const collect = (snapshot: TranslationResponse) => {
-            const segments = new Map(snapshot.results.map(item => [item.id, item.text]));
-            const errors = new Set(snapshot.errors.map(item => item.id));
-            const units: Record<string, string> = {};
-            for (const { block, ids } of batch) {
-              if (settled.has(block.id) || !ids.every(id => segments.has(id) || errors.has(id))) continue;
-              settled.add(block.id);
-              const text = assembleTranslation(block, segments);
-              if (text !== undefined) units[block.id] = text;
-            }
-            job.completed = before + settled.size;
-            advance(job);
-            // Saves run one after another, so an older batch never lands after a newer one.
-            saving = saving.then(() => commit(units));
-            return saving;
-          };
-          // Tables are sent cell by cell; every other block is one segment.
-          let result: TranslationResponse;
-          try {
-            result = await jobBroker.translate({ ...input, context: documentContext(document.blocks, document.name), segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
-              if (job.status === 'running') void collect(snapshot).catch(() => {});
-            });
-          } finally { await saving.catch(() => {}); }
+      const completedBlocks = new Set<string>();
+      const inFlight = new Set<Promise<void>>();
+      let waveError: unknown;
+      let saving: Promise<void> = Promise.resolve();
+      let document = record.document;
+      let glossary: string | undefined;
+      let glossaryChecked = false;
+      const glossaryCacheKey = createHash('sha256').update(JSON.stringify([
+        'glossary-v2', jobProvider.cacheNamespace ?? jobProvider.kind, jobProvider.model,
+        input.sourceLanguage ?? 'auto', input.targetLanguage, document.sourceHash,
+      ])).digest('hex');
+      try {
+        for (;;) {
           controller.signal.throwIfAborted();
           changed();
-          await collect(result);
-          failures.push(...result.errors.map(item => item.message));
-          done += batch.length;
-          job.completed = done;
+          if (waveError) throw waveError;
+          const translatable = document.blocks.filter(isTranslatable);
+          // While pages are still coming, the last block may continue on the next page.
+          const ready = document.parsing ? translatable.slice(0, -1) : translatable;
+          const pending = ready.filter(block => sent.get(block.id) !== block.text);
+          const queuedCount = [...sent.keys()].filter(id => !completedBlocks.has(id)).length;
+          job.total = completedBlocks.size + queuedCount + pending.length + translatable.length - ready.length + unreadEstimate(document);
           advance(job);
+          if (!pending.length) {
+            if (!document.parsing) break;
+            await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
+          } else {
+            let jointGlossary = false;
+            if (!glossaryChecked && (jobProvider.translateWithGlossary || jobProvider.extractGlossary)) {
+              const maxSegments = jobProvider.batch?.maxSegments ?? 8;
+              const maxCharacters = jobProvider.batch?.maxCharacters ?? 3500;
+              const pendingCharacters = pending.reduce((sum, block) => sum + block.text.length, 0);
+              if (job.total > maxSegments || pendingCharacters > maxCharacters) {
+                glossaryChecked = true;
+                const cached = store.get(glossaryCacheKey);
+                if (cached !== undefined) {
+                  glossary = cached || undefined;
+                } else if (jobProvider.translateWithGlossary) {
+                  // Piggyback glossary extraction on Batch 0: saves a full call and shows Page 1 immediately.
+                  jointGlossary = true;
+                } else if (jobProvider.extractGlossary) {
+                  const sample = glossarySample(document.blocks, document.name);
+                  if (sample.trim()) {
+                    try {
+                      glossary = await jobProvider.extractGlossary(sample, input.sourceLanguage ?? 'auto', input.targetLanguage, controller.signal);
+                      if (glossary) store.set(glossaryCacheKey, glossary);
+                    } catch (error) {
+                      if (controller.signal.aborted) throw error;
+                    }
+                  }
+                }
+              } else if (!document.parsing) {
+                glossaryChecked = true;
+              }
+            }
+            // When extracting a joint glossary during progressive parsing, send only Batch 0 (up to 8 blocks / 4k chars)
+            // so its leftover blocks merge into full batches with pages 3+ as soon as Batch 0 returns.
+            let selected = pending;
+            if (jointGlossary && document.parsing) {
+              const limit = Math.min(jobProvider.batch?.maxSegments ?? 8, 8);
+              selected = [];
+              let chars = 0;
+              for (const block of pending) {
+                if (selected.length && (selected.length >= limit || chars + block.text.length > 4000)) break;
+                selected.push(block);
+                chars += block.text.length;
+              }
+            }
+            // Hand all ready blocks to the broker's sliding concurrency pool at once (no wave barrier).
+            const batch = selected.map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
+            for (const { block } of batch) {
+              sent.set(block.id, block.text);
+              completedBlocks.delete(block.id);
+            }
+            const settled = new Set<string>();
+            const collect = (snapshot: TranslationResponse) => {
+              const segments = new Map(snapshot.results.map(item => [item.id, item.text]));
+              const errors = new Set(snapshot.errors.map(item => item.id));
+              const units: Record<string, string> = {};
+              for (const { block, ids } of batch) {
+                if (settled.has(block.id) || !ids.every(id => segments.has(id) || errors.has(id))) continue;
+                settled.add(block.id);
+                completedBlocks.add(block.id);
+                const text = assembleTranslation(block, segments);
+                if (text !== undefined) units[block.id] = text;
+              }
+              job.completed = completedBlocks.size;
+              advance(job);
+              // Saves run one after another, so an older batch never lands after a newer one.
+              saving = saving.then(() => commit(units));
+              return saving;
+            };
+            const baseContext = glossary
+              ? [titleContext(document.blocks, document.name), glossary].filter(Boolean).join('\n\n')
+              : jointGlossary
+                ? titleContext(document.blocks, document.name)
+                : documentContext(document.blocks, document.name) || undefined;
+            const localContexts = blockContexts(document.blocks);
+            const wave = (async () => {
+              const result = await jobBroker.translate({
+                ...input,
+                context: baseContext,
+                glossary,
+                extractGlossary: jointGlossary,
+                segmentContext: localContexts,
+                segments: batch.flatMap(({ block }) => translationSegments(block)),
+              }, controller.signal, snapshot => {
+                if (job.status === 'running') void collect(snapshot).catch(() => {});
+              });
+              controller.signal.throwIfAborted();
+              changed();
+              if (result.glossary && !glossary) {
+                glossary = result.glossary;
+                store.set(glossaryCacheKey, glossary);
+              }
+              await collect(result);
+              failures.push(...result.errors.map(item => item.message));
+            })().catch(error => { waveError ??= error; });
+            inFlight.add(wave);
+            void wave.finally(() => inFlight.delete(wave));
+            // Wait for Batch 0 when extracting the glossary (or when parsing is already done);
+            // while pages are still arriving with glossary ready, keep polling so new chunks fill idle slots immediately.
+            if (jointGlossary || !document.parsing) await wave;
+          }
+          const current = await store.load(record.document.id);
+          if (!current) throw new Error('Document was deleted');
+          document = current.document;
         }
-        const current = await store.load(record.document.id);
-        if (!current) throw new Error('Document was deleted');
-        document = current.document;
-      }
+        await Promise.all(inFlight);
+      } finally { await saving.catch(() => {}); }
+      if (waveError) throw waveError;
+      controller.signal.throwIfAborted();
+      changed();
+      job.completed = completedBlocks.size;
+      advance(job);
       if (failures.length) throw new Error(`${failures.length} segments could not be translated. Completed translations were saved. ${failures[0]}`);
       job.progress = 1;
       job.status = 'completed';

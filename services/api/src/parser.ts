@@ -72,7 +72,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v5';
+const PARSER_VERSION = 'parser-v6';
 export const sourceHash = (input: Buffer) => hash(input);
 
 /**
@@ -82,7 +82,7 @@ export const sourceHash = (input: Buffer) => hash(input);
 export function parserKey(name: string, env: NodeJS.ProcessEnv = process.env): string {
   const extension = extname(name).toLowerCase();
   if (extension !== '.pdf') return `basic:${PARSER_VERSION}`;
-  if (env.PARSER === 'mineru') return `mineru:${env.MINERU_TIER || 'standard'}:${PARSER_VERSION}`;
+  if (env.PARSER === 'mineru') return `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}`;
   if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}`;
   return `basic:${PARSER_VERSION}`;
 }
@@ -138,26 +138,57 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
   // A file whose text layer MinerU trusts is read from it throughout, as MinerU reads it in
   // one go; otherwise each part is left to MinerU, whose verdict can differ page to page.
   const ocrMode = whole === 'txt' ? 'txt' : 'auto';
+  const digest = hash(input);
   const first = Math.max(1, Number(env.MINERU_FIRST_PAGES) || 2);
-  const size = Math.max(1, Number(env.MINERU_CHUNK_PAGES) || 4);
+  const size = Math.max(1, Number(env.MINERU_CHUNK_PAGES) || 8);
   const ranges: Array<[number, number]> = [];
   for (let start = 1; start <= total; start = ranges.at(-1)![1] + 1) ranges.push([start, Math.min(total, start + (start === 1 ? first : size) - 1)]);
-  const outputs: MineruOutput[] = [];
-  for (const [start, end] of ranges) {
-    signal?.throwIfAborted();
-    try { outputs.push(await mineru.read(name, input, ranges.length === 1 ? '' : `${start}-${end}`, signal, ocrMode)); }
-    catch (error) {
-      // The first part failing means MinerU cannot read this file; later ones keep what was read.
-      if (start === 1 || signal?.aborted) throw error;
-      const joined = joinMineruOutputs(outputs);
-      return { ...mineruBlocks(joined.result, joined.files), pageCount: total, stoppedAt: start, error };
+  // Read the opening pages first so the reader shows them in seconds and MinerU caches the PDF blob.
+  const [firstStart, firstEnd] = ranges[0]!;
+  signal?.throwIfAborted();
+  const outputs: Array<MineruOutput | undefined> = new Array(ranges.length);
+  outputs[0] = await mineru.read(name, input, ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`, signal, ocrMode, digest);
+  if (ranges.length === 1) return { ...mineruBlocks(outputs[0].result, outputs[0].files), pageCount: total };
+  await onPages(mineruBlocks(outputs[0].result, outputs[0].files), firstEnd, total);
+
+  // Remaining chunks overlap while emitting progress strictly in contiguous page order.
+  const parseConcurrency = Math.max(1, Math.min(4, Number(env.MINERU_PARSE_CONCURRENCY) || 2));
+  let nextIndex = 1, emitted = 0;
+  let failure: { index: number; error: unknown } | undefined;
+  let emitChain: Promise<void> = Promise.resolve();
+  const flushReady = () => {
+    emitChain = emitChain.then(async () => {
+      while (emitted + 1 < ranges.length - 1 && outputs[emitted + 1] && (!failure || emitted + 1 < failure.index)) {
+        emitted++;
+        const joined = joinMineruOutputs(outputs.slice(0, emitted + 1) as MineruOutput[]);
+        await onPages(mineruBlocks(joined.result, joined.files), ranges[emitted]![1], total);
+      }
+    });
+    return emitChain;
+  };
+  await Promise.all(Array.from({ length: Math.min(parseConcurrency, ranges.length - 1) }, async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= ranges.length || (failure && index > failure.index)) return;
+      signal?.throwIfAborted();
+      const [start, end] = ranges[index]!;
+      try {
+        outputs[index] = await mineru.read(name, input, `${start}-${end}`, signal, ocrMode, digest);
+        await flushReady();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (!failure || index < failure.index) failure = { index, error };
+        return;
+      }
     }
-    if (end < total) {
-      const joined = joinMineruOutputs(outputs);
-      await onPages(mineruBlocks(joined.result, joined.files), end, total);
-    }
+  }));
+  await emitChain;
+  if (failure) {
+    const kept = outputs.slice(0, failure.index).filter((output): output is MineruOutput => Boolean(output));
+    const joined = joinMineruOutputs(kept);
+    return { ...mineruBlocks(joined.result, joined.files), pageCount: total, stoppedAt: ranges[failure.index]![0], error: failure.error };
   }
-  const joined = joinMineruOutputs(outputs);
+  const joined = joinMineruOutputs(outputs as MineruOutput[]);
   return { ...mineruBlocks(joined.result, joined.files), pageCount: total };
 }
 
@@ -229,7 +260,7 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
   if (!raw.some(block => block.text.trim())) throw new ClientError('No readable text found. For scanned PDFs, enable the optional Docling OCR adapter.', 422);
   if (raw.length > 5000) throw new ClientError('Document exceeds 5000-block limit', 422);
   // Reusable only when the configured parser did the whole job; a fallback is not cached.
-  const used = parser === 'mineru' ? `mineru:${env.MINERU_TIER || 'standard'}:${PARSER_VERSION}`
+  const used = parser === 'mineru' ? `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}`
     : parser === 'docling' ? `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}` : `basic:${PARSER_VERSION}`;
   const complete = used === parserKey(name, env) && !warnings.some(warning => warning.startsWith('MinerU stopped'));
   return { ...assemble(raw, parser), ...(complete ? { parserKey: used } : {}) };
@@ -266,12 +297,12 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
       if (!BLOCK_TYPES.includes(type) || typeof value.text !== 'string' || value.text.length > 100_000) continue;
       const asset = typeof value.asset === 'string' && names.has(value.asset) ? value.asset : undefined;
       if (type === 'figure' && !asset) continue;
-      if (type === 'formula' && !value.text.trim() && !asset) continue;
+      if ((type === 'formula' || type === 'table') && !value.text.trim() && !asset) continue;
       blocks.push({ type, text: value.text,
         ...(Number.isInteger(value.page) ? { page: value.page as number } : {}),
         ...(type === 'heading' && Number.isInteger(value.level) ? { level: Math.min(6, Math.max(1, value.level as number)) } : {}),
         ...(type === 'list' && typeof value.marker === 'string' ? { marker: value.marker.slice(0, 16) } : {}),
-        ...((type === 'figure' || type === 'formula') && asset ? { asset } : {}),
+        ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset } : {}),
         ...(type === 'formula' && asset && typeof value.hint === 'string' && value.hint.trim() ? { hint: value.hint.trim().slice(0, 2000) } : {}) });
     }
     const used = new Set(blocks.flatMap(block => block.asset ? [block.asset] : []));

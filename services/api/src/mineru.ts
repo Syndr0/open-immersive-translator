@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -29,6 +30,7 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 /** MinerU output is Markdown-flavoured: decode entities and keep the text of the few HTML tags it emits. */
 function clean(text: string): string {
   return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .replace(/<sup>(.*?)<\/sup>/g, '$1').replace(/<sub>(.*?)<\/sub>/g, '$1').replace(/<\/?(?:span|b|i|em|strong|u)\b[^>]*>/g, '')
     .replace(/&(amp|lt|gt|quot|apos|nbsp);|&#(\d+);|&#x([0-9a-f]+);/gi, (match, name?: string, decimal?: string, hex?: string) => {
       if (name) return ENTITIES[name.toLowerCase()] ?? match;
@@ -67,20 +69,22 @@ function htmlTableRows(html: string): string[][] | undefined {
 
 /** A pipe table with one column is a boxed theorem or note that layout analysis took for a table. */
 function singleColumnRows(table: string): string[] | undefined {
+  if (/<table\b/i.test(table)) return undefined;
   const rows = table.trim().split('\n').filter(line => !/^\|?[\s:|-]+\|?$/.test(line));
-  if (!rows.length || rows.some(row => (row.match(/(?<!\\)\|/g) ?? []).length > 2)) return undefined;
+  if (!rows.length || !rows.some(row => /(?<!\\)\|/.test(row)) || rows.some(row => (row.match(/(?<!\\)\|/g) ?? []).length > 2)) return undefined;
   return rows.map(row => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').trim()).filter(Boolean);
 }
 
 export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
   const blocks: Block[] = [];
   const assets: DocumentAsset[] = [];
-  let figures = 0, formulas = 0;
-  const image = (source: string | undefined, kind: 'figure' | 'formula') => {
+  let figures = 0, formulas = 0, tables = 0;
+  const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table') => {
     const bytes = source ? files[source] : undefined;
     const extension = source?.toLowerCase().match(/\.(png|jpe?g)$/)?.[1];
     if (!bytes?.length || !extension) return undefined;
-    const name = `${kind}-${kind === 'figure' ? ++figures : ++formulas}.${extension === 'png' ? 'png' : 'jpg'}`;
+    const index = kind === 'figure' ? ++figures : kind === 'formula' ? ++formulas : ++tables;
+    const name = `${kind}-${index}.${extension === 'png' ? 'png' : 'jpg'}`;
     assets.push({ name, bytes: Buffer.from(bytes) });
     return name;
   };
@@ -125,7 +129,11 @@ export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Ar
         }
         case 'table': {
           const rows = singleColumnRows(raw.content ?? '');
+          // A captionless single-column pipe table is a boxed theorem or note, not a data table.
+          if (rows && !captions.length) { boxed(rows.map(clean), number); break; }
           for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
+          const asset = image(raw.image_source, 'table');
+          if (asset) { blocks.push({ type: 'table', text: '', asset, page: number }); break; }
           const html = /<table\b/i.test(raw.content ?? '') ? htmlTableRows(raw.content!) : undefined;
           if (html) blocks.push({ type: 'table', text: formatTable(html), page: number });
           else if (rows) boxed(rows.map(clean), number);
@@ -223,7 +231,9 @@ export class MineruService {
       try { log = openSync(logPath, 'w'); } catch { /* no log, then */ }
       let child: ChildProcess;
       try {
-        child = spawn(command, ['api-server', '--host', '127.0.0.1', '--port', String(port), '--tier', this.env.MINERU_TIER || 'standard', '--preload-models',
+        const tier = this.env.MINERU_TIER || 'basic';
+        const concurrency = Math.max(1, Math.min(4, Number(this.env.MINERU_CONCURRENCY) || 2));
+        child = spawn(command, ['api-server', '--host', '127.0.0.1', '--port', String(port), '--tier', tier, '--concurrency', String(concurrency), '--preload-models',
           '--retention-seconds', '600', '--upload-dir', join(this.workDirectory, 'uploads')], { cwd: this.workDirectory, stdio: ['ignore', 'ignore', log ?? 'ignore'], shell: false,
           // ONNX Runtime inside MinerU reports usage to Microsoft while models load, and loading
           // waits for it: behind a proxy that holds the connection open, MinerU never came up.
@@ -295,10 +305,11 @@ export class MineruService {
    * `ocrMode` says whether to read the text layer or recognise page images; `auto` lets MinerU decide
    * from the pages it is given.
    */
-  async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000), ocrMode: OcrMode = 'auto'): Promise<MineruOutput> {
+  async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000), ocrMode: OcrMode = 'auto', sha256sum?: string): Promise<MineruOutput> {
     const json = { 'Content-Type': 'application/json' };
+    const digest = sha256sum ?? createHash('sha256').update(input).digest('hex');
     const post = (origin: string, mode: OcrMode) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'standard', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
     const create = async (origin: string) => {
       try { return await post(origin, ocrMode); }
       catch (error) {
@@ -319,15 +330,19 @@ export class MineruService {
       response = await create(origin);
     }
     const created = await response.json() as Task;
-    const upload = created.files[0]?.upload?.url;
-    // The upload link must stay on the same local service.
-    if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
-    await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, signal);
+    const firstFile = created.files[0];
+    // When sha256sum matches an already-uploaded PDF on MinerU, the file starts pending with no upload needed.
+    if (firstFile?.status === 'waiting-file') {
+      const upload = firstFile.upload?.url;
+      // The upload link must stay on the same local service.
+      if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
+      await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, signal);
+    }
     let task = created;
     try {
       // A loopback status check is cheap; checking often matters when a PDF is read in several parts.
       while (!['completed', 'failed', 'canceled'].includes(task.status)) {
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await new Promise(resolve => setTimeout(resolve, 100));
         signal.throwIfAborted();
         task = await (await this.call(origin, `/v1/tasks/${encodeURIComponent(created.task_id)}`, {}, signal)).json() as Task;
       }

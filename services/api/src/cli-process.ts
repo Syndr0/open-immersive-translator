@@ -1,12 +1,190 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
-import type { Segment } from '@oit/core';
+import type { ProviderResult, Segment } from '@oit/core';
 
 /** Shared by the providers that drive a signed-in agent CLI (Codex, Antigravity). */
-export class CliProviderError extends Error {}
+export class CliProviderError extends Error {
+  /** True only when the CLI ran and answered, but its structured translation failed validation. */
+  readonly invalid: boolean;
+  constructor(message: string, options?: { invalid?: boolean }) {
+    super(message);
+    this.invalid = Boolean(options?.invalid);
+  }
+}
 
 const MARKER = /⟪OIT_\d+⟫/g;
+
+/** Normalizes batch segment IDs to short sequential keys so every equal-sized batch shares one JSON schema. */
+export function toShortSegments(segments: Segment[]): { short: Segment[]; toOriginal: Map<string, string> } {
+  const toOriginal = new Map<string, string>();
+  const short = segments.map((segment, index) => {
+    const id = `s${index}`;
+    toOriginal.set(id, segment.id);
+    return { id, text: segment.text };
+  });
+  return { short, toOriginal };
+}
+
+/** Compact indexed map {"0":"...","1":"..."} eliminates repeated id/text keys and long hashes on input & output. */
+export function toIndexedMap(segments: Segment[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (let i = 0; i < segments.length; i++) map[String(i)] = segments[i]!.text;
+  return map;
+}
+
+/** Splits static document context (title + glossary, cacheable prefix) from dynamic per-batch local context. */
+export function splitStaticContext(context?: string): { staticContext?: string; localContext?: string } {
+  const trimmed = context?.trim();
+  if (!trimmed) return {};
+  if (/^(?:Section|Preceding text): /i.test(trimmed)) return { localContext: trimmed };
+  const match = /\n\n(?=(?:Section|Preceding text): )/i.exec(trimmed);
+  if (!match) return { staticContext: trimmed };
+  return {
+    staticContext: trimmed.slice(0, match.index).trim() || undefined,
+    localContext: trimmed.slice(match.index + 2).trim() || undefined,
+  };
+}
+
+/** Parses a JSON object from raw model output, stripping optional markdown fences or stray wrapper prose. */
+export function extractJsonObject(raw: string, label: string): unknown {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+  try { return JSON.parse(trimmed); } catch { /* Fall back to outermost JSON object span. */ }
+  const first = trimmed.indexOf('{'), last = trimmed.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    try { return JSON.parse(trimmed.slice(first, last + 1)); } catch { /* Invalid JSON below. */ }
+  }
+  throw new CliProviderError(`${label} returned invalid JSON.`, { invalid: true });
+}
+
+export const GLOSSARY_INSTRUCTIONS = `Extract 12–20 concise recurring domain terms, title/method concepts, or acronyms from the excerpt for consistent translation into targetLanguage. Prefer short atomic terms over long phrases, and explicitly include recurring acronyms that stay in English (e.g. "ICL":"ICL"). Omit author names, citations, and numbers. Return ONLY a JSON object {"source":"target",...}.`;
+
+export const TRANSLATION_BRIEF = `Translate each value of the input JSON object into targetLanguage accurately and fluently for academic/technical writing. Keep proper nouns, model/method/dataset names, code, citations ([12]), and numbers unchanged. Context (title, glossary, section, preceding text) is read-only reference; follow its glossary consistently and never translate context. Preserve every ⟪OIT_N⟫ marker exactly once and unchanged. Return ONLY a valid JSON object with the exact same numeric keys ("0","1",...). No markdown or commentary.`;
+
+export const JOINT_GLOSSARY_BRIEF = `${TRANSLATION_BRIEF} Also extract 12–20 concise recurring domain terms/acronyms from these segments into "g" ({"term":"translation","ICL":"ICL"}). Return ONLY JSON: {"g":{...},"t":{"0":"...",...}}.`;
+
+export function glossarySchema() {
+  return {
+    type: 'object', additionalProperties: false, required: ['terms'],
+    properties: {
+      terms: {
+        type: 'array', maxItems: 30,
+        items: {
+          type: 'object', additionalProperties: false, required: ['source', 'target'],
+          properties: { source: { type: 'string' }, target: { type: 'string' } },
+        },
+      },
+    },
+  };
+}
+
+/** Validates and formats extracted glossary entries (either {"terms":[...]} or compact {"src":"tgt"}) into a tight prompt block. */
+export function formatGlossary(value: unknown, maxCharacters = 850): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const cleanLine = (raw: string) => raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const pairs: Array<[string, string]> = [];
+  if (Array.isArray((value as { terms?: unknown }).terms)) {
+    for (const entry of (value as { terms: unknown[] }).terms) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as { source?: unknown; target?: unknown };
+      if (typeof item.source === 'string' && typeof item.target === 'string') pairs.push([item.source, item.target]);
+    }
+  } else if (!Array.isArray(value)) {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === 'string') pairs.push([k, v]);
+    }
+  }
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const [rawSource, rawTarget] of pairs) {
+    const source = cleanLine(rawSource), target = cleanLine(rawTarget);
+    if (!source || !target || source.length > 80 || target.length > 80) continue;
+    if (/⟪OIT_\d+⟫/.test(source) || /⟪OIT_\d+⟫/.test(target)) continue;
+    const key = source.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`${source}=${target}`);
+    if (lines.length >= 25) break;
+  }
+  if (!lines.length) return undefined;
+  const header = 'Glossary:';
+  const kept: string[] = [header];
+  let length = header.length;
+  for (const line of lines) {
+    if (length + 1 + line.length > maxCharacters) break;
+    kept.push(line);
+    length += 1 + line.length;
+  }
+  return kept.length > 1 ? kept.join('\n') : undefined;
+}
+
+/** Checks a compact indexed JSON object {"0":"...","1":"..."} against inputs, in order. */
+export function validateMapOutput(value: unknown, inputs: Segment[], label: string): Segment[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CliProviderError(`${label} returned an invalid structured translation.`, { invalid: true });
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== inputs.length) throw new CliProviderError(`${label} returned a mismatched translation count.`, { invalid: true });
+  const outputs: Segment[] = [];
+  for (let i = 0; i < inputs.length; i++) {
+    const key = String(i);
+    if (!Object.prototype.hasOwnProperty.call(record, key)) throw new CliProviderError(`${label} returned invalid, duplicate or unknown segment IDs.`, { invalid: true });
+    const text = record[key];
+    if (typeof text !== 'string') throw new CliProviderError(`${label} returned an invalid translation entry.`, { invalid: true });
+    const source = inputs[i]!;
+    if (source.text.trim() && !text.trim()) throw new CliProviderError(`${label} returned an empty translation.`, { invalid: true });
+    if (JSON.stringify((source.text.match(MARKER) ?? []).sort()) !== JSON.stringify((text.match(MARKER) ?? []).sort())) throw new CliProviderError(`${label} changed or omitted a protected math/code/link token.`, { invalid: true });
+    outputs.push({ id: source.id, text });
+  }
+  return outputs;
+}
+
+/** Validates Batch-0 joint output {"g":{...},"t":{"0":"..."}} (or direct {"0":"..."} if glossary omitted). */
+export function validateJointOutput(value: unknown, inputs: Segment[], label: string): { segments: Segment[]; glossary?: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CliProviderError(`${label} returned an invalid structured translation.`, { invalid: true });
+  const record = value as Record<string, unknown>;
+  if (record.t && typeof record.t === 'object' && !Array.isArray(record.t) && Object.keys(record).every(k => k === 't' || k === 'g')) {
+    return { segments: validateMapOutput(record.t, inputs, label), glossary: record.g !== undefined ? formatGlossary(record.g) : undefined };
+  }
+  return { segments: validateMapOutput(record, inputs, label) };
+}
+
+/**
+ * Splits a CLI batch in half only on output validation errors (`invalid: true`), isolating
+ * a single bad segment without losing its peers. Auth, rate-limit, timeout, abort and
+ * non-zero exit errors fail immediately with no retry.
+ */
+export async function translateWithHalving(
+  segments: Segment[],
+  signal: AbortSignal,
+  runOnce: (batch: Segment[]) => Promise<Segment[]>,
+): Promise<ProviderResult[]> {
+  const state = { succeeded: 0, leafFailures: 0, firstError: undefined as Error | undefined };
+  const run = async (batch: Segment[]): Promise<ProviderResult[]> => {
+    signal.throwIfAborted();
+    try {
+      const outputs = await runOnce(batch);
+      state.succeeded += outputs.length;
+      return outputs;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof CliProviderError) || !error.invalid) throw error;
+      state.firstError ??= error;
+      if (batch.length < 2) {
+        state.leafFailures++;
+        // Stop early when a broken CLI fails consecutive single-segment calls with zero successes.
+        if (state.succeeded === 0 && state.leafFailures >= 2) throw state.firstError;
+        return [{ id: batch[0]!.id, error: error.message }];
+      }
+      const middle = Math.ceil(batch.length / 2);
+      const left = await run(batch.slice(0, middle));
+      const right = await run(batch.slice(middle));
+      return [...left, ...right];
+    }
+  };
+  const results = await run(segments);
+  if (state.succeeded === 0 && state.firstError) throw state.firstError;
+  return results;
+}
 
 /** The first executable file a command names, on its own or along PATH. */
 export function executablePath(command: string, env: NodeJS.ProcessEnv): string | undefined {
@@ -40,18 +218,18 @@ export function outputSchema(segments: Segment[]) {
 
 /** Checks a CLI's structured answer against the segments it was given, in their order. */
 export function validateOutput(value: unknown, inputs: Segment[], label: string): Segment[] {
-  if (!value || typeof value !== 'object' || Object.keys(value).some(key => key !== 'segments') || !Array.isArray((value as { segments?: unknown }).segments)) throw new CliProviderError(`${label} returned an invalid structured translation.`);
+  if (!value || typeof value !== 'object' || Object.keys(value).some(key => key !== 'segments') || !Array.isArray((value as { segments?: unknown }).segments)) throw new CliProviderError(`${label} returned an invalid structured translation.`, { invalid: true });
   const entries = (value as { segments: unknown[] }).segments;
-  if (entries.length !== inputs.length) throw new CliProviderError(`${label} returned a mismatched translation count.`);
+  if (entries.length !== inputs.length) throw new CliProviderError(`${label} returned a mismatched translation count.`, { invalid: true });
   const expected = new Map(inputs.map(segment => [segment.id, segment]));
   const outputs = new Map<string, Segment>();
   for (const entry of entries) {
-    if (!entry || typeof entry !== 'object' || Object.keys(entry).some(key => !['id', 'text'].includes(key))) throw new CliProviderError(`${label} returned an invalid translation entry.`);
+    if (!entry || typeof entry !== 'object' || Object.keys(entry).some(key => !['id', 'text'].includes(key))) throw new CliProviderError(`${label} returned an invalid translation entry.`, { invalid: true });
     const item = entry as { id?: unknown; text?: unknown };
-    if (typeof item.id !== 'string' || typeof item.text !== 'string' || !expected.has(item.id) || outputs.has(item.id)) throw new CliProviderError(`${label} returned invalid, duplicate or unknown segment IDs.`);
+    if (typeof item.id !== 'string' || typeof item.text !== 'string' || !expected.has(item.id) || outputs.has(item.id)) throw new CliProviderError(`${label} returned invalid, duplicate or unknown segment IDs.`, { invalid: true });
     const source = expected.get(item.id)!;
-    if (source.text.trim() && !item.text.trim()) throw new CliProviderError(`${label} returned an empty translation.`);
-    if (JSON.stringify((source.text.match(MARKER) ?? []).sort()) !== JSON.stringify((item.text.match(MARKER) ?? []).sort())) throw new CliProviderError(`${label} changed or omitted a protected math/code/link token.`);
+    if (source.text.trim() && !item.text.trim()) throw new CliProviderError(`${label} returned an empty translation.`, { invalid: true });
+    if (JSON.stringify((source.text.match(MARKER) ?? []).sort()) !== JSON.stringify((item.text.match(MARKER) ?? []).sort())) throw new CliProviderError(`${label} changed or omitted a protected math/code/link token.`, { invalid: true });
     outputs.set(item.id, { id: item.id, text: item.text });
   }
   return inputs.map(input => outputs.get(input.id)!);

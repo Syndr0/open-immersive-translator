@@ -1,35 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, displayTaggedMath, documentContext, formatTable, isTranslatable, parseTable, repairLatex, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, formatTable, glossarySample, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
-test('tables round-trip escaped pipes and translate only cells with words', () => {
+test('tables round-trip escaped pipes for rendering without being sent for translation', () => {
   assert.deepEqual(parseTable(table.text), [['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]);
-  assert.deepEqual(translationSegments(table).map(segment => segment.text), ['Model', 'Size (#params)', 'Success Rate (%)', 'CodeGen | multi', 'prior only']);
-  const results = new Map(translationSegments(table).map(segment => [segment.id, `[${segment.text}]`]));
-  assert.deepEqual(parseTable(assembleTranslation(table, results)!), [['[Model]', '[Size (#params)]', '[Success Rate (%)]'], ['[CodeGen | multi]', '16B', '50.20 ± 0.12'], ['[prior only]', '2B', '$N = 4$']]);
-  results.delete(translationSegments(table)[0]!.id);
-  assert.equal(assembleTranslation(table, results), undefined, 'a table is saved only when every cell succeeded');
+  assert.equal(isTranslatable(table), false);
+  assert.deepEqual(translationSegments(table), []);
+  const paragraph: DocumentBlock = { id: 'p', type: 'paragraph', text: 'Hello.' };
+  assert.deepEqual(translationSegments(paragraph), [{ id: 'p', text: 'Hello.' }]);
+  assert.equal(assembleTranslation(paragraph, new Map([['p', '你好。']])), '你好。');
+  assert.equal(assembleTranslation(paragraph, new Map()), undefined);
 });
 
-test('table cells holding only names, numbers or math are not translated', () => {
-  const names: DocumentBlock = { id: 'n', type: 'table', text: formatTable([
-    ['Model', 'Context type', 'Success Rate (%)'],
-    ['SantaCoder', 'prior', '39.51 ± 0.12'],
-    ['CodeT5-base (FT)', 'post+prior', '0.22B'],
-    ['NT-Prior-Last', 'StarCoderBase', 'RepoFusion (N = 4, l = 512)'],
-    ['Pretrained', 'without Surrounding Context', 'BM25'],
-  ]) };
-  assert.deepEqual(translationSegments(names).map(segment => segment.text), ['Model', 'Context type', 'Success Rate (%)', 'prior', 'post+prior', 'Pretrained', 'without Surrounding Context']);
-});
-
-test('figures, formulas and code are never sent for translation', () => {
-  for (const type of ['figure', 'formula', 'code'] as const) {
+test('figures, formulas, code, tables and references are never sent for translation', () => {
+  for (const type of ['figure', 'formula', 'code', 'table', 'reference'] as const) {
     assert.equal(isTranslatable({ type }), false);
     assert.deepEqual(translationSegments({ id: 'x', type, text: 'E = mc^2' }), []);
   }
-  assert.deepEqual(translationSegments({ id: 'p', type: 'reference', text: '[1] A. Author. A title.' }), [{ id: 'p', text: '[1] A. Author. A title.' }]);
+  for (const type of ['heading', 'paragraph', 'list', 'caption', 'footnote'] as const) {
+    assert.equal(isTranslatable({ type }), true);
+    assert.deepEqual(translationSegments({ id: 'x', type, text: 'Body text.' }), [{ id: 'x', text: 'Body text.' }]);
+  }
 });
 
 test('inline and display math are split from prose, prices are not', () => {
@@ -99,4 +92,63 @@ test('document context carries the title and abstract only', () => {
   ];
   assert.equal(documentContext(blocks, 'paper.pdf'), 'Title: RepoFusion: Training Code Models\nAbstract: We propose RepoFusion.');
   assert.equal(documentContext([], 'notes.md'), 'Title: notes.md');
+});
+
+test('glossary sample combines title, abstract, section headings and opening prose within budget', () => {
+  const blocks: DocumentBlock[] = [
+    { id: '1', type: 'heading', text: 'Limits of RLVR', level: 1 },
+    { id: '2', type: 'heading', text: 'Abstract', level: 2 },
+    { id: '3', type: 'paragraph', text: 'We study base model reasoning boundaries.' },
+    { id: '4', type: 'heading', text: '1. Introduction', level: 2 },
+    { id: '5', type: 'paragraph', text: 'Chain-of-thought sampling improves pass@k.' },
+    { id: '6', type: 'heading', text: '2. Method', level: 2 },
+    { id: '7', type: 'reference', text: '[1] Ignored citation.' },
+  ];
+  const sample = glossarySample(blocks, 'paper.pdf');
+  assert.match(sample, /Title: Limits of RLVR/);
+  assert.match(sample, /Abstract: We study base model reasoning boundaries\./);
+  assert.match(sample, /- 1\. Introduction/);
+  assert.match(sample, /- 2\. Method/);
+  assert.match(sample, /Chain-of-thought sampling improves pass@k\./);
+  assert.equal(sample.includes('Ignored citation'), false);
+  assert.ok(glossarySample(blocks, 'paper.pdf', 80).length <= 80);
+});
+
+test('block contexts carry active section and preceding body prose across figures without resetting on captions', () => {
+  const blocks: DocumentBlock[] = [
+    { id: 't', type: 'heading', text: 'Main Paper Title', level: 1 },
+    { id: 'h1', type: 'heading', text: '1. Introduction', level: 2 },
+    { id: 'p1', type: 'paragraph', text: 'In contrast to approaches relying on human-curated' },
+    { id: 'f1', type: 'figure', text: '', asset: 'figure-1.jpg' },
+    { id: 'c1', type: 'caption', text: 'Figure 1: A very long caption that sits between halves of a split paragraph.' },
+    { id: 'p2', type: 'paragraph', text: 'annotations, RLVR optimizes directly with verifiable rewards.' },
+    { id: 'h2', type: 'heading', text: '2. Method', level: 2 },
+    { id: 'p3', type: 'paragraph', text: 'We formulate the policy gradient objective.' },
+    { id: 'r1', type: 'reference', text: '[1] Author. Title.' },
+  ];
+  const contexts = blockContexts(blocks);
+  assert.equal(contexts.t, undefined);
+  assert.equal(contexts.h1, undefined);
+  assert.equal(contexts.p1, 'Section: 1. Introduction');
+  assert.equal(contexts.c1, 'Section: 1. Introduction\nPreceding text: In contrast to approaches relying on human-curated');
+  // The continuation after Figure 1 still sees p1, not just the intervening caption.
+  assert.equal(contexts.p2, 'Section: 1. Introduction\nPreceding text: In contrast to approaches relying on human-curated');
+  // Entering a new section resets the preceding prose.
+  assert.equal(contexts.p3, 'Section: 2. Method');
+  assert.equal(contexts.r1, undefined);
+});
+
+test('restore keeps adjacent inline math and code spans separated when translation drops whitespace', () => {
+  const source = 'Library $\\mathcal{B}^{(t)} =$ $\\{s_j\\}$, where $\\kappa_j$ is a tag, using `foo` `bar`.';
+  const masked = protect(source);
+  const translated = '技能库⟪OIT_0⟫⟪OIT_1⟫，其中⟪OIT_2⟫是标签，使用⟪OIT_3⟫⟪OIT_4⟫。';
+  const restored = restore(translated, masked);
+  assert.equal(restored, '技能库$\\mathcal{B}^{(t)} =$ $\\{s_j\\}$，其中$\\kappa_j$是标签，使用`foo` `bar`。');
+  // Every inline math segment parses cleanly without collapsing into a stray $$ delimiter.
+  const mathParts = splitMath(restored).filter(part => part.kind === 'math');
+  assert.deepEqual(mathParts, [
+    { kind: 'math', value: '\\mathcal{B}^{(t)} =', display: false },
+    { kind: 'math', value: '\\{s_j\\}', display: false },
+    { kind: 'math', value: '\\kappa_j', display: false },
+  ]);
 });
