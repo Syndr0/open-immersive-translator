@@ -77,7 +77,14 @@ Earlier versions used Google's unofficial web endpoint as the free default. A sa
 
 ### Use your existing Codex sign-in
 
-If Codex is already installed and signed in, it can translate documents using your account's existing allowance. Set these backend values and restart the API:
+The standalone Codex CLI can translate documents using your account's existing allowance. Install it and sign in once:
+
+```bash
+npm install -g @openai/codex
+codex login
+```
+
+Then set these backend values and restart the API:
 
 ```dotenv
 TRANSLATION_PROVIDER=codex
@@ -85,7 +92,7 @@ CODEX_CLI_PATH=codex
 CODEX_MODEL=gpt-6.1-sol
 ```
 
-Use an absolute `CODEX_CLI_PATH` if the desktop app cannot find `codex` on its PATH. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
+Use an absolute `CODEX_CLI_PATH`, such as `/opt/homebrew/bin/codex`, if the desktop app cannot find `codex` on its PATH. Point it at the standalone CLI, not at a copy of Codex bundled inside another app, which can be a prerelease build. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. A translation brief replaces Codex's built-in coding-agent instructions, and the request carries no tools, so a batch costs about half the input tokens of a default `codex exec` run. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
 
 ### Codex and Antigravity CLIs translate documents only
 

@@ -10,7 +10,7 @@ import { codexProvider } from '../src/codex-provider.ts';
 import { providerFromEnv } from '../src/provider.ts';
 
 interface Audit {
-  args: string[]; cwd: string; pid: number; prompt: string;
+  args: string[]; cwd: string; pid: number; prompt: string; instructions: string;
   input: { sourceLanguage: string; targetLanguage: string; segments: Array<{ id: string; text: string }> };
   schema: { additionalProperties: boolean; properties: { segments: { minItems: number; maxItems: number; items: { properties: { id: { enum: string[] } } } } } };
   env: Record<string, string | undefined>;
@@ -35,8 +35,10 @@ process.stdin.on('end', () => {
   const arg = name => args[args.indexOf(name) + 1];
   const input = JSON.parse(prompt.split('TRANSLATION_INPUT_JSON\\n')[1]);
   const schema = JSON.parse(fs.readFileSync(arg('--output-schema'), 'utf8'));
+  const instructionsConfig = args.find(a => a.startsWith('model_instructions_file='));
+  const instructions = instructionsConfig ? fs.readFileSync(JSON.parse(instructionsConfig.slice('model_instructions_file='.length)), 'utf8') : '';
   fs.appendFileSync(${JSON.stringify(runsPath)}, '1\\n');
-  fs.writeFileSync(${JSON.stringify(auditPath)}, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, prompt, input, schema,
+  fs.writeFileSync(${JSON.stringify(auditPath)}, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, prompt, instructions, input, schema,
     env: Object.fromEntries(['OPENAI_API_KEY','GOOGLE_TRANSLATE_API_KEY','COMPATIBLE_API_KEY','CODEX_INTERNAL_TASK_ID','CODEX_HOME','HOME','PATH'].map(k => [k, process.env[k]])) }));
   if (mode === 'hang') { setInterval(() => {}, 1000); return; }
   if (mode === 'flood') { process.stdout.write('x'.repeat(65536)); setInterval(() => {}, 1000); return; }
@@ -86,6 +88,7 @@ test('codex selection reports executable availability without launching or check
   const available = providerFromEnv({ TRANSLATION_PROVIDER: 'codex', CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'explicit-model' });
   assert.equal(available.configured, true);
   assert.equal(available.model, 'explicit-model');
+  assert.deepEqual(available.batch, { maxSegments: 8, maxCharacters: 12_000 });
   const byPath = codexProvider({ CODEX_CLI_PATH: 'codex-fixture', PATH: cli.directory });
   assert.equal(byPath.configured, true);
   assert.notEqual(available.cacheNamespace, cli.provider().cacheNamespace);
@@ -103,7 +106,13 @@ test('codex CLI receives isolated read-only configuration and source only throug
   assert.equal(audit.args[audit.args.indexOf('--model') + 1], 'fixture-model');
   for (const config of ['web_search="disabled"', 'project_doc_max_bytes=0', 'mcp_servers={}', 'model_reasoning_effort="low"']) assert.ok(audit.args.includes(config));
   const disabled = audit.args.flatMap((arg, index) => arg === '--disable' ? [audit.args[index + 1]] : []);
-  for (const feature of ['shell_tool', 'apps', 'browser_use', 'computer_use', 'multi_agent', 'plugins', 'view_image', 'skill_search', 'image_generation']) assert.ok(disabled.includes(feature));
+  for (const feature of ['shell_tool', 'apps', 'browser_use', 'computer_use', 'multi_agent', 'plugins', 'view_image', 'skill_search', 'image_generation', 'goals', 'sleep_tool']) assert.ok(disabled.includes(feature));
+  for (const section of ['include_permissions_instructions', 'include_environment_context', 'include_apps_instructions', 'include_collaboration_mode_instructions', 'skills.include_instructions']) assert.ok(audit.args.includes(`${section}=false`));
+  const instructionsFile = JSON.parse(audit.args.find(arg => arg.startsWith('model_instructions_file='))!.slice('model_instructions_file='.length)) as string;
+  assert.match(instructionsFile, /oit-codex-translation-[^/\\]+[/\\]instructions\.md$/);
+  assert.match(audit.instructions, /You are a translation engine, not a coding agent/);
+  assert.match(audit.instructions, /Preserve every ⟪OIT_N⟫ marker exactly once/);
+  assert.doesNotMatch(audit.prompt, /translation engine/);
   assert.equal(disabled.includes('hooks'), false);
   assert.equal(audit.args.includes('--ignore-rules'), false);
   assert.equal(audit.args.some(arg => arg.includes(inputs[0]!.text)), false);
