@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, formatTable, glossarySample, isTranslatable, parseTable, repairLatex, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, formatTable, glossarySample, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -136,4 +136,19 @@ test('block contexts carry active section and preceding body prose across figure
   // Entering a new section resets the preceding prose.
   assert.equal(contexts.p3, 'Section: 2. Method');
   assert.equal(contexts.r1, undefined);
+});
+
+test('restore keeps adjacent inline math and code spans separated when translation drops whitespace', () => {
+  const source = 'Library $\\mathcal{B}^{(t)} =$ $\\{s_j\\}$, where $\\kappa_j$ is a tag, using `foo` `bar`.';
+  const masked = protect(source);
+  const translated = '技能库⟪OIT_0⟫⟪OIT_1⟫，其中⟪OIT_2⟫是标签，使用⟪OIT_3⟫⟪OIT_4⟫。';
+  const restored = restore(translated, masked);
+  assert.equal(restored, '技能库$\\mathcal{B}^{(t)} =$ $\\{s_j\\}$，其中$\\kappa_j$是标签，使用`foo` `bar`。');
+  // Every inline math segment parses cleanly without collapsing into a stray $$ delimiter.
+  const mathParts = splitMath(restored).filter(part => part.kind === 'math');
+  assert.deepEqual(mathParts, [
+    { kind: 'math', value: '\\mathcal{B}^{(t)} =', display: false },
+    { kind: 'math', value: '\\{s_j\\}', display: false },
+    { kind: 'math', value: '\\kappa_j', display: false },
+  ]);
 });
