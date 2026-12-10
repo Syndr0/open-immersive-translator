@@ -33,11 +33,14 @@ export interface TranslationPresentation {
 }
 
 /** Capture before insertion so a new sibling cannot change the style being sampled. */
-export function createTranslationPresentation(host: Element): TranslationPresentation {
+/** Inline sources longer than this get their translation on its own line, not run on after them. */
+const INLINE_LIMIT = 80;
+
+export function createTranslationPresentation(host: Element, textLength = 0): TranslationPresentation {
   const style = computed(host);
   const display = style?.display ?? '';
-  const inline = ['inline', 'inline-block', 'inline-flex', 'inline-grid'].includes(display)
-    || (!display && ['A', 'SPAN', 'EM', 'STRONG', 'B', 'I', 'SMALL', 'LABEL'].includes(host.tagName));
+  const inline = textLength <= INLINE_LIMIT && (['inline', 'inline-block', 'inline-flex', 'inline-grid'].includes(display)
+    || (!display && ['A', 'SPAN', 'EM', 'STRONG', 'B', 'I', 'SMALL', 'LABEL'].includes(host.tagName)));
   const element = host.ownerDocument.createElement(inline ? 'span' : 'div');
   element.setAttribute('data-oit-layout', inline ? 'inline' : 'block');
   if (/^H[1-6]$/.test(host.tagName)) {

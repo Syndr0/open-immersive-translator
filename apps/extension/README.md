@@ -6,6 +6,27 @@ Start the local API and document reader using the root setup instructions. A sma
 
 The extension reads the rendered DOM and computed CSS locally to group block/inline content into paragraphs. It inserts bilingual additions next to source nodes and copies their typography; the browser's existing CSS still determines layout. It sends prepared paragraph text to the backend, not the whole page's HTML/CSS.
 
+Translation targets reading content, not interface chrome. Interactive widgets (buttons, tabs, menu items, switches and other ARIA widget roles) are left alone. So is text that is only handles, hashtags, links, e-mail addresses or numbers and counters such as `1.2K` or `3h`. When a block's own text sits before nested paragraphs (a Hacker News comment, a list item with a sub-list), its translation goes right after that text. Inline text longer than a short title gets its translation on its own line.
+
+On these sites, [`src/site-rules.ts`](src/site-rules.ts) limits translation to what people read there. Names, handles, counters, sidebars, menus and metadata keep their original text and layout:
+
+| Site | Translated | Left original |
+| --- | --- | --- |
+| X / Twitter | Posts (quoted ones too), bios, link cards, Community Notes, articles | Names, handles, timestamps, trends, sidebars, action bars |
+| GitHub | READMEs, issues, PRs, discussions, releases, wikis, issue/PR titles, repository descriptions (About, trending, search, profiles) | File trees, code, commit lists, labels, user names, counters |
+| Hacker News, Lobsters | Story titles, comments, story text | Domains, users, points, ages, links |
+| Reddit (new and old) | Post titles, self-text, comments | Subreddit and user names, votes, menus |
+| Stack Overflow / Stack Exchange | Question titles, questions, answers, comments, question lists | Votes, tags, user cards, sidebars |
+| Wikipedia | Title and article prose, captions, hatnotes | Edit links, citation markers, references, navboxes, infoboxes, maintenance notices, categories |
+| arXiv (and ar5iv) | Titles and abstracts on abstract, listing and search pages; the body of HTML papers | Authors, subjects, IDs, dates, references, section/equation numbers, tables |
+| Hugging Face | Paper titles and abstracts, the daily-papers list, model/dataset cards, docs, blog | Repository names, tags, stats, file lists |
+| YouTube | Video titles, the description once expanded, comments | Channel names, view counts, menus |
+| MDN | The article | Sidebars, table of contents, compatibility tables, live examples |
+| PubMed, Google Scholar, Google Search | Result titles and snippets, PubMed titles and abstracts | Authors, venues, URLs, result tags |
+| OpenReview, PyPI, npm | Paper titles and note fields, package summaries and READMEs | Field labels, metadata, navigation |
+
+Every other site is translated as a whole page with the filters above.
+
 Before submitting paragraphs, the extension uses [Chrome's built-in language detection](https://developer.chrome.com/docs/extensions/reference/api/i18n#method-detectLanguage). Confident target-language paragraphs and explicit matching source/target settings are left unchanged without a translation job. Mixed or uncertain paragraphs remain eligible; a page-wide `lang` attribute alone never suppresses foreign text. Detection has a short timeout and no model download. Chinese script conversion stays enabled when the detector reports only generic `zh`. Any identical or whitespace-equivalent returned text is not inserted twice and is counted as **unchanged**, separately from translated paragraphs.
 
 The extension requests `activeTab`, `scripting` and `storage`, plus HTTP access to `localhost`/`127.0.0.1` for your local API. Declarative content scripts request access to HTTP and HTTPS websites so the page control can appear before opening the toolbar. Chrome's site-access setting must permit the page. Injection is limited to the top frame; the toolbar can additionally translate frames covered by its active-tab grant. A page control uses its own sender tab and previously injected frames. It cannot select another tab or supply backend credentials. Provider keys belong on the API server. Settings can change local API/reader ports, source/target language and bilingual theme.

@@ -1,8 +1,12 @@
 import { copyTypography, presentationFingerprint } from './presentation';
+import { siteRule } from './site-rules';
 
 export const OWNED = 'data-oit-owned';
 const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'FIGCAPTION', 'TD', 'TH', 'DD', 'DT', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'BODY']);
-const SKIP = 'script,style,noscript,template,textarea,input,select,button,pre,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-oit-ignore]';
+// Interactive widgets are UI controls, not reading content, whatever their tag.
+const WIDGET_ROLES = ['button', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'switch', 'checkbox', 'radio', 'slider', 'spinbutton', 'tooltip', 'progressbar', 'combobox', 'searchbox', 'textbox']
+  .map(role => `[role="${role}"]`).join(',');
+const SKIP = `script,style,noscript,template,textarea,input,select,button,pre,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-oit-ignore],${WIDGET_ROLES}`;
 // Ignore injected targets/UI while retaining the coinstalled extension's source nodes.
 const OTHER_TRANSLATOR = 'immersive-translate-target-wrapper,immersive-translate-target-inner,[class*="immersive-translate-target-"],[data-immersive-translate-target],.immersive-translate-loading,.immersive-translate-error,[id^="immersive-translate-"]:not([id^="immersive-translate-original"])';
 const PROTECTED = 'code,kbd,samp,math,.katex,.MathJax,mjx-container,svg,img';
@@ -31,7 +35,24 @@ function inDocumentBody(node: Node): boolean {
 }
 
 function excluded(element: Element): boolean {
-  return owned(element) || !!element.closest(`${SKIP},${OTHER_TRANSLATOR}`);
+  if (owned(element) || element.closest(`${SKIP},${OTHER_TRANSLATOR}`)) return true;
+  const rule = siteRule(element.ownerDocument);
+  return !!rule?.exclude && !!element.closest(rule.exclude);
+}
+
+/**
+ * Text worth a translation request: something left once handles, hashtags,
+ * links, e-mail addresses and numbers/counters ("1.2K", "3h", "12:30") are removed.
+ */
+export function translatable(sourceText: string): boolean {
+  const rest = sourceText
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, ' ')
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
+    .replace(/\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/\S*)?/gi, ' ')
+    .replace(/[@#][\p{L}\p{N}_]+/gu, ' ')
+    .replace(/\p{N}[\p{N}.,:/]*\s*[A-Za-z万亿]?(?![\p{L}])/gu, ' ')
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+  return rest.length >= 2 && /\p{L}/u.test(rest);
 }
 
 function isBlock(element: Element): boolean {
@@ -85,6 +106,20 @@ function hiddenSelf(current: Element): boolean {
   return false;
 }
 
+/**
+ * A host's own text can sit before nested blocks (`<div>Intro<p>More</p></div>`).
+ * Its translation belongs right after that text, not after the whole host.
+ */
+export function inlineTail(host: Element): ChildNode | undefined {
+  let tail: ChildNode | undefined, blockAfter = false;
+  for (const child of host.childNodes) {
+    if (owned(child) || !child.textContent?.trim()) continue;
+    if (child.nodeType === 1 && isBlock(child as Element)) { if (tail) blockAfter = true; }
+    else { tail = child; blockAfter = false; }
+  }
+  return blockAfter ? tail : undefined;
+}
+
 export function paragraphOwner(node: Node): Element | null {
   if (!inDocumentBody(node)) return null;
   const body = node.ownerDocument!.body;
@@ -108,6 +143,7 @@ export function* paragraphCandidates(root: Element): Generator<Element | null> {
   const scanRoot = root === body || body.contains(root) ? root : root.contains(body) ? body : undefined;
   if (!scanRoot || !inDocumentBody(scanRoot)) return;
   const walker = document.createTreeWalker(scanRoot, 4);
+  const include = siteRule(document)?.include;
   const seen = new Set<Element>();
   // Valid for one slice of the scan: the page may restyle while the scan yields.
   let styles = new Map<Element, boolean>();
@@ -116,8 +152,13 @@ export function* paragraphCandidates(root: Element): Generator<Element | null> {
   while ((node = walker.nextNode())) {
     if (++visits % 128 === 0) { yield null; styles = new Map(); }
     const parent = node.parentElement;
-    if (!parent || !node.textContent?.trim() || excluded(parent) || parent.closest(PROTECTED) || hidden(parent, styles)) continue;
-    const owner = paragraphOwner(node);
+    if (!parent || !node.textContent?.trim()) continue;
+    // A site's reading scope: one paragraph per scope element, never its surroundings.
+    const scope = include ? parent.closest(include) : undefined;
+    if (include && !scope) continue;
+    if (excluded(parent) || parent.closest(PROTECTED) || hidden(parent, styles)) continue;
+    let owner = paragraphOwner(node);
+    if (scope && owner && !scope.contains(owner)) owner = scope;
     if (!owner || seen.has(owner) || excluded(owner) || hidden(owner, styles)) continue;
     seen.add(owner);
     yield owner;
@@ -126,8 +167,7 @@ export function* paragraphCandidates(root: Element): Generator<Element | null> {
 
 export function scanParagraphs(root: Element): Element[] {
   return [...paragraphCandidates(root)].filter((element): element is Element => !!element).filter(element => {
-    const value = serializeParagraph(element).sourceText.trim();
-    return value.length >= 2 && /\p{L}/u.test(value);
+    return translatable(serializeParagraph(element).sourceText.trim());
   });
 }
 
