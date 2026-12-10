@@ -495,3 +495,48 @@ test('broker appends per-batch local context and unmasked long-paragraph tails, 
   const other = await broker.translate({ targetLanguage: 'zh-Hans', glossary: 'Glossary:\n- base model -> 基础模型', segments: [{ id: 'p2', text: 'Second paragraph.' }] });
   assert.equal(other.results[0]!.cached, false);
 });
+
+test('broker skips non-prose literals locally and extracts Batch-0 joint glossary for remaining batches', async () => {
+  const calls: Array<{ kind: string; ids: string[]; context?: string }> = [];
+  const provider: Provider = {
+    kind: 'mock', model: 'm', configured: true, batch: { maxSegments: 2, maxCharacters: 1000 }, concurrency: 2,
+    async translateWithGlossary(segments, _s, target, _sig, context) {
+      calls.push({ kind: 'joint', ids: segments.map(s => s.id), context });
+      return { results: segments.map(s => ({ id: s.id, text: `${target}:${s.text}` })), glossary: 'Glossary:\nRLVR=RLVR' };
+    },
+    async translate(segments, _s, target, _sig, context) {
+      calls.push({ kind: 'plain', ids: segments.map(s => s.id), context });
+      return segments.map(s => ({ id: s.id, text: `${target}:${s.text}` }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const result = await broker.translate({
+    targetLanguage: 'zh-Hans',
+    context: 'Title: RLVR Study',
+    extractGlossary: true,
+    segments: [
+      { id: 'doi', text: 'https://doi.org/10.1038/s41467-024-53387-y' },
+      { id: 'copy', text: '© The Author(s) 2024' },
+      { id: 'p1', text: 'First prose paragraph.' },
+      { id: 'p2', text: 'Second prose paragraph.' },
+      { id: 'p3', text: 'Third prose paragraph.' },
+    ],
+  });
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.glossary, 'Glossary:\nRLVR=RLVR');
+  assert.equal(result.results.find(r => r.id === 'doi')?.cached, true);
+  assert.equal(result.results.find(r => r.id === 'copy')?.cached, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.kind, 'joint');
+  assert.deepEqual(calls[0]!.ids, ['p1:0', 'p2:0']);
+  assert.equal(calls[1]!.kind, 'plain');
+  assert.match(calls[1]!.context!, /Glossary:\nRLVR=RLVR/);
+  // Re-running with the cached glossary hits 100% cache (0 provider calls).
+  const rerun = await broker.translate({
+    targetLanguage: 'zh-Hans',
+    glossary: result.glossary,
+    segments: [{ id: 'p1', text: 'First prose paragraph.' }, { id: 'p3', text: 'Third prose paragraph.' }],
+  });
+  assert.ok(rerun.results.every(r => r.cached));
+  assert.equal(calls.length, 2);
+});

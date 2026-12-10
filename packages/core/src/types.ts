@@ -11,6 +11,8 @@ export interface TranslationRequest {
   glossary?: string;
   /** Per-segment local background (section heading and preceding prose) keyed by segment ID; read-only. */
   segmentContext?: Readonly<Record<string, string>>;
+  /** When true and supported by the provider, the first batch extracts a bilingual glossary alongside its translations. */
+  extractGlossary?: boolean;
 }
 export interface TranslationResult extends Segment { cached?: boolean }
 export interface TranslationResponse {
@@ -18,6 +20,8 @@ export interface TranslationResponse {
   errors: { id: string; message: string }[];
   provider: string;
   model: string;
+  /** Bilingual glossary extracted jointly during Batch 0 when requested. */
+  glossary?: string;
 }
 /**
  * figure: `asset` names a stored image; formula: `text` is LaTeX, or empty while
@@ -76,6 +80,8 @@ export interface Provider {
   translate(segments: Segment[], source: string, target: string, signal: AbortSignal, context?: string): Promise<ProviderResult[]>;
   /** Optional one-shot glossary extraction before translating a multi-batch document. */
   extractGlossary?(sample: string, source: string, target: string, signal: AbortSignal): Promise<string | undefined>;
+  /** Optional joint call: translates Batch 0 and returns a concise bilingual glossary in the same request. */
+  translateWithGlossary?(segments: Segment[], source: string, target: string, signal: AbortSignal, context?: string): Promise<{ results: ProviderResult[]; glossary?: string }>;
 }
 export interface TranslationCache {
   get(key: string): string | undefined;

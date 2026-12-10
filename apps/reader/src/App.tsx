@@ -136,7 +136,7 @@ function ReaderApp() {
         });
         if (!next.parsing) setLibrary(items => items.map(item => item.id === id ? summarize(next) : item));
       } catch (caught) { if (!isAborted(caught)) setPollRetry(count => count + 1); }
-    }, 1500);
+    }, 600);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [document, target, pollRetry]);
 
@@ -311,7 +311,7 @@ function ReaderApp() {
           if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
           break;
         }
-        await wait(850, signal);
+        await wait(300, signal);
       }
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) {

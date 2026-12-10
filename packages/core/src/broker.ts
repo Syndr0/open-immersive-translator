@@ -30,12 +30,20 @@ function unmask(text: string, values: string[]): string {
   return text.replace(/⟪OIT_(\d+)⟫/g, (_match, index: string) => values[Number(index)] ?? '');
 }
 
-function precedingTail(text: string, maximum = 400): string {
+function precedingTail(text: string, maximum = 220): string {
   const compact = text.replace(/\s+/g, ' ').trim();
   if (compact.length <= maximum) return compact;
   const slice = compact.slice(-maximum);
   const space = slice.indexOf(' ');
   return space > 0 && space < slice.length / 2 ? `…${slice.slice(space + 1)}` : `…${slice}`;
+}
+
+/** Blocks with no natural-language words outside protected tokens (bare URLs/DOIs/math/numbers) or stock boilerplate skip the model. */
+function isLiteralPassthrough(raw: string, encodedText: string): boolean {
+  const trimmed = raw.trim();
+  if (/^(?:©\s*(?:The\s+)?Author|doi:\s*\S+$|check for updates$)/i.test(trimmed)) return true;
+  const prose = encodedText.replace(/⟪OIT_\d+⟫/g, '');
+  return !/\p{L}/u.test(prose);
 }
 
 export class TranslationBroker {
@@ -55,16 +63,24 @@ export class TranslationBroker {
     const maxCharacters = this.provider.batch?.maxCharacters ?? 3500;
     if (!Number.isSafeInteger(maxSegments) || maxSegments < 1 || !Number.isSafeInteger(maxCharacters) || maxCharacters < 2) throw new Error('Provider batch limits must be positive integers with at least 2 characters');
     const metadata = { provider: this.provider.kind, model: this.provider.model };
+    let extractedGlossary: string | undefined;
     const snapshot = (): TranslationResponse => ({ ...metadata,
       results: request.segments.flatMap(segment => { const result = results.get(segment.id); return result ? [{ ...result }] : []; }),
       errors: request.segments.flatMap(segment => { const error = errors.get(segment.id); return error ? [{ ...error }] : []; }),
+      ...(extractedGlossary ? { glossary: extractedGlossary } : {}),
     });
     const emit = () => {
       // Observers receive independent cumulative values and cannot fail translation.
       try { onProgress?.(snapshot()); } catch { /* An observer does not own provider work. */ }
     };
+    const cacheKeyFor = (text: string, glossary?: string) => createHash('sha256').update(JSON.stringify([
+      'v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model,
+      request.sourceLanguage ?? 'auto', request.targetLanguage,
+      ...(glossary ? [glossary] : []),
+      text,
+    ])).digest('hex');
     interface Work {
-      key: string; aliases: string[]; encoded: ReturnType<typeof protect>;
+      key: string; sourceText: string; aliases: string[]; encoded: ReturnType<typeof protect>;
       parts: string[]; translated: Array<string | undefined>; remaining: number; settled: boolean;
     }
     interface Chunk { id: string; text: string; index: number; work: Work }
@@ -81,19 +97,15 @@ export class TranslationBroker {
       try {
         signal.throwIfAborted();
         if (!segment.text.trim()) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
-        const key = createHash('sha256').update(JSON.stringify([
-          'v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model,
-          request.sourceLanguage ?? 'auto', request.targetLanguage,
-          ...(request.glossary ? [request.glossary] : []),
-          segment.text,
-        ])).digest('hex');
+        const key = cacheKeyFor(segment.text, request.glossary);
         const cached = this.cache.get(key);
         if (cached !== undefined) { results.set(segment.id, { id: segment.id, text: cached, cached: true }); emit(); continue; }
         const existing = workByKey.get(key);
         if (existing) { existing.aliases.push(segment.id); continue; }
         const encoded = protect(segment.text);
+        if (isLiteralPassthrough(segment.text, encoded.text)) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
         const parts = splitText(encoded.text, Math.min(3500, maxCharacters));
-        const work: Work = { key, aliases: [segment.id], encoded, parts, translated: new Array(parts.length), remaining: parts.length, settled: false };
+        const work: Work = { key, sourceText: segment.text, aliases: [segment.id], encoded, parts, translated: new Array(parts.length), remaining: parts.length, settled: false };
         workByKey.set(key, work);
         for (let index = 0; index < parts.length; index++) chunks.push({ id: `${segment.id}:${index}`, text: parts[index]!, index, work });
       } catch (error) {
@@ -101,17 +113,23 @@ export class TranslationBroker {
       }
     }
     const batches: Chunk[][] = [];
+    const jointFirst = Boolean(request.extractGlossary && this.provider.translateWithGlossary);
+    // Keep Batch 0 lean (title + abstract + opening prose) so Page 1 appears fast and unlocks parallel batches sooner.
+    const firstMaxSegments = jointFirst ? Math.min(maxSegments, 8) : maxSegments;
+    const firstMaxChars = jointFirst ? Math.min(maxCharacters, 4000) : maxCharacters;
     let batch: Chunk[] = [], characters = 0;
     for (const chunk of chunks) {
-      if (batch.length && (batch.length >= maxSegments || characters + chunk.text.length > maxCharacters)) { batches.push(batch); batch = []; characters = 0; }
+      const segLimit = batches.length === 0 ? firstMaxSegments : maxSegments;
+      const charLimit = batches.length === 0 ? firstMaxChars : maxCharacters;
+      if (batch.length && (batch.length >= segLimit || characters + chunk.text.length > charLimit)) { batches.push(batch); batch = []; characters = 0; }
       batch.push(chunk); characters += chunk.text.length;
     }
     if (batch.length) batches.push(batch);
-    await Promise.all(batches.map(async batch => {
+    const runBatch = async (currentBatch: Chunk[], withGlossary: boolean, extraContext?: string) => {
       try {
         await this.withPermit(async () => {
           signal.throwIfAborted();
-          const pending = batch.filter(chunk => !chunk.work.settled);
+          const pending = currentBatch.filter(chunk => !chunk.work.settled);
           if (!pending.length) return;
           const first = pending[0]!;
           let local = request.segmentContext?.[first.work.aliases[0]!];
@@ -120,8 +138,15 @@ export class TranslationBroker {
             const section = local?.split('\n').find(line => line.startsWith('Section: '));
             local = [section, prior ? `Preceding text: ${prior}` : ''].filter(Boolean).join('\n') || local;
           }
-          const batchContext = [request.context, local].filter(Boolean).join('\n\n') || undefined;
-          const outputs = await this.provider.translate(pending.map(({ id, text }) => ({ id, text })), request.sourceLanguage ?? 'auto', request.targetLanguage, signal, batchContext);
+          const batchContext = [request.context, extraContext, local].filter(Boolean).join('\n\n') || undefined;
+          let outputs: ProviderResult[];
+          if (withGlossary && this.provider.translateWithGlossary) {
+            const reply = await this.provider.translateWithGlossary(pending.map(({ id, text }) => ({ id, text })), request.sourceLanguage ?? 'auto', request.targetLanguage, signal, batchContext);
+            outputs = reply.results;
+            if (reply.glossary) extractedGlossary = reply.glossary;
+          } else {
+            outputs = await this.provider.translate(pending.map(({ id, text }) => ({ id, text })), request.sourceLanguage ?? 'auto', request.targetLanguage, signal, batchContext);
+          }
           signal.throwIfAborted();
           const expected = new Set(pending.map(chunk => chunk.id));
           const byId = new Map<string, ProviderResult>();
@@ -147,15 +172,23 @@ export class TranslationBroker {
               if (!work.remaining) {
                 const restored = restore(joinParts(work.parts, work.translated, request.targetLanguage), work.encoded);
                 signal.throwIfAborted();
-                this.cache.set(work.key, restored); work.settled = true;
+                const effectiveKey = extractedGlossary && !request.glossary ? cacheKeyFor(work.sourceText, extractedGlossary) : work.key;
+                this.cache.set(effectiveKey, restored);
+                work.settled = true;
                 for (const id of work.aliases) results.set(id, { id, text: restored, cached: false });
                 emit();
               }
             } catch (error) { fail(work, error); }
           }
         }, signal);
-      } catch (error) { for (const chunk of batch) fail(chunk.work, error); }
-    }));
+      } catch (error) { for (const chunk of currentBatch) fail(chunk.work, error); }
+    };
+    if (request.extractGlossary && this.provider.translateWithGlossary && batches.length) {
+      await runBatch(batches[0]!, true);
+      await Promise.all(batches.slice(1).map(next => runBatch(next, false, extractedGlossary)));
+    } else {
+      await Promise.all(batches.map(next => runBatch(next, false)));
+    }
     return snapshot();
   }
 

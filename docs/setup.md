@@ -109,7 +109,7 @@ ANTIGRAVITY_MODEL=gemini-4-hydrogen-low
 
 `agy` is found on PATH or in `~/.local/bin`, where the installer puts it; set `ANTIGRAVITY_CLI_PATH` otherwise. `agy models` lists the models and `agy usage` the remaining quota.
 
-Each batch of up to 20 paragraphs is one `agy -p` call in a temporary workspace that holds only a translation agent. That agent replaces the CLI's default agent instructions and tools (about 10k tokens per call) with a short translation brief and the single tool print mode needs to return the JSON answer, so a call carries about 3k tokens of overhead. Up to eight calls run at once (`TRANSLATION_CONCURRENCY` changes it). The conversation the CLI saves for each call is deleted afterwards. API keys in the backend environment are not passed to it. Print mode takes its prompt only as a command-line argument, so the batch text is briefly visible to other processes of the same user.
+Each batch of up to 20 paragraphs is one `agy -p` call in a temporary workspace that holds only a tool-free translation agent (`tools: []`). That agent replaces the CLI's default agent instructions and tools (about 10k tokens per call) with a compact translation brief, so a call runs in one turn with minimal overhead and zero thinking tokens. Up to eight calls run at once (`TRANSLATION_CONCURRENCY` changes it). The conversation the CLI saves for each call is deleted afterwards asynchronously. API keys in the backend environment are not passed to it. Print mode takes its prompt only as a command-line argument, so the batch text is briefly visible to other processes of the same user.
 
 ### Use Google Translate without a local model
 

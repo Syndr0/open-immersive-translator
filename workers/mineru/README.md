@@ -41,16 +41,18 @@ Before the first part, MinerU's own classifier checks the whole file (about 1 s)
 
 The file's SHA-256 is checked before parsing. Uploading a file that was already read completely with the same parser and tier reuses that result, including formulas an agent has repaired since, so nothing is parsed twice.
 
-Formula recognition itself (MinerU's formula model, its batching and image crops) happens inside MinerU and is set by its tier: `basic` is about twice as fast as `standard` on formula-heavy notes but misreads more formulas, so `standard` stays the default. Settings:
+Formula recognition itself (MinerU's formula model, its batching and image crops) happens inside MinerU and is set by its tier: because tables are kept as cropped original images rather than transcribed into HTML, `basic` skips slow VLM table transcription and runs ~3.6× faster on table-heavy papers while still extracting display and inline LaTeX; set `MINERU_TIER=standard` if a formula-heavy document needs the VLM formula recognizer. Settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MINERU_COMMAND` | `.venv-mineru/bin/mineru-kit` | The MinerU command |
-| `MINERU_TIER` | `standard` | `flash`, `basic`, `standard` or `advanced` |
+| `MINERU_TIER` | `basic` | `flash`, `basic`, `standard` or `advanced` |
 | `MINERU_PORT` | `8793` | Port for the service the API starts |
 | `MINERU_URL` | | Use an already running MinerU service on this computer instead (loopback only) |
 | `MINERU_FIRST_PAGES` | `2` | Pages in the first part, shown first |
-| `MINERU_CHUNK_PAGES` | `4` | Pages in each later part |
+| `MINERU_CHUNK_PAGES` | `8` | Pages in each later part |
+| `MINERU_PARSE_CONCURRENCY` | `2` | Concurrent later chunks submitted to MinerU |
+| `MINERU_CONCURRENCY` | `2` | Worker concurrency passed to a managed `mineru-kit api-server` |
 | `MINERU_PYTHON` | `python` beside `MINERU_COMMAND` | MinerU's Python, used to classify each PDF once |
 
 If MinerU is missing or fails on a file, the import falls back to Docling (when `DOCLING_PYTHON` is set), then to the built-in parser, and the document carries a note saying so. Each display formula keeps a cropped image next to its LaTeX, so an AI agent can check or repair it with the `get_formulas` / `save_formulas` MCP tools.

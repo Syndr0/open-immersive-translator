@@ -150,6 +150,12 @@ export function displayTaggedMath(text: string): string {
   return splitMath(text).map(part => part.kind === 'text' ? part.value : part.display ? `$$${repairLatex(part.value)}$$` : `$${repairLatex(part.value)}$`).join('');
 }
 
+/** Short title-only context for batches that already carry an extracted glossary (avoids repeating the full abstract). */
+export function titleContext(blocks: DocumentBlock[], name: string, maximum = 160): string {
+  const title = blocks.filter(isTranslatable).find(block => block.type === 'heading')?.text ?? name;
+  return `Title: ${title.replace(/\s+/g, ' ').trim()}`.slice(0, maximum);
+}
+
 /** Title and abstract give the model the paper's subject and terminology. */
 export function documentContext(blocks: DocumentBlock[], name: string, maximum = 1500): string {
   const prose = blocks.filter(isTranslatable);
@@ -165,7 +171,7 @@ export function documentContext(blocks: DocumentBlock[], name: string, maximum =
  * Compact excerpt for one-shot glossary extraction: title, abstract, section headings
  * and opening paragraphs, bounded to keep the glossary call fast.
  */
-export function glossarySample(blocks: DocumentBlock[], name: string, maximum = 4000): string {
+export function glossarySample(blocks: DocumentBlock[], name: string, maximum = 2400): string {
   const parts: string[] = [];
   let used = 0;
   const push = (text: string) => {
@@ -216,7 +222,7 @@ function tailText(text: string, maximum: number): string {
  * the tail of the preceding prose in that section, so parallel batches keep continuity
  * across batch boundaries and figure/table breaks.
  */
-export function blockContexts(blocks: DocumentBlock[], maxPreceding = 500): Record<string, string> {
+export function blockContexts(blocks: DocumentBlock[], maxPreceding = 220): Record<string, string> {
   const contexts: Record<string, string> = {};
   const title = blocks.find(block => block.type === 'heading')?.text.replace(/\s+/g, ' ').trim();
   let section = '';
