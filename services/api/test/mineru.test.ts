@@ -74,6 +74,23 @@ test('math MinerU wraps in escaped dollars is read as math, so it is protected f
   assert.deepEqual(blocks.map(block => block.text), ['Step 1: $v^{\\pi} \\leq \\hat{v}$ for all $\\pi$. A ticket costs \\$5.']);
 });
 
+test('captionless HTML tables stay table images and control bytes are stripped', () => {
+  const sample: MineruResult = { pages: [{ page_idx: 0, blocks: [
+    { type: 'text', content: 'Huazhu Fu2(\u0000), and Yong Xia1,3,4(\u0000)' },
+    { type: 'table', content: '<table><tr><td colspan="2">Clinical Data</td></tr><tr><td>Original</td><td>cT2, N1a</td></tr></table>', image_source: 'images/page_0_table_1.jpg', captions: [] },
+  ] }] };
+  const withImage = mineruBlocks(sample, { 'images/page_0_table_1.jpg': jpeg });
+  assert.deepEqual(withImage.blocks.map(block => [block.type, block.asset ?? null, block.text]), [
+    ['paragraph', null, 'Huazhu Fu2(), and Yong Xia1,3,4()'],
+    ['table', 'table-1.jpg', ''],
+  ]);
+  const withoutImage = mineruBlocks(sample, {});
+  assert.deepEqual(withoutImage.blocks.map(block => [block.type, block.asset ?? null, block.text]), [
+    ['paragraph', null, 'Huazhu Fu2(), and Yong Xia1,3,4()'],
+    ['table', null, '| Clinical Data | Clinical Data |\n| --- | --- |\n| Original | cT2, N1a |'],
+  ]);
+});
+
 test('the result archive is read without extracting anything to disk', () => {
   const archive = zipSync({ 'structured_content.json': strToU8(JSON.stringify(result)), 'images/page_0_equation_9.jpg': jpeg, 'images/page_0_image_8.jpg': jpeg, 'images/../escape.jpg': jpeg, 'markdown.md': strToU8('# ignored') });
   const read = readMineruArchive(archive);

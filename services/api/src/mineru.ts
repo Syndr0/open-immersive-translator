@@ -29,6 +29,7 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 /** MinerU output is Markdown-flavoured: decode entities and keep the text of the few HTML tags it emits. */
 function clean(text: string): string {
   return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .replace(/<sup>(.*?)<\/sup>/g, '$1').replace(/<sub>(.*?)<\/sub>/g, '$1').replace(/<\/?(?:span|b|i|em|strong|u)\b[^>]*>/g, '')
     .replace(/&(amp|lt|gt|quot|apos|nbsp);|&#(\d+);|&#x([0-9a-f]+);/gi, (match, name?: string, decimal?: string, hex?: string) => {
       if (name) return ENTITIES[name.toLowerCase()] ?? match;
@@ -67,8 +68,9 @@ function htmlTableRows(html: string): string[][] | undefined {
 
 /** A pipe table with one column is a boxed theorem or note that layout analysis took for a table. */
 function singleColumnRows(table: string): string[] | undefined {
+  if (/<table\b/i.test(table)) return undefined;
   const rows = table.trim().split('\n').filter(line => !/^\|?[\s:|-]+\|?$/.test(line));
-  if (!rows.length || rows.some(row => (row.match(/(?<!\\)\|/g) ?? []).length > 2)) return undefined;
+  if (!rows.length || !rows.some(row => /(?<!\\)\|/.test(row)) || rows.some(row => (row.match(/(?<!\\)\|/g) ?? []).length > 2)) return undefined;
   return rows.map(row => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').trim()).filter(Boolean);
 }
 
