@@ -107,7 +107,8 @@ test('antigravity selection finds agy on PATH or in ~/.local/bin without launchi
   assert.equal(explicit.model, 'explicit-model');
   assert.notEqual(explicit.cacheNamespace, cli.provider().cacheNamespace);
   assert.deepEqual(explicit.batch, { maxSegments: 20, maxCharacters: 12_000 });
-  assert.equal(explicit.concurrency, 4);
+  assert.equal(explicit.concurrency, 8);
+  assert.equal(antigravityProvider({ ANTIGRAVITY_CLI_PATH: cli.executable, TRANSLATION_CONCURRENCY: '3' }).concurrency, 3);
   await assert.rejects(cli.runs(), { code: 'ENOENT' });
 });
 

@@ -97,7 +97,10 @@ test('codex selection reports executable availability without launching or check
   const available = providerFromEnv({ TRANSLATION_PROVIDER: 'codex', CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'explicit-model' });
   assert.equal(available.configured, true);
   assert.equal(available.model, 'explicit-model');
-  assert.deepEqual(available.batch, { maxSegments: 8, maxCharacters: 12_000 });
+  assert.deepEqual(available.batch, { maxSegments: 16, maxCharacters: 12_000 });
+  assert.equal(available.concurrency, 4);
+  assert.equal(codexProvider({ CODEX_CLI_PATH: cli.executable, TRANSLATION_CONCURRENCY: '9' }).concurrency, 6);
+  assert.equal(codexProvider({ CODEX_CLI_PATH: cli.executable, TRANSLATION_CONCURRENCY: '2' }).concurrency, 2);
   const byPath = codexProvider({ CODEX_CLI_PATH: 'codex-fixture', PATH: cli.directory });
   assert.equal(byPath.configured, true);
   assert.notEqual(available.cacheNamespace, cli.provider().cacheNamespace);

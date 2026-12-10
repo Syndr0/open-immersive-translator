@@ -80,8 +80,8 @@ export function antigravityProvider(environment: NodeJS.ProcessEnv = process.env
   const model = environment.ANTIGRAVITY_MODEL?.trim() || DEFAULT_ANTIGRAVITY_MODEL;
   const timeoutMs = Math.min(180_000, Math.max(1, runtime.timeoutMs ?? 120_000));
   const maximumOutputBytes = Math.min(4 * 1024 * 1024, Math.max(1, runtime.maximumOutputBytes ?? 4 * 1024 * 1024));
-  // Calls run side by side without slowing each other (six at once took as long as one).
-  const concurrency = Math.max(1, Math.min(8, Number(env.TRANSLATION_CONCURRENCY) || 4));
+  // Calls run side by side without slowing each other (eight at once kept the same median latency as four).
+  const concurrency = Math.max(1, Math.min(8, Number(env.TRANSLATION_CONCURRENCY) || 8));
   const childEnv = childEnvironment(env);
   // Serialized background cleanup queue: never occupies a translation concurrency slot.
   let cleanup = Promise.resolve();

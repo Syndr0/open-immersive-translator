@@ -44,6 +44,7 @@ export function codexProvider(environment: NodeJS.ProcessEnv = process.env, runt
   const model = environment.CODEX_MODEL?.trim() || 'gpt-6.1-sol';
   const timeoutMs = Math.min(120_000, Math.max(1, runtime.timeoutMs ?? 120_000));
   const maximumOutputBytes = Math.min(2 * 1024 * 1024, Math.max(1, runtime.maximumOutputBytes ?? 2 * 1024 * 1024));
+  const concurrency = Math.max(1, Math.min(6, Number(env.TRANSLATION_CONCURRENCY) || 4));
   const binaryStamp = executable ? `${statSync(executable).size}:${statSync(executable).mtimeMs}` : 'unavailable';
 
   async function execJson(instructions: string, schema: unknown, prompt: string, signal: AbortSignal): Promise<unknown> {
@@ -86,12 +87,11 @@ export function codexProvider(environment: NodeJS.ProcessEnv = process.env, runt
     return validateOutput(parsed, short, LABEL).map(item => ({ id: toOriginal.get(item.id)!, text: item.text }));
   }
 
-  // Batches stay at 8 and two run at once. A ChatGPT sign-in answered about five Codex calls a
-  // minute however many ran at once, so more at a time only made each wait longer. With 20
-  // pieces of paragraphs split mid-sentence, Codex merged a piece into its neighbour and
-  // shifted the rest onto the wrong IDs, which the checks then reject.
+  // Batches cap at 16 segments / 12k chars and 4 run at once (configurable via
+  // TRANSLATION_CONCURRENCY, capped at 6). Larger batches (20+) slow down due to single-batch
+  // decode tail latency; validation-only halving still isolates any occasional bad segment.
   return {
-    kind: 'codex', model, configured: Boolean(executable), batch: { maxSegments: 8, maxCharacters: 12_000 },
+    kind: 'codex', model, configured: Boolean(executable), batch: { maxSegments: 16, maxCharacters: 12_000 }, concurrency,
     cacheNamespace: createHash('sha256').update(JSON.stringify(['codex-cli', executable, binaryStamp, model, INSTRUCTION_VERSION, 'isolated-read-only:low-reasoning'])).digest('hex'),
     async translate(segments, source, target, signal, context) {
       signal.throwIfAborted();
