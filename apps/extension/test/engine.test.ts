@@ -450,3 +450,45 @@ test('a late fatal error after Restore cannot recreate errors, overlays or faile
   assert.equal(engine.status().failed, 0); assert.equal(engine.status().error, undefined);
   engine.restore(); window.close();
 });
+
+test('a comment whose first paragraph is bare text gets that translation before its nested paragraphs', async () => {
+  const window = new JSDOM('<div class="commtext">First paragraph of the comment.<p>Second paragraph of the comment.</p><p>Third paragraph of the comment.</p></div>', { url: 'https://news.ycombinator.com/item?id=1' }).window;
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => ({ results: fixtureResults(segments), errors: [] }) });
+  await waitFor(() => engine.status().state === 'ready');
+  const order = [...window.document.querySelector('.commtext')!.childNodes].map(node => node.textContent!.trim());
+  assert.deepEqual(order, [
+    'First paragraph of the comment.', 'Fixture: First paragraph of the comment.',
+    'Second paragraph of the comment.', 'Fixture: Second paragraph of the comment.',
+    'Third paragraph of the comment.', 'Fixture: Third paragraph of the comment.',
+  ]);
+  engine.restore();
+  assert.equal(window.document.querySelector('.commtext')!.innerHTML, 'First paragraph of the comment.<p>Second paragraph of the comment.</p><p>Third paragraph of the comment.</p>');
+  window.close();
+});
+
+test('hidden or out-of-flow trailing children do not move a paragraph translation inside it', async () => {
+  const window = new JSDOM('<!DOCTYPE html><p id="summary">Read the summary of this research.<span style="display:block;position:absolute">Screen reader label</span><span hidden style="display:block">Hidden note</span></p>', { url: 'https://example.com/' }).window;
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => ({ results: fixtureResults(segments), errors: [] }) });
+  await waitFor(() => engine.status().state === 'ready');
+  const summary = window.document.querySelector('#summary')!;
+  assert.equal(summary.nextElementSibling?.textContent, 'Fixture: Read the summary of this research.');
+  assert.ok(![...summary.querySelectorAll('[data-oit-owned]')].some(node => node.textContent!.includes('Read the summary')));
+  engine.restore(); window.close();
+});
+
+test('short inline titles keep an inline translation; long inline text gets its own line', async () => {
+  const long = 'A long abstract excerpt that runs well past a single line of text in a search result list.';
+  const layout = async (html: string, url: string, selector: string) => {
+    const window = new JSDOM(`<!DOCTYPE html>${html}`, { url }).window;
+    const engine = new PageTranslator(window.document);
+    engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => ({ results: fixtureResults(segments), errors: [] }) });
+    await waitFor(() => engine.status().state === 'ready');
+    const value = window.document.querySelector(selector)!.nextElementSibling?.getAttribute('data-oit-layout');
+    engine.restore(); window.close();
+    return value;
+  };
+  assert.equal(await layout('<span class="titleline"><a href="/x">Show HN: a tiny tool</a></span>', 'https://news.ycombinator.com/', '.titleline > a'), 'inline');
+  assert.equal(await layout(`<ol><li class="arxiv-result"><p class="abstract"><span class="abstract-short">${long}</span></p></li></ol>`, 'https://arxiv.org/search/?query=x', '.abstract-short'), 'block');
+});

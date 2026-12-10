@@ -1,4 +1,4 @@
-import { OWNED, owned, paragraphCandidates, paragraphOwner, renderTranslation, scanParagraphs, serializeParagraph, type Serialization } from './dom';
+import { OWNED, inlineTail, owned, paragraphCandidates, paragraphOwner, renderTranslation, scanParagraphs, serializeParagraph, translatable, type Serialization } from './dom';
 import { createTranslationPresentation } from './presentation';
 
 export interface TranslationReply {
@@ -85,7 +85,7 @@ export class PageTranslator {
     });
     if (this.document.documentElement) this.observer.observe(this.document.documentElement, {
       subtree: true, characterData: true, childList: true, attributes: true,
-      attributeFilter: ['href', 'src', 'alt', 'title', 'translate', 'contenteditable', 'hidden', 'aria-hidden', 'class', 'style'],
+      attributeFilter: ['href', 'src', 'alt', 'title', 'translate', 'contenteditable', 'hidden', 'aria-hidden', 'class', 'style', 'open'],
     });
     this.report();
   }
@@ -172,7 +172,7 @@ export class PageTranslator {
         const host = item.value;
         if (host && this.inBody(host)) {
           const source = serializeParagraph(host);
-          if (source.sourceText.length >= 2 && /\p{L}/u.test(source.sourceText)) {
+          if (translatable(source.sourceText)) {
             task.candidates.add(host);
             const previous = this.records.get(host);
             if (previous?.source.signature !== source.signature) {
@@ -301,12 +301,14 @@ export class PageTranslator {
       record.wrapper.replaceChildren();
       return record.wrapper;
     }
-    const { element, placement } = createTranslationPresentation(record.host);
+    const { element, placement } = createTranslationPresentation(record.host, record.source.sourceText.length);
     element.setAttribute(OWNED, 'translation');
     element.className = `oit-translation oit-${this.options?.theme ?? 'subtle'}`;
     element.setAttribute('lang', this.options?.targetLanguage ?? '');
     element.setAttribute('dir', /^(ar|he|fa|ur)(-|$)/.test(this.options?.targetLanguage ?? '') ? 'rtl' : 'auto');
-    if (placement === 'append') record.host.append(element);
+    const tail = inlineTail(record.host);
+    if (tail) tail.after(element);
+    else if (placement === 'append') record.host.append(element);
     else record.host.after(element);
     record.wrapper = element;
     return element;
