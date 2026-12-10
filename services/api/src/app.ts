@@ -381,8 +381,21 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
                 glossaryChecked = true;
               }
             }
+            // When extracting a joint glossary during progressive parsing, send only Batch 0 (up to 8 blocks / 4k chars)
+            // so its leftover blocks merge into full batches with pages 3+ as soon as Batch 0 returns.
+            let selected = pending;
+            if (jointGlossary && document.parsing) {
+              const limit = Math.min(jobProvider.batch?.maxSegments ?? 8, 8);
+              selected = [];
+              let chars = 0;
+              for (const block of pending) {
+                if (selected.length && (selected.length >= limit || chars + block.text.length > 4000)) break;
+                selected.push(block);
+                chars += block.text.length;
+              }
+            }
             // Hand all ready blocks to the broker's sliding concurrency pool at once (no wave barrier).
-            const batch = pending.map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
+            const batch = selected.map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
             for (const { block } of batch) {
               sent.set(block.id, block.text);
               completedBlocks.delete(block.id);
