@@ -3,8 +3,9 @@ import type { DocumentBlock, Segment } from './types.ts';
 
 export type { BlockType, DocumentBlock } from './types.ts';
 
-/** Figures, display formulas and code are shown as-is and never sent to a provider. */
-export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) => block.type !== 'code' && block.type !== 'formula' && block.type !== 'figure';
+/** Figures, display formulas, code, tables and references are shown as-is and never sent to a provider. */
+export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) =>
+  block.type !== 'code' && block.type !== 'formula' && block.type !== 'figure' && block.type !== 'table' && block.type !== 'reference';
 
 /** A formula whose LaTeX is not known yet; its image is shown until an agent reads it. */
 export const isPendingFormula = (block: Pick<DocumentBlock, 'type' | 'text' | 'asset'>) => block.type === 'formula' && !block.text.trim() && !!block.asset;
@@ -24,32 +25,15 @@ export function formatTable(rows: string[][]): string {
   return [line(rows[0] ?? []), `|${' --- |'.repeat(width)}`, ...rows.slice(1).map(line)].join('\n');
 }
 
-/** CamelCase, digits, acronyms and capitalised hyphen names: model, method and dataset names. */
-const nameLike = (word: string) => /\p{Ll}\p{Lu}|\d|^\p{Lu}+-/u.test(word) || /^\p{Lu}{2,}$/u.test(word);
-/**
- * A cell is translated only for its ordinary words. Numbers, symbols and names
- * read the same in every language, and a lone name gives a provider no context.
- */
-const needsTranslation = (cell: string) => (cell.replace(/\$[^$]*\$/g, '').match(/[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu) ?? [])
-  .some(word => /\p{L}{2,}/u.test(word) && !nameLike(word));
-const cellId = (blockId: string, row: number, column: number) => `${blockId}~${row}~${column}`;
-
-/** One provider segment per table cell, so pipes and alignment never reach the model. */
+/** Translatable blocks become one segment each; tables, figures, formulas, code and references stay untranslated. */
 export function translationSegments(block: DocumentBlock): Segment[] {
   if (!isTranslatable(block)) return [];
-  if (block.type !== 'table') return [{ id: block.id, text: block.text }];
-  return parseTable(block.text).flatMap((row, r) => row.flatMap((cell, c) => needsTranslation(cell) ? [{ id: cellId(block.id, r, c), text: cell }] : []));
+  return [{ id: block.id, text: block.text }];
 }
 
-/**
- * The saved translation for a block from its segment results, or undefined while
- * any segment is missing. Untranslated table cells keep their source value.
- */
+/** The saved translation for a block from its segment results, or undefined while missing. */
 export function assembleTranslation(block: DocumentBlock, results: ReadonlyMap<string, string>): string | undefined {
-  if (block.type !== 'table') return results.get(block.id);
-  const segments = translationSegments(block);
-  if (segments.some(segment => !results.has(segment.id))) return undefined;
-  return formatTable(parseTable(block.text).map((row, r) => row.map((cell, c) => results.get(cellId(block.id, r, c)) ?? cell)));
+  return results.get(block.id);
 }
 
 export type InlinePart = { kind: 'text'; value: string } | { kind: 'math'; value: string; display: boolean };
@@ -168,11 +152,89 @@ export function displayTaggedMath(text: string): string {
 
 /** Title and abstract give the model the paper's subject and terminology. */
 export function documentContext(blocks: DocumentBlock[], name: string, maximum = 1500): string {
-  const prose = blocks.filter(block => isTranslatable(block) && block.type !== 'table');
+  const prose = blocks.filter(isTranslatable);
   const title = prose.find(block => block.type === 'heading')?.text ?? name;
   const marker = prose.findIndex(block => /^abstract\b/i.test(block.text.trim()));
   const abstractBlock = marker < 0 ? prose.find(block => block.type === 'paragraph' && block.text.length > 300)
     : /^abstract\W*$/i.test(prose[marker]!.text.trim()) ? prose.slice(marker + 1).find(block => block.type === 'paragraph') : prose[marker];
   const abstract = abstractBlock?.text.replace(/^abstract\W*/i, '').replace(/\s+/g, ' ').trim();
   return `Title: ${title.replace(/\s+/g, ' ').trim()}${abstract ? `\nAbstract: ${abstract}` : ''}`.slice(0, maximum);
+}
+
+/**
+ * Compact excerpt for one-shot glossary extraction: title, abstract, section headings
+ * and opening paragraphs, bounded to keep the glossary call fast.
+ */
+export function glossarySample(blocks: DocumentBlock[], name: string, maximum = 4000): string {
+  const parts: string[] = [];
+  let used = 0;
+  const push = (text: string) => {
+    if (!text || used >= maximum) return;
+    const sep = parts.length ? '\n\n' : '';
+    const room = maximum - used - sep.length;
+    if (room <= 0) return;
+    const piece = text.slice(0, room);
+    parts.push(piece);
+    used += sep.length + piece.length;
+  };
+  const intro = documentContext(blocks, name, Math.min(2000, maximum));
+  push(intro);
+  const prose = blocks.filter(isTranslatable);
+  const title = prose.find(block => block.type === 'heading')?.text.replace(/\s+/g, ' ').trim();
+  const headings: string[] = [];
+  const seen = new Set<string>(title ? [title.toLowerCase()] : []);
+  for (const block of prose) {
+    if (block.type !== 'heading') continue;
+    const line = block.text.replace(/\s+/g, ' ').trim();
+    if (!line || seen.has(line.toLowerCase())) continue;
+    seen.add(line.toLowerCase());
+    headings.push(line);
+  }
+  if (headings.length) push(`Headings:\n${headings.slice(0, 40).map(line => `- ${line}`).join('\n').slice(0, 1000)}`);
+  const opening: string[] = [];
+  for (const block of prose) {
+    if (block.type !== 'paragraph') continue;
+    const line = block.text.replace(/\s+/g, ' ').trim();
+    if (!line || intro.includes(line.slice(0, Math.min(120, line.length)))) continue;
+    opening.push(line);
+    if (opening.join('\n').length >= maximum - used) break;
+  }
+  if (opening.length) push(`Excerpt:\n${opening.join('\n')}`);
+  return parts.join('\n\n').slice(0, maximum);
+}
+
+function tailText(text: string, maximum: number): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact.length <= maximum) return compact;
+  const slice = compact.slice(-maximum);
+  const space = slice.indexOf(' ');
+  return space > 0 && space < slice.length / 2 ? `…${slice.slice(space + 1)}` : `…${slice}`;
+}
+
+/**
+ * Read-only local background for each translatable block: the active section heading and
+ * the tail of the preceding prose in that section, so parallel batches keep continuity
+ * across batch boundaries and figure/table breaks.
+ */
+export function blockContexts(blocks: DocumentBlock[], maxPreceding = 500): Record<string, string> {
+  const contexts: Record<string, string> = {};
+  const title = blocks.find(block => block.type === 'heading')?.text.replace(/\s+/g, ' ').trim();
+  let section = '';
+  let recent: string[] = [];
+  for (const block of blocks) {
+    const text = block.text.replace(/\s+/g, ' ').trim();
+    if (block.type === 'heading') {
+      if (text && text !== title) section = text;
+      recent = [];
+      continue;
+    }
+    if (!isTranslatable(block) || !text) continue;
+    const parts: string[] = [];
+    if (section) parts.push(`Section: ${section}`);
+    if (recent.length) parts.push(`Preceding text: ${tailText(recent.join(' '), maxPreceding)}`);
+    if (parts.length) contexts[block.id] = parts.join('\n');
+    // Captions and footnotes do not displace the body prose that may continue right after a figure.
+    if (block.type === 'paragraph' || block.type === 'list') recent = [...recent.slice(-1), text];
+  }
+  return contexts;
 }

@@ -1,13 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, documentContext, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, glossarySample, isPendingFormula, isTranslatable, protect, restore, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
@@ -329,6 +329,8 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       // next page) is sent again.
       const sent = new Map<string, string>();
       let document = record.document, done = 0;
+      let glossary: string | undefined;
+      let glossaryChecked = false;
       for (;;) {
         controller.signal.throwIfAborted();
         changed();
@@ -342,6 +344,34 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
           if (!document.parsing) break;
           await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
         } else {
+          if (!glossaryChecked && jobProvider.extractGlossary) {
+            const maxSegments = jobProvider.batch?.maxSegments ?? 8;
+            const maxCharacters = jobProvider.batch?.maxCharacters ?? 3500;
+            const pendingCharacters = pending.reduce((sum, block) => sum + block.text.length, 0);
+            if (job.total > maxSegments || pendingCharacters > maxCharacters) {
+              glossaryChecked = true;
+              const cacheKey = createHash('sha256').update(JSON.stringify([
+                'glossary-v1', jobProvider.cacheNamespace ?? jobProvider.kind, jobProvider.model,
+                input.sourceLanguage ?? 'auto', input.targetLanguage, document.sourceHash,
+              ])).digest('hex');
+              const cached = store.get(cacheKey);
+              if (cached !== undefined) {
+                glossary = cached || undefined;
+              } else {
+                const sample = glossarySample(document.blocks, document.name);
+                if (sample.trim()) {
+                  try {
+                    glossary = await jobProvider.extractGlossary(sample, input.sourceLanguage ?? 'auto', input.targetLanguage, controller.signal);
+                    if (glossary) store.set(cacheKey, glossary);
+                  } catch (error) {
+                    if (controller.signal.aborted) throw error;
+                  }
+                }
+              }
+            } else if (!document.parsing) {
+              glossaryChecked = true;
+            }
+          }
           const batch = pending.slice(0, batchSize).map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));
           for (const { block } of batch) sent.set(block.id, block.text);
           const before = done;
@@ -363,10 +393,17 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
             saving = saving.then(() => commit(units));
             return saving;
           };
-          // Tables are sent cell by cell; every other block is one segment.
+          const baseContext = [documentContext(document.blocks, document.name), glossary].filter(Boolean).join('\n\n') || undefined;
+          const localContexts = blockContexts(document.blocks);
           let result: TranslationResponse;
           try {
-            result = await jobBroker.translate({ ...input, context: documentContext(document.blocks, document.name), segments: batch.flatMap(({ block }) => translationSegments(block)) }, controller.signal, snapshot => {
+            result = await jobBroker.translate({
+              ...input,
+              context: baseContext,
+              glossary,
+              segmentContext: localContexts,
+              segments: batch.flatMap(({ block }) => translationSegments(block)),
+            }, controller.signal, snapshot => {
               if (job.status === 'running') void collect(snapshot).catch(() => {});
             });
           } finally { await saving.catch(() => {}); }

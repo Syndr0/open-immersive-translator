@@ -222,3 +222,18 @@ test('backoff doubles with jitter and Retry-After reads seconds or a date', asyn
   assert.equal(retryAfter('soon'), undefined);
   assert.equal(retryAfter(null), undefined);
 });
+
+test('compatible and ollama providers extract a formatted glossary and ignore malformed replies', async () => {
+  const { createServer } = await import('node:http');
+  let reply: unknown = { choices: [{ message: { content: JSON.stringify({ terms: [{ source: 'base model', target: '基座模型' }, { source: 'base model', target: 'duplicate' }, { source: 'RLVR', target: 'RLVR' }] }) } }] };
+  const server = createServer((_request, response) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(reply)); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1`;
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: base, COMPATIBLE_MODEL: 'm' });
+    const glossary = await provider.extractGlossary!('Title: Limits of RLVR', 'en', 'zh-Hans', new AbortController().signal);
+    assert.equal(glossary, 'Glossary (use these translations consistently):\n- base model -> 基座模型\n- RLVR -> RLVR');
+    reply = { choices: [{ message: { content: 'not json' } }] };
+    assert.equal(await provider.extractGlossary!('Title: Limits of RLVR', 'en', 'zh-Hans', new AbortController().signal), undefined);
+  } finally { await close(server); }
+});

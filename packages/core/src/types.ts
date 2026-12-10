@@ -5,8 +5,12 @@ export interface TranslationRequest {
   segments: Segment[];
   sourceLanguage?: string;
   targetLanguage: string;
-  /** Background for terminology (e.g. a paper's title and abstract); never translated itself. */
+  /** Background for terminology (e.g. a paper's title, abstract and glossary); never translated itself. */
   context?: string;
+  /** Extracted bilingual glossary included in cache keys so resumes keep consistent terminology. */
+  glossary?: string;
+  /** Per-segment local background (section heading and preceding prose) keyed by segment ID; read-only. */
+  segmentContext?: Readonly<Record<string, string>>;
 }
 export interface TranslationResult extends Segment { cached?: boolean }
 export interface TranslationResponse {
@@ -18,7 +22,8 @@ export interface TranslationResponse {
 /**
  * figure: `asset` names a stored image; formula: `text` is LaTeX, or empty while
  * only its cropped `asset` image is known (`hint` then holds the PDF's own text
- * for it); table: `text` is a Markdown pipe table; list: `marker` is the original
+ * for it); table: `asset` names the original table image from a PDF, or `text` is
+ * a Markdown pipe table when imported from Markdown; list: `marker` is the original
  * bullet or number.
  */
 export type BlockType = 'heading' | 'paragraph' | 'list' | 'caption' | 'reference' | 'footnote' | 'table' | 'code' | 'formula' | 'figure';
@@ -69,6 +74,8 @@ export interface Provider {
   /** Requests the provider serves well at once; the broker defaults to 2. */
   concurrency?: number;
   translate(segments: Segment[], source: string, target: string, signal: AbortSignal, context?: string): Promise<ProviderResult[]>;
+  /** Optional one-shot glossary extraction before translating a multi-batch document. */
+  extractGlossary?(sample: string, source: string, target: string, signal: AbortSignal): Promise<string | undefined>;
 }
 export interface TranslationCache {
   get(key: string): string | undefined;

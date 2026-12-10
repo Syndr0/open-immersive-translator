@@ -75,12 +75,13 @@ function singleColumnRows(table: string): string[] | undefined {
 export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
   const blocks: Block[] = [];
   const assets: DocumentAsset[] = [];
-  let figures = 0, formulas = 0;
-  const image = (source: string | undefined, kind: 'figure' | 'formula') => {
+  let figures = 0, formulas = 0, tables = 0;
+  const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table') => {
     const bytes = source ? files[source] : undefined;
     const extension = source?.toLowerCase().match(/\.(png|jpe?g)$/)?.[1];
     if (!bytes?.length || !extension) return undefined;
-    const name = `${kind}-${kind === 'figure' ? ++figures : ++formulas}.${extension === 'png' ? 'png' : 'jpg'}`;
+    const index = kind === 'figure' ? ++figures : kind === 'formula' ? ++formulas : ++tables;
+    const name = `${kind}-${index}.${extension === 'png' ? 'png' : 'jpg'}`;
     assets.push({ name, bytes: Buffer.from(bytes) });
     return name;
   };
@@ -125,7 +126,11 @@ export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Ar
         }
         case 'table': {
           const rows = singleColumnRows(raw.content ?? '');
+          // A captionless single-column pipe table is a boxed theorem or note, not a data table.
+          if (rows && !captions.length) { boxed(rows.map(clean), number); break; }
           for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
+          const asset = image(raw.image_source, 'table');
+          if (asset) { blocks.push({ type: 'table', text: '', asset, page: number }); break; }
           const html = /<table\b/i.test(raw.content ?? '') ? htmlTableRows(raw.content!) : undefined;
           if (html) blocks.push({ type: 'table', text: formatTable(html), page: number });
           else if (rows) boxed(rows.map(clean), number);

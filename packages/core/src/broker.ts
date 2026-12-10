@@ -26,6 +26,18 @@ function joinParts(sources: string[], translations: Array<string | undefined>, t
   }, '');
 }
 
+function unmask(text: string, values: string[]): string {
+  return text.replace(/⟪OIT_(\d+)⟫/g, (_match, index: string) => values[Number(index)] ?? '');
+}
+
+function precedingTail(text: string, maximum = 400): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact.length <= maximum) return compact;
+  const slice = compact.slice(-maximum);
+  const space = slice.indexOf(' ');
+  return space > 0 && space < slice.length / 2 ? `…${slice.slice(space + 1)}` : `…${slice}`;
+}
+
 export class TranslationBroker {
   private active = 0;
   private waiters: Array<{ ready: () => void; abort: () => void; signal: AbortSignal }> = [];
@@ -69,7 +81,12 @@ export class TranslationBroker {
       try {
         signal.throwIfAborted();
         if (!segment.text.trim()) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
-        const key = createHash('sha256').update(JSON.stringify(['v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model, request.sourceLanguage ?? 'auto', request.targetLanguage, segment.text])).digest('hex');
+        const key = createHash('sha256').update(JSON.stringify([
+          'v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model,
+          request.sourceLanguage ?? 'auto', request.targetLanguage,
+          ...(request.glossary ? [request.glossary] : []),
+          segment.text,
+        ])).digest('hex');
         const cached = this.cache.get(key);
         if (cached !== undefined) { results.set(segment.id, { id: segment.id, text: cached, cached: true }); emit(); continue; }
         const existing = workByKey.get(key);
@@ -96,7 +113,15 @@ export class TranslationBroker {
           signal.throwIfAborted();
           const pending = batch.filter(chunk => !chunk.work.settled);
           if (!pending.length) return;
-          const outputs = await this.provider.translate(pending.map(({ id, text }) => ({ id, text })), request.sourceLanguage ?? 'auto', request.targetLanguage, signal, request.context);
+          const first = pending[0]!;
+          let local = request.segmentContext?.[first.work.aliases[0]!];
+          if (first.index > 0) {
+            const prior = precedingTail(unmask(first.work.parts[first.index - 1]!, first.work.encoded.values));
+            const section = local?.split('\n').find(line => line.startsWith('Section: '));
+            local = [section, prior ? `Preceding text: ${prior}` : ''].filter(Boolean).join('\n') || local;
+          }
+          const batchContext = [request.context, local].filter(Boolean).join('\n\n') || undefined;
+          const outputs = await this.provider.translate(pending.map(({ id, text }) => ({ id, text })), request.sourceLanguage ?? 'auto', request.targetLanguage, signal, batchContext);
           signal.throwIfAborted();
           const expected = new Set(pending.map(chunk => chunk.id));
           const byId = new Map<string, ProviderResult>();

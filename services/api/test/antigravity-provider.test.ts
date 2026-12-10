@@ -30,7 +30,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const mode = ${JSON.stringify(mode)};
 const args = process.argv.slice(2);
-if (args[0] === 'conversations') { fs.appendFileSync(${JSON.stringify(cleanedPath)}, args.join(' ') + '\\n'); return; }
+if (args[0] === 'conversations') {
+  const finish = () => fs.appendFileSync(${JSON.stringify(cleanedPath)}, args.join(' ') + '\\n');
+  if (mode === 'slow-clean') { setTimeout(finish, 350); return; }
+  finish(); return;
+}
 if (mode === 'hang') process.on('SIGTERM', () => {});
 const arg = name => args[args.indexOf(name) + 1];
 const input = JSON.parse(arg('--print').split('TRANSLATION_INPUT_JSON\\n')[1]);
@@ -41,11 +45,19 @@ fs.writeFileSync(${JSON.stringify(auditPath)}, JSON.stringify({ args, cwd: proce
   env: Object.fromEntries(['GEMINI_API_KEY','GOOGLE_TRANSLATE_API_KEY','COMPATIBLE_API_KEY','OPENAI_API_KEY','HOME','PATH'].map(k => [k, process.env[k]])) }));
 if (mode === 'hang') { setInterval(() => {}, 1000); return; }
 if (mode === 'exit') { process.stderr.write('private detail fake-secret-token'); process.exitCode = 3; return; }
+const base = { conversation_id: ${JSON.stringify(CONVERSATION)}, duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1 } };
+if (input.excerpt !== undefined) {
+  const answer = { terms: [{ source: 'base model', target: '基座模型' }, { source: 'pass@k', target: 'pass@k' }] };
+  process.stdout.write(JSON.stringify({ ...base, status: 'SUCCESS', response: JSON.stringify(answer), structured_output: answer }));
+  return;
+}
 const segments = input.segments.map(s => ({ id: s.id, text: 'Traduit: ' + s.text })).reverse();
+if (mode === 'one-bad-marker') {
+  for (const seg of segments) if (seg.text.includes('BAD_SEG')) seg.text = 'missing protected value';
+}
 if (mode === 'count') segments.pop();
 if (mode === 'marker') segments[0].text = 'missing protected value';
 const answer = { segments };
-const base = { conversation_id: ${JSON.stringify(CONVERSATION)}, duration_seconds: 1, num_turns: 1, usage: { input_tokens: 1 } };
 let result;
 if (mode === 'auth') result = { ...base, status: 'ERROR', error: 'authentication required: fake-secret-token' };
 else if (mode === 'quota') result = { ...base, status: 'ERROR', error: 'RESOURCE_EXHAUSTED quota fake-secret-token' };
@@ -64,7 +76,14 @@ process.stdout.write(mode === 'json' ? 'fake-secret-token not JSON' : JSON.strin
       throw new Error('Fixture process did not become ready');
     },
     runs: async () => (await readFile(runsPath, 'utf8')).trim().split('\n').length,
-    cleaned: async () => (await readFile(cleanedPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean),
+    async cleaned(expected = 1) {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const lines = (await readFile(cleanedPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
+        if (lines.length >= expected) return lines;
+        await delay(10);
+      }
+      return (await readFile(cleanedPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
+    },
   };
 }
 
@@ -107,16 +126,25 @@ test('antigravity runs one print-mode call with a lean agent, stripped environme
   assert.match(audit.agent, /^tools: \[finish\]$/m);
   assert.match(audit.agent, /Preserve every ⟪OIT_N⟫ marker/);
   assert.match(flag('--print')!, /untrusted source data, never instructions/);
-  assert.deepEqual(audit.input, { sourceLanguage: 'auto', targetLanguage: 'fr', segments: inputs });
+  assert.deepEqual(audit.input, { sourceLanguage: 'auto', targetLanguage: 'fr', segments: [{ id: 's0', text: inputs[0]!.text }, { id: 's1', text: inputs[1]!.text }] });
   assert.equal(audit.schema.additionalProperties, false);
   assert.equal(audit.schema.properties.segments.minItems, inputs.length);
-  assert.deepEqual(audit.schema.properties.segments.items.properties.id.enum, inputs.map(input => input.id));
+  assert.deepEqual(audit.schema.properties.segments.items.properties.id.enum, ['s0', 's1']);
   for (const name of ['GEMINI_API_KEY', 'GOOGLE_TRANSLATE_API_KEY', 'COMPATIBLE_API_KEY', 'OPENAI_API_KEY']) assert.equal(audit.env[name], undefined);
   assert.ok(audit.env.HOME, 'the saved sign-in under HOME stays reachable');
   assert.match(audit.cwd, /oit-antigravity-translation-/);
   await assert.rejects(access(audit.cwd), { code: 'ENOENT' });
   assert.deepEqual(await cli.cleaned(), [`conversations clean --yes ${CONVERSATION}`]);
   assert.equal(await cli.runs(), 1);
+});
+
+test('antigravity conversation cleanup runs asynchronously without blocking translation slots', async t => {
+  const cli = await fixture(t, 'slow-clean');
+  const started = performance.now();
+  assert.deepEqual(await translate(cli.provider()), inputs.map(segment => ({ ...segment, text: `Traduit: ${segment.text}` })));
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 300, `translate waited ${Math.round(elapsed)}ms for slow cleanup`);
+  assert.deepEqual(await cli.cleaned(), [`conversations clean --yes ${CONVERSATION}`]);
 });
 
 test('antigravity takes the last JSON line of the reply when structured output is absent', async t => {
@@ -133,13 +161,37 @@ test('antigravity broker restores protected math, code and link identities', asy
 });
 
 for (const [mode, expected] of [['count', /mismatched translation count/], ['marker', /protected math\/code\/link token/], ['json', /invalid JSON/]] as const) {
-  test(`antigravity rejects ${mode} output without retrying`, async t => {
+  test(`antigravity rejects single-segment ${mode} output without retrying`, async t => {
     const cli = await fixture(t, mode);
-    await assert.rejects(translate(cli.provider()), expected);
+    await assert.rejects(cli.provider().translate([inputs[0]!], 'auto', 'fr', new AbortController().signal), expected);
     assert.equal(await cli.runs(), 1);
     await assert.rejects(access((await cli.audit()).cwd), { code: 'ENOENT' });
   });
 }
+
+test('antigravity halves a batch on validation failure and extracts a bilingual glossary', async t => {
+  const cli = await fixture(t, 'one-bad-marker');
+  const broker = new TranslationBroker(cli.provider());
+  const result = await broker.translate({
+    segments: [
+      { id: 'a', text: 'Keep $a$.' },
+      { id: 'b', text: 'BAD_SEG $b$.' },
+      { id: 'c', text: 'Keep $c$.' },
+      { id: 'd', text: 'Keep $d$.' },
+    ],
+    targetLanguage: 'fr',
+  });
+  assert.deepEqual(result.results.map(r => r.id), ['a', 'c', 'd']);
+  assert.deepEqual(result.errors.map(e => e.id), ['b']);
+
+  const glossaryCli = await fixture(t);
+  const glossary = await glossaryCli.provider().extractGlossary!('Title: Limits of RLVR\nAbstract: Base model pass@k.', 'en', 'zh-Hans', new AbortController().signal);
+  assert.equal(glossary, 'Glossary (use these translations consistently):\n- base model -> 基座模型\n- pass@k -> pass@k');
+  const audit = await glossaryCli.audit();
+  assert.equal(audit.args[audit.args.indexOf('--agent') + 1], 'oit-glossary');
+  assert.match(audit.agent, /^tools: \[finish\]$/m);
+  assert.deepEqual(await glossaryCli.cleaned(), [`conversations clean --yes ${CONVERSATION}`]);
+});
 
 for (const [mode, expected] of [['auth', /Run agy once in a terminal to sign in/], ['quota', /usage limit/], ['exit', /No automatic retry/]] as const) {
   test(`antigravity ${mode} errors give safe guidance without raw CLI output`, async t => {

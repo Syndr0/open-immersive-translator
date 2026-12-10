@@ -72,7 +72,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v5';
+const PARSER_VERSION = 'parser-v6';
 export const sourceHash = (input: Buffer) => hash(input);
 
 /**
@@ -266,12 +266,12 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
       if (!BLOCK_TYPES.includes(type) || typeof value.text !== 'string' || value.text.length > 100_000) continue;
       const asset = typeof value.asset === 'string' && names.has(value.asset) ? value.asset : undefined;
       if (type === 'figure' && !asset) continue;
-      if (type === 'formula' && !value.text.trim() && !asset) continue;
+      if ((type === 'formula' || type === 'table') && !value.text.trim() && !asset) continue;
       blocks.push({ type, text: value.text,
         ...(Number.isInteger(value.page) ? { page: value.page as number } : {}),
         ...(type === 'heading' && Number.isInteger(value.level) ? { level: Math.min(6, Math.max(1, value.level as number)) } : {}),
         ...(type === 'list' && typeof value.marker === 'string' ? { marker: value.marker.slice(0, 16) } : {}),
-        ...((type === 'figure' || type === 'formula') && asset ? { asset } : {}),
+        ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset } : {}),
         ...(type === 'formula' && asset && typeof value.hint === 'string' && value.hint.trim() ? { hint: value.hint.trim().slice(0, 2000) } : {}) });
     }
     const used = new Set(blocks.flatMap(block => block.asset ? [block.asset] : []));

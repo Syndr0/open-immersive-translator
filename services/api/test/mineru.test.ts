@@ -29,17 +29,17 @@ const result: MineruResult = { metadata: { document: { page_count: 2 } }, pages:
   { page_idx: 1, blocks: [
     { type: 'header', content: 'LECTURE 3' },
     { type: 'text', content: 'number of stages, not exponentially.' },
-    { type: 'table', content: '<table><tbody><tr><td rowspan="2"></td><td rowspan="2">without</td><td>with</td></tr><tr><td>context</td></tr><tr><td>T-Rand</td><td>13.89</td><td>66.53</td></tr></tbody></table>', captions: [{ content: 'Table 6: Context ablation.' }] },
+    { type: 'table', content: '<table><tbody><tr><td rowspan="2"></td><td rowspan="2">without</td><td>with</td></tr><tr><td>context</td></tr><tr><td>T-Rand</td><td>13.89</td><td>66.53</td></tr></tbody></table>', image_source: 'images/page_1_table_3.jpg', captions: [{ content: 'Table 6: Context ablation.' }] },
     { type: 'ref_text', content: '[1] Martin L. Puterman. Markov Decision Processes. Wiley &amp; Sons, 1994.' },
     { type: 'page_footnote', content: '<sup>∗</sup>Correspondence to: &lt;a@b.org&gt;' },
     { type: 'aside_text', content: 'arXiv:2306.10998v1 [cs.LG]' },
   ] },
 ] };
 
-test('MinerU blocks map onto reading blocks: math, boxes, tables, figures, references and page breaks', () => {
-  const { blocks, assets, pageCount } = mineruBlocks(result, { 'images/page_0_equation_9.jpg': jpeg, 'images/page_0_image_8.jpg': jpeg });
+test('MinerU blocks map onto reading blocks: math, boxes, table images, figures, references and page breaks', () => {
+  const { blocks, assets, pageCount } = mineruBlocks(result, { 'images/page_0_equation_9.jpg': jpeg, 'images/page_0_image_8.jpg': jpeg, 'images/page_1_table_3.jpg': jpeg });
   assert.equal(pageCount, 2);
-  assert.deepEqual(assets.map(asset => asset.name), ['formula-1.jpg', 'figure-1.jpg']);
+  assert.deepEqual(assets.map(asset => asset.name), ['formula-1.jpg', 'figure-1.jpg', 'table-1.jpg']);
   assert.deepEqual(blocks.map(block => [block.type, block.level ?? block.marker ?? block.asset ?? null, block.text]), [
     ['heading', 1, 'Fixed Horizon'],
     ['heading', 2, '3.1 Setting'],
@@ -56,10 +56,15 @@ test('MinerU blocks map onto reading blocks: math, boxes, tables, figures, refer
     ['footnote', null, '2Edges are rewards.'],
     ['paragraph', null, 'The recursion runs backwards and its cost grows with the number of stages, not exponentially.'],
     ['caption', null, 'Table 6: Context ablation.'],
-    ['table', null, '|  | without | with |\n| --- | --- | --- |\n|  | without | context |\n| T-Rand | 13.89 | 66.53 |'],
+    ['table', 'table-1.jpg', ''],
     ['reference', null, '[1] Martin L. Puterman. Markov Decision Processes. Wiley & Sons, 1994.'],
     ['footnote', null, '∗Correspondence to: <a@b.org>'],
   ]);
+  // Without an image crop, a data table falls back to Markdown table text (still untranslated).
+  const fallback = mineruBlocks(result, { 'images/page_0_equation_9.jpg': jpeg, 'images/page_0_image_8.jpg': jpeg });
+  const fallbackTable = fallback.blocks.find(block => block.type === 'table');
+  assert.equal(fallbackTable?.asset, undefined);
+  assert.equal(fallbackTable?.text, '|  | without | with |\n| --- | --- | --- |\n|  | without | context |\n| T-Rand | 13.89 | 66.53 |');
 });
 
 test('math MinerU wraps in escaped dollars is read as math, so it is protected from translation', () => {
