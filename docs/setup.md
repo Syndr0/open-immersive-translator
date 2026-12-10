@@ -77,7 +77,14 @@ Earlier versions used Google's unofficial web endpoint as the free default. A sa
 
 ### Use your existing Codex sign-in
 
-If Codex is already installed and signed in, it can translate documents using your account's existing allowance. Set these backend values and restart the API:
+The standalone Codex CLI can translate documents using your account's existing allowance. Install it and sign in once:
+
+```bash
+npm install -g @openai/codex
+codex login
+```
+
+Then set these backend values and restart the API:
 
 ```dotenv
 TRANSLATION_PROVIDER=codex
@@ -85,7 +92,7 @@ CODEX_CLI_PATH=codex
 CODEX_MODEL=gpt-6.1-sol
 ```
 
-Use an absolute `CODEX_CLI_PATH` if the desktop app cannot find `codex` on its PATH. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
+Use an absolute `CODEX_CLI_PATH`, such as `/opt/homebrew/bin/codex`, if the desktop app cannot find `codex` on its PATH. Point it at the standalone CLI, not at a copy of Codex bundled inside another app, which can be a prerelease build. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. A translation brief replaces Codex's built-in coding-agent instructions, and the request carries no tools, so a batch costs about half the input tokens of a default `codex exec` run. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
 
 ### Codex and Antigravity CLIs translate documents only
 
@@ -102,7 +109,7 @@ ANTIGRAVITY_MODEL=gemini-4-hydrogen-low
 
 `agy` is found on PATH or in `~/.local/bin`, where the installer puts it; set `ANTIGRAVITY_CLI_PATH` otherwise. `agy models` lists the models and `agy usage` the remaining quota.
 
-Each batch of up to 20 paragraphs is one `agy -p` call in a temporary workspace that holds only a translation agent. That agent replaces the CLI's default agent instructions and tools (about 10k tokens per call) with a short translation brief and the single tool print mode needs to return the JSON answer, so a call carries about 3k tokens of overhead. Four calls run at once (`TRANSLATION_CONCURRENCY` changes it). The conversation the CLI saves for each call is deleted afterwards. API keys in the backend environment are not passed to it. Print mode takes its prompt only as a command-line argument, so the batch text is briefly visible to other processes of the same user.
+Each batch of up to 20 paragraphs is one `agy -p` call in a temporary workspace that holds only a tool-free translation agent (`tools: []`). That agent replaces the CLI's default agent instructions and tools (about 10k tokens per call) with a compact translation brief, so a call runs in one turn with minimal overhead and zero thinking tokens. Up to eight calls run at once (`TRANSLATION_CONCURRENCY` changes it). The conversation the CLI saves for each call is deleted afterwards asynchronously. API keys in the backend environment are not passed to it. Print mode takes its prompt only as a command-line argument, so the batch text is briefly visible to other processes of the same user.
 
 ### Use Google Translate without a local model
 

@@ -38,7 +38,6 @@ Run this exact pipeline with the `open-immersive-translator` MCP tools, then sto
 5. **Translate, with your own model.** Loop `get_document({ documentId, targetLanguage, offset, limit: 50 })` from offset 0 and follow `nextOffset` until it is absent. For each page:
    - translate `translationInput` for blocks that have one and no `translation` yet;
    - keep every `⟪OIT_N⟫` marker exactly, each once;
-   - for tables, keep the Markdown pipe table (rows, columns, separators) and translate only cell text;
    - use the field's established terminology, consistently;
    - send the results with `save_translations({ documentId, targetLanguage, segments })` in batches of at most 100 segments;
    - if a batch is rejected, fix only the segments it names and resubmit;

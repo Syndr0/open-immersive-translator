@@ -61,6 +61,7 @@ function BlockContent({ block, text, documentId, translation }: { block: Documen
     return <Heading><RichText text={text} /></Heading>;
   }
   if (block.type === 'table') {
+    if (block.asset) return <img className="table-image" src={`/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(block.asset)}`} alt="" loading="lazy" />;
     const rows = parseTable(text);
     const other = translation === undefined ? undefined : parseTable(translation);
     const cell = (value: string, r: number, c: number) => {

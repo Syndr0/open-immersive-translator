@@ -18,7 +18,17 @@ export function restore(text: string, protectedText: ProtectedText): string {
   if (seen.size !== protectedText.values.length || protectedText.values.some((_, i) => seen.get(`⟪OIT_${i}⟫`) !== 1)) {
     throw new Error('Provider changed or omitted a protected math/code/link token');
   }
-  return text.replace(TOKEN, token => protectedText.values[Number(token.slice(5, -1))]!);
+  return text.replace(TOKEN, (token, offset: number, whole: string) => {
+    const value = protectedText.values[Number(token.slice(5, -1))]!;
+    const nextMatch = whole.slice(offset + token.length).match(/^⟪OIT_(\d+)⟫/);
+    if (nextMatch) {
+      const next = protectedText.values[Number(nextMatch[1])]!;
+      if ((value.endsWith('$') && next.startsWith('$')) || (value.endsWith('`') && next.startsWith('`'))) {
+        return `${value} `;
+      }
+    }
+    return value;
+  });
 }
 
 const SENTENCE_ENDS = ['. ', '? ', '! ', '; ', '.\n', '。', '！', '？', '；'];

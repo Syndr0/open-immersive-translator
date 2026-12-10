@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { TranslationBroker } from '@oit/core';
 import { providerFromEnv } from '../src/provider.ts';
 
+const parseUserMap = (content: string) => JSON.parse(content.slice(content.indexOf('{')) ) as Record<string, string>;
+
 const cases = [
   { kind: 'ollama', name: 'default Qwen3.5 model', expectedModel: 'qwen3.5:2b', modelOverride: undefined, expectedThink: false },
   { kind: 'ollama', name: 'configured Qwen3.5 variant', expectedModel: 'qwen3.5:4b', modelOverride: 'qwen3.5:4b', expectedThink: false },
@@ -25,8 +27,10 @@ for (const { kind, name, expectedModel, modelOverride, expectedThink } of cases)
         for await (const part of request) body += String(part);
         const input = JSON.parse(body);
         seen.push({ path: request.url!, authorization: request.headers.authorization, input });
-        const payload = JSON.parse(input.messages[1].content);
-        const content = JSON.stringify({ segments: payload.segments.map((segment: { id: string; text: string }) => ({ ...segment, text: `Bonjour: ${segment.text}` })) });
+        const payload = parseUserMap(input.messages[1].content);
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(payload)) out[k] = `Bonjour: ${v}`;
+        const content = JSON.stringify(out);
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify(kind === 'ollama' ? { message: { content } } : { choices: [{ message: { content } }] }));
       } catch {
@@ -74,8 +78,8 @@ test('DeepSeek API requests turn thinking off, except for reasoner models and ot
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const input = JSON.parse(String(init!.body));
     bodies.push(input);
-    const payload = JSON.parse(input.messages[1].content);
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ segments: payload.segments }) } }] }), { headers: { 'Content-Type': 'application/json' } });
+    const payload = parseUserMap(input.messages[1].content);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }), { headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;
   try {
     const cases = [
@@ -98,33 +102,47 @@ test('DeepSeek API requests turn thinking off, except for reasoner models and ot
 /** An OpenAI-compatible stand-in that records batch sizes and how many requests overlap. */
 async function batchingService(options: { dropLastWhenLarger?: number; delayMs?: number } = {}) {
   const sizes: number[] = [];
+  const systems: string[] = [];
   let active = 0, peak = 0;
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const part of request) body += String(part);
-    const { segments } = JSON.parse(JSON.parse(body).messages[1].content) as { segments: Array<{ id: string; text: string }> };
-    sizes.push(segments.length); active++; peak = Math.max(peak, active);
+    const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+    systems.push(parsed.messages[0]!.content);
+    const payload = parseUserMap(parsed.messages[1]!.content);
+    const entries = Object.entries(payload);
+    sizes.push(entries.length); active++; peak = Math.max(peak, active);
     await new Promise(resolve => setTimeout(resolve, options.delayMs ?? 20));
     active--;
     // Long replies sometimes come back with a paragraph missing.
-    const kept = options.dropLastWhenLarger !== undefined && segments.length > options.dropLastWhenLarger ? segments.slice(0, -1) : segments;
+    const kept = options.dropLastWhenLarger !== undefined && entries.length > options.dropLastWhenLarger ? entries.slice(0, -1) : entries;
+    const out = Object.fromEntries(kept.map(([k, v]) => [k, `T:${v}`]));
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ segments: kept.map(segment => ({ id: segment.id, text: `T:${segment.text}` })) }) } }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { server, sizes, peak: () => peak, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
+  return { server, sizes, systems, peak: () => peak, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
 }
 const paragraphs = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `p${index}`, text: `Paragraph ${index} about value functions.` }));
 
-test('hosted LLMs get batches of paragraphs, several requests at once', async () => {
+test('hosted LLMs get larger parallel batches with byte-identical static system prefix for prompt caching', async () => {
   const service = await batchingService();
   try {
     const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, COMPATIBLE_MODEL: 'cheap-model' });
-    assert.deepEqual([provider.batch?.maxSegments, provider.concurrency], [20, 4]);
-    const result = await new TranslationBroker(provider).translate({ segments: paragraphs(110), targetLanguage: 'zh-Hans' });
-    assert.equal(result.errors.length, 0); assert.equal(result.results.length, 110);
-    assert.deepEqual(service.sizes.sort((a, b) => b - a), [20, 20, 20, 20, 20, 10]);
-    assert.equal(service.peak(), 4);
+    assert.deepEqual([provider.batch?.maxSegments, provider.batch?.maxCharacters, provider.concurrency], [25, 12_000, 8]);
+    const result = await new TranslationBroker(provider).translate({
+      segments: paragraphs(210),
+      targetLanguage: 'zh-Hans',
+      context: 'Title: Paper\n\nGlossary:\nvalue function=价值函数',
+      segmentContext: { p0: 'Section: 1. Intro', p25: 'Section: 2. Method\nPreceding text: Earlier words.' },
+    });
+    assert.equal(result.errors.length, 0); assert.equal(result.results.length, 210);
+    assert.deepEqual(service.sizes.sort((a, b) => b - a), [25, 25, 25, 25, 25, 25, 25, 25, 10]);
+    assert.equal(service.peak(), 8);
+    // Every batch shares the exact same system prompt prefix (static Title + Glossary, no dynamic local tail).
+    assert.equal(new Set(service.systems).size, 1);
+    assert.match(service.systems[0]!, /Title: Paper\n\nGlossary:\nvalue function=价值函数/);
+    assert.doesNotMatch(service.systems[0]!, /Preceding text:/);
   } finally { await new Promise<void>(resolve => service.server.close(() => resolve())); }
 });
 
@@ -141,7 +159,7 @@ test('a batch with a missing paragraph is split and retried instead of failing e
 
 test('local Ollama stays one request at a time; batch size and parallelism can be configured', () => {
   const local = providerFromEnv({ TRANSLATION_PROVIDER: 'ollama' });
-  assert.deepEqual([local.batch?.maxSegments, local.concurrency], [8, 1]);
+  assert.deepEqual([local.batch?.maxSegments, local.batch?.maxCharacters, local.concurrency], [10, 4000, 1]);
   const tuned = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', TRANSLATION_BATCH_SEGMENTS: '110', TRANSLATION_BATCH_CHARACTERS: '60000', TRANSLATION_CONCURRENCY: '1' });
   assert.deepEqual([tuned.batch, tuned.concurrency], [{ maxSegments: 100, maxCharacters: 60000 }, 1]);
   assert.equal(new TranslationBroker(tuned)['concurrency'], 1);
@@ -154,16 +172,18 @@ async function flakyService(statuses: Array<number | { status: number; retryAfte
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const part of request) body += String(part);
-    const { segments } = JSON.parse(JSON.parse(body).messages[1].content) as { segments: Array<{ id: string; text: string }> };
-    sizes.push(segments.length); times.push(Date.now());
+    const payload = parseUserMap(JSON.parse(body).messages[1].content);
+    const entries = Object.entries(payload);
+    sizes.push(entries.length); times.push(Date.now());
     const next = statuses.shift();
     if (next !== undefined) {
       const { status, retryAfter } = typeof next === 'number' ? { status: next, retryAfter: undefined } : next;
       if (retryAfter) response.setHeader('Retry-After', retryAfter);
       response.statusCode = status; response.end('{"error":"secret upstream detail"}'); return;
     }
+    const out = Object.fromEntries(entries.map(([k, v]) => [k, `T:${v}`]));
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ segments: segments.map(segment => ({ id: segment.id, text: `T:${segment.text}` })) }) } }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   return { server, sizes, times, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
@@ -221,4 +241,22 @@ test('backoff doubles with jitter and Retry-After reads seconds or a date', asyn
   assert.equal(retryAfter(new Date(Date.UTC(2026, 0, 1, 0, 0, 5)).toUTCString(), Date.UTC(2026, 0, 1)), 5000);
   assert.equal(retryAfter('soon'), undefined);
   assert.equal(retryAfter(null), undefined);
+});
+
+test('compatible and ollama providers extract compact glossaries (standalone and Batch-0 joint) and ignore malformed replies', async () => {
+  const { createServer } = await import('node:http');
+  let reply: unknown = { choices: [{ message: { content: JSON.stringify({ 'base model': '基座模型', 'BASE MODEL': 'duplicate', RLVR: 'RLVR' }) } }] };
+  const server = createServer((_request, response) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(reply)); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1`;
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: base, COMPATIBLE_MODEL: 'm' });
+    const glossary = await provider.extractGlossary!('Title: Limits of RLVR', 'en', 'zh-Hans', new AbortController().signal);
+    assert.equal(glossary, 'Glossary:\nbase model=基座模型\nRLVR=RLVR');
+    reply = { choices: [{ message: { content: JSON.stringify({ g: { 'base model': '基座模型', RLVR: 'RLVR' }, t: { '0': '翻译一', '1': '翻译二' } }) } }] };
+    const joint = await provider.translateWithGlossary!([{ id: 'a', text: 'One' }, { id: 'b', text: 'Two' }], 'en', 'zh-Hans', new AbortController().signal);
+    assert.deepEqual(joint, { results: [{ id: 'a', text: '翻译一' }, { id: 'b', text: '翻译二' }], glossary: 'Glossary:\nbase model=基座模型\nRLVR=RLVR' });
+    reply = { choices: [{ message: { content: 'not json' } }] };
+    assert.equal(await provider.extractGlossary!('Title: Limits of RLVR', 'en', 'zh-Hans', new AbortController().signal), undefined);
+  } finally { await close(server); }
 });

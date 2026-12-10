@@ -35,3 +35,26 @@ test('a numbered equation left inline exports as display math, with no KaTeX err
   assert.match(markdown, /We use \$\$a \\leq b \\tag\{5\.6\}\$\$ for any \$a\$\./);
   assert.match(markdown, /我们使用 \$\$a \\leq b \\tag\{5\.6\}\$\$，对任意 \$a\$ 成立。/);
 });
+
+test('tables with original images and references export as-is without translation', () => {
+  const paper: DocumentRecord = {
+    document: {
+      ...record.document,
+      blocks: [
+        { id: 'c', type: 'caption', text: 'Table 1: Experimental setup.' },
+        { id: 't', type: 'table', text: '', asset: 'table-1.jpg' },
+        { id: 'r', type: 'reference', text: '[1] Vaswani et al. Attention Is All You Need. 2017.' },
+      ],
+    },
+    translations: { 'zh-Hans': { targetLanguage: 'zh-Hans', units: { c: '表 1：实验设置。' } } },
+  };
+  const images = new Map([['table-1.jpg', 'data:image/jpeg;base64,QUJD']]);
+  const html = exportDocument(paper, 'zh-Hans', 'html', 'translated', images);
+  assert.match(html, /表 1：实验设置。/);
+  assert.match(html, /<section class="table"><img src="data:image\/jpeg;base64,QUJD" alt=""><\/section>/);
+  assert.match(html, /<section class="reference"><p>\[1\] Vaswani et al\. Attention Is All You Need\. 2017\.<\/p><\/section>/);
+  const md = exportDocument(paper, 'zh-Hans', 'md', 'bilingual', images);
+  assert.match(md, /!\[\]\(data:image\/jpeg;base64,QUJD\)/);
+  assert.match(md, /\[1\] Vaswani et al\. Attention Is All You Need\. 2017\./);
+  assert.doesNotMatch(md, /Untranslated source/);
+});

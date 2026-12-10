@@ -109,29 +109,29 @@ const until = async <T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 const texts = (document: { blocks: Array<{ type: string; text: string }> }) => document.blocks.filter(block => block.type === 'paragraph').map(block => block.text);
 
 test('a long PDF answers after its first pages and the rest arrive in the background', async () => {
-  const mineru = await fakeMineru(9);
+  const mineru = await fakeMineru(12);
   const { base, stop } = await serve(mineru.url);
   try {
-    const response = await upload(base, pagesPdf(Array.from({ length: 9 }, (_, index) => `Text layer ${index + 1}`)));
+    const response = await upload(base, pagesPdf(Array.from({ length: 12 }, (_, index) => `Text layer ${index + 1}`)));
     assert.equal(response.status, 201);
     const { document } = await response.json();
-    // Pages 1–2 are in; the upload did not wait for pages 3–9.
-    assert.deepEqual(document.parsing, { pages: 2, total: 9 });
+    // Pages 1–2 are in; the upload did not wait for pages 3–12.
+    assert.deepEqual(document.parsing, { pages: 2, total: 12 });
     assert.deepEqual(texts(document), ['MinerU text of page 1.', 'MinerU text of page 2.']);
-    assert.equal(document.pageCount, 9);
+    assert.equal(document.pageCount, 12);
     mineru.release();
     const finished = (await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing)).document;
-    assert.deepEqual(mineru.ranges, ['1-2', '3-6', '7-9']);
-    assert.deepEqual(texts(finished), Array.from({ length: 9 }, (_, index) => `MinerU text of page ${index + 1}.`));
+    assert.deepEqual([...mineru.ranges].sort(), ['1-2', '11-12', '3-10']);
+    assert.deepEqual(texts(finished), Array.from({ length: 12 }, (_, index) => `MinerU text of page ${index + 1}.`));
     // Earlier blocks keep their IDs as pages are added, and every formula image is served.
     assert.deepEqual(finished.blocks.slice(0, document.blocks.length).map((block: { id: string }) => block.id), document.blocks.map((block: { id: string }) => block.id));
     const formulas = finished.blocks.filter((block: { type: string }) => block.type === 'formula');
-    assert.equal(formulas.length, 9);
+    assert.equal(formulas.length, 12);
     for (const formula of formulas) assert.equal((await fetch(`${base}/api/documents/${document.id}/assets/${formula.asset}`)).status, 200);
     assert.deepEqual(finished.warnings, []);
 
     // A second upload of the same file reuses the finished result without reading it again.
-    const again = await (await upload(base, pagesPdf(Array.from({ length: 9 }, (_, index) => `Text layer ${index + 1}`)))).json();
+    const again = await (await upload(base, pagesPdf(Array.from({ length: 12 }, (_, index) => `Text layer ${index + 1}`)))).json();
     assert.equal(mineru.ranges.length, 3);
     assert.equal(again.document.parsing, undefined);
     assert.deepEqual(texts(again.document), texts(finished));
@@ -212,14 +212,14 @@ async function fakeClassifier(answer: string) {
 }
 
 test('when MinerU trusts the whole file\'s text layer, every part is read from it', async () => {
-  const mineru = await fakeMineru(9);
+  const mineru = await fakeMineru(12);
   const { folder, python } = await fakeClassifier('txt');
   const { base, stop } = await serve(mineru.url, { MINERU_PYTHON: python });
   try {
-    const { document } = await (await upload(base, pagesPdf(Array.from({ length: 9 }, (_, index) => `Layer ${index + 1}`)))).json();
+    const { document } = await (await upload(base, pagesPdf(Array.from({ length: 12 }, (_, index) => `Layer ${index + 1}`)))).json();
     mineru.release();
     await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing);
-    assert.deepEqual(mineru.ranges, ['1-2', '3-6', '7-9']);
+    assert.deepEqual([...mineru.ranges].sort(), ['1-2', '11-12', '3-10']);
     assert.deepEqual(mineru.modes, ['txt', 'txt', 'txt']);
   } finally { mineru.release(); await stop(); await rm(folder, { recursive: true, force: true }); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
 });

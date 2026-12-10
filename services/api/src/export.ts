@@ -27,7 +27,7 @@ function blockHtml(block: DocumentBlock, text: string, image?: string) {
   if (block.type === 'code') return `<pre><code>${escapeHtml(text)}</code></pre>`;
   if (block.type === 'formula') return text.trim() ? math(text, true) : image ? `<img src="${image}" alt="">` : '';
   if (block.type === 'figure') return image ? `<img src="${image}" alt="">` : '';
-  if (block.type === 'table') return tableHtml(text);
+  if (block.type === 'table') return image ? `<img src="${image}" alt="">` : tableHtml(text);
   if (block.type === 'heading') { const level = Math.max(1, Math.min(6, block.level || 2)); return `<h${level}>${rich(text)}</h${level}>`; }
   return `<p>${rich(text)}</p>`;
 }
@@ -39,7 +39,7 @@ section{margin:0 0 18px}p{margin:0;orphans:3;widows:3;overflow-wrap:anywhere}
 .heading .translation{display:inline-block;padding:3px 10px;margin-top:4px}.heading .translation :is(h1,h2,h3,h4){margin:0;font-size:16px}
 .list{display:flex;gap:10px;padding-left:8px}.list>.marker{min-width:1.4em;text-align:right}.list>div{flex:1;min-width:0}
 .caption p,.reference p{font-size:14px}.footnote p{font-size:12px;color:#536471}
-.figure{text-align:center;break-inside:avoid}.figure img{max-width:100%;height:auto}
+.figure,.table{text-align:center;break-inside:avoid}.figure img,.table img{max-width:100%;height:auto}
 math[display=block]{margin:8px 0;overflow-x:auto}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9f9;padding:14px;border-radius:10px;font-size:13px}
 table{border-collapse:collapse;width:100%;break-inside:avoid;font-size:14px}th,td{border:1px solid #cfd9de;padding:6px 8px;text-align:start;vertical-align:top;overflow-wrap:anywhere}thead{display:table-header-group}
@@ -57,6 +57,7 @@ export function exportDocument(record: DocumentRecord, language: string, format:
         return block.type === 'heading' ? `${'#'.repeat(block.level || 2)} ${text}`
         : block.type === 'code' ? `\`\`\`\n${text}\n\`\`\`` : block.type === 'formula' ? (text.trim() ? `$$\n${repairLatex(text)}\n$$` : image ? `![](${image})` : '')
         : block.type === 'figure' ? (image ? `![](${image})` : '')
+        : block.type === 'table' ? (image ? `![](${image})` : text)
         : block.type === 'list' ? `${block.marker ?? '-'} ${text}` : text;
       };
       if (!isTranslatable(block)) return render(block.text);
