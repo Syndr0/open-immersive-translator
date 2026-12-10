@@ -371,3 +371,12 @@ test('text inside a closed <details> is hidden until it opens', () => {
   document.querySelector('details')!.setAttribute('open', '');
   assert.deepEqual(read(), ['Show the explanation', 'Hidden explanation text.']);
 });
+
+test('a positioned app shell taller than the window is not mistaken for an off-screen skip link', () => {
+  const window = new JSDOM('<!DOCTYPE html><div id="app" style="position:absolute;top:0;left:0;right:0;bottom:-3759px"><h1 id="title">Let us build a model from scratch</h1></div><a id="skip" href="#main" style="position:absolute;left:-10000px">Skip to content</a>', { url: 'https://example.com/' }).window;
+  const document = window.document;
+  // jsdom has no layout: give the shell its real on-page box, and the skip link its off-page box.
+  document.querySelector('#app')!.getBoundingClientRect = () => new window.DOMRect(0, 0, 1009, 4527);
+  document.querySelector('#skip')!.getBoundingClientRect = () => new window.DOMRect(-10000, 0, 120, 20);
+  assert.deepEqual(scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText), ['Let us build a model from scratch']);
+});
