@@ -117,8 +117,15 @@ export function inlineTail(host: Element): ChildNode | undefined {
   let tail: ChildNode | undefined, blockAfter = false;
   for (const child of host.childNodes) {
     if (owned(child) || !child.textContent?.trim()) continue;
-    if (child.nodeType === 1 && isBlock(child as Element)) { if (tail) blockAfter = true; }
-    else { tail = child; blockAfter = false; }
+    if (child.nodeType === 1) {
+      const element = child as Element;
+      // Hidden and out-of-flow children (screen-reader labels, badges) are not paragraphs below the text.
+      if (hidden(element)) continue;
+      const position = element.ownerDocument.defaultView?.getComputedStyle(element).position;
+      if (position === 'absolute' || position === 'fixed') continue;
+      if (isBlock(element)) { if (tail) blockAfter = true; continue; }
+    }
+    tail = child; blockAfter = false;
   }
   return blockAfter ? tail : undefined;
 }

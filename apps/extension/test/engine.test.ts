@@ -467,6 +467,17 @@ test('a comment whose first paragraph is bare text gets that translation before 
   window.close();
 });
 
+test('hidden or out-of-flow trailing children do not move a paragraph translation inside it', async () => {
+  const window = new JSDOM('<!DOCTYPE html><p id="summary">Read the summary of this research.<span style="display:block;position:absolute">Screen reader label</span><span hidden style="display:block">Hidden note</span></p>', { url: 'https://example.com/' }).window;
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'fr', theme: 'subtle', translate: async segments => ({ results: fixtureResults(segments), errors: [] }) });
+  await waitFor(() => engine.status().state === 'ready');
+  const summary = window.document.querySelector('#summary')!;
+  assert.equal(summary.nextElementSibling?.textContent, 'Fixture: Read the summary of this research.');
+  assert.ok(![...summary.querySelectorAll('[data-oit-owned]')].some(node => node.textContent!.includes('Read the summary')));
+  engine.restore(); window.close();
+});
+
 test('short inline titles keep an inline translation; long inline text gets its own line', async () => {
   const long = 'A long abstract excerpt that runs well past a single line of text in a search result list.';
   const layout = async (html: string, url: string, selector: string) => {
