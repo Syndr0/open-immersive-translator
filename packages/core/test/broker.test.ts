@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
+import { balanceBatches, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
 
 test('protected code, math, links and extension identities survive valid output', () => {
   const source = 'Read [[OIT_OPEN_0]]this[[OIT_CLOSE_0]] and `x=1`, $a+b$, https://example.test/a.';
@@ -539,4 +539,25 @@ test('broker skips non-prose literals locally and extracts Batch-0 joint glossar
   });
   assert.ok(rerun.results.every(r => r.cached));
   assert.equal(calls.length, 2);
+});
+
+test('balanceBatches evens out heavy-tail loads without adding extra batches or reordering segments', () => {
+  const skewed = [35, 35, 30, 5].map((len, i) => ({ id: `s${i}`, text: 'a'.repeat(len) }));
+  const balanced = balanceBatches(skewed, 4, 100);
+  assert.equal(balanced.length, 2, 'must keep exact minimum batch count');
+  assert.deepEqual(balanced.flat().map(c => c.id), skewed.map(c => c.id), 'must preserve exact order');
+  const weights = balanced.map(b => b.reduce((s, c) => s + c.text.length, 0));
+  assert.deepEqual(weights, [70, 35], 'reduces max batch weight from 100 to 70 with zero extra calls');
+
+  const realistic = [
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `a${i}`, text: 'x'.repeat(500) })),
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `b${i}`, text: 'y'.repeat(600) })),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, text: 'z'.repeat(1100) })),
+  ];
+  const out = balanceBatches(realistic, 16, 12_000);
+  assert.equal(out.length, 3, 'keeps exact 3 batches');
+  assert.ok(out.every(b => b.length <= 16));
+  const maxWeight = Math.max(...out.map(b => b.reduce((s, c) => s + c.text.length, 0)));
+  assert.ok(maxWeight <= 8500, `expected balanced max weight <= 8500, got ${maxWeight}`);
+  assert.deepEqual(out.flat().map(c => c.id), realistic.map(c => c.id));
 });
