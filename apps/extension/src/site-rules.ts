@@ -159,8 +159,127 @@ const RULES: Entry[] = [
       '.Documentation-exampleButtonsContainer', '.Documentation-exampleOutputLabel', '.Documentation-exampleCode', '.Documentation-exampleOutput',
     ),
   },
+  {
+    // GitLab: READMEs, issue/MR titles, descriptions and comment bodies.
+    host: /(?:^|\.)gitlab\.com$/,
+    include: list('.md', '.js-task-list-container', '[data-testid="issue-title"]', '.detail-page-description .title', '.note-text'),
+  },
+  {
+    // Substack newsletters: article title, subtitle, post body and comments.
+    host: /(?:^|\.)substack\.com$/,
+    include: list('h1.post-title', 'h3.subtitle', '.body.markup', '.available-content', '.comment-body'),
+    exclude: list('.subscribe-widget', '.subscription-widget-wrap', '.post-ufi', '.captioned-button-wrap'),
+  },
+  {
+    // Medium publications: article body only, not nav, clap/share toolbars or recommendations.
+    host: /(?:^|\.)medium\.com$/,
+    include: 'article',
+    exclude: list('nav', 'footer', '[data-testid="audioPlayButton"]', '[data-testid="headerSocialShareButton"]'),
+  },
+  {
+    // Bluesky: post copy and profile bios; not handles, names, nav or counters.
+    host: /^bsky\.app$/,
+    include: list('[data-testid="postText"]', '[data-testid="profileHeaderDescription"]'),
+  },
+  {
+    // Major English news & tech journalism: article headlines, standfirsts and body prose.
+    host: /(?:^|\.)(?:bbc\.com|bbc\.co\.uk)$/,
+    include: list('article', '[data-component="headline-block"]', '[data-component="text-block"]', '[data-component="subheadline-block"]'),
+    exclude: list('[data-component="links-block"]', '[data-component="tag-list"]', '[data-component="byline-block"]', 'aside'),
+  },
+  {
+    host: /(?:^|\.)theguardian\.com$/,
+    include: list('[data-gu-name="headline"]', '[data-gu-name="standfirst"]', '[data-gu-name="body"]'),
+    exclude: list('aside', '[data-gu-name="meta"]', '[data-component="rich-link"]'),
+  },
+  {
+    host: /(?:^|\.)nytimes\.com$/,
+    include: list('article header h1', 'article header p', 'section[name="articleBody"]'),
+    exclude: list('aside', 'nav', 'footer', '[data-testid="companionColumn"]'),
+  },
+  {
+    host: /(?:^|\.)reuters\.com$/,
+    include: list('[data-testid="Heading"]', '[data-testid="Body"]', 'article [data-testid^="paragraph-"]'),
+    exclude: list('aside', 'nav', 'footer'),
+  },
+  {
+    host: /(?:^|\.)(?:techcrunch\.com|theverge\.com|wired\.com|arstechnica\.com)$/,
+    include: list('article header h1', 'article header h2', '.entry-content', '.post-content', '.duet--article--article-body-component', '[data-testid="BodyWrapper"]', '#comments .body'),
+    exclude: list('aside', 'nav', 'footer', '.related-posts', '.newsletter-signup', '.ad-wrapper'),
+  },
+  {
+    // Academic publishers: titles, abstracts and article bodies, not references/metrics/author bars.
+    host: /(?:^|\.)(?:nature\.com|springer\.com|link\.springer\.com)$/,
+    include: list('h1.c-article-title', '#Abs1-content', '.c-article-body', '.c-article-section__content'),
+    exclude: list('.c-article-references', '.c-bibliographic-information', '.c-article-author-list', 'aside', 'nav'),
+  },
+  {
+    host: /(?:^|\.)aclanthology\.org$/,
+    include: list('#title', '.acl-abstract', 'p.d-sm-flex span.d-block strong a'),
+  },
+  {
+    host: /(?:^|\.)semanticscholar\.org$/,
+    include: list('[data-test-id="paper-detail-title"]', '[data-test-id="abstract-text"]', '[data-test-id="tldr-text"]', '.cl-paper-title', '.cl-paper-abstract'),
+  },
+  {
+    host: /(?:^|\.)(?:notion\.site|notion\.so)$/,
+    include: '.notion-page-content',
+  },
 
-  // Docs generators and forum software, detected on any domain.
+  // Docs generators, CMS blogs and forum software, detected on any domain.
+  {
+    // Substack custom domains.
+    detect: 'meta[name="generator"][content*="Substack"], .available-content .body.markup',
+    include: list('h1.post-title', 'h3.subtitle', '.body.markup', '.comment-body'),
+    exclude: list('.subscribe-widget', '.subscription-widget-wrap', '.post-ufi'),
+  },
+  {
+    // Medium custom domains.
+    detect: 'meta[property="al:ios:app_name"][content="Medium"]',
+    include: 'article',
+    exclude: list('nav', 'footer'),
+  },
+  {
+    // Dev.to and Forem communities on any domain.
+    detect: 'meta[name="forem:name"]',
+    include: list('#main-title h1', '#article-body', '.crayons-story__title', '.comment__body'),
+  },
+  {
+    // Mintlify docs.
+    detect: 'meta[name="generator"][content*="Mintlify"], #content-area .mdx-content',
+    include: list('#content-area header', '#content-area .mdx-content'),
+    exclude: list('nav', 'aside', 'footer', '.code-block'),
+  },
+  {
+    // Astro Starlight docs.
+    detect: 'meta[name="generator"][content^="Starlight"], .sl-markdown-content',
+    include: list('main h1#_top', '.sl-markdown-content'),
+    exclude: list('nav', 'aside', 'footer', '.sl-anchor-link', '.expressive-code'),
+  },
+  {
+    // Nextra docs.
+    detect: 'article.nextra-content, main.nextra-content',
+    include: list('article.nextra-content', 'main.nextra-content'),
+    exclude: list('nav', 'aside', 'footer', '.nextra-toc', '.nextra-breadcrumb'),
+  },
+  {
+    // Quarto / Jupyter Book docs & articles.
+    detect: 'meta[name="generator"][content^="quarto" i]',
+    include: 'main#quarto-document-content',
+    exclude: list('#quarto-margin-sidebar', 'nav', 'footer', '.anchorjs-link', '.sourceCode', '#refs'),
+  },
+  {
+    // Ghost blogs on any domain.
+    detect: 'meta[name="generator"][content^="Ghost"]',
+    include: list('.gh-article-title', '.gh-article-excerpt', '.gh-content', '.post-full-title', '.post-full-content', '.article-title'),
+    exclude: list('nav', 'aside', 'footer', '.gh-post-upgrade-cta', '.kg-bookmark-metadata'),
+  },
+  {
+    // WordPress posts/pages (only when standard article body container is present).
+    detect: 'meta[name="generator"][content^="WordPress"]',
+    include: list('article .entry-title', 'article .entry-content', 'article .post-content', '.wp-block-post-title', '.wp-block-post-content', '.comment-content'),
+    exclude: list('nav', 'aside', 'footer', '.sharedaddy', '.jp-relatedposts', '.post-navigation'),
+  },
   {
     // Docusaurus docs and blog pages (custom home pages keep whole-page translation).
     detect: 'html.plugin-docs, html.plugin-blog',

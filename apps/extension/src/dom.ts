@@ -41,15 +41,23 @@ function excluded(element: Element): boolean {
 }
 
 /**
- * Text worth a translation request: something left once handles, hashtags,
- * links, e-mail addresses and numbers/counters ("1.2K", "3h", "12:30") are removed.
+ * Text worth a translation request: something left once handles, hashtags, links,
+ * e-mail addresses, file paths, CLI flags, code identifiers, versions, hashes and
+ * numbers/counters ("1.2K", "3h", "12:30", "120ms", "4.5GB") are removed.
  */
 export function translatable(sourceText: string): boolean {
   const rest = sourceText
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, ' ')
     .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
     .replace(/\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/\S*)?/gi, ' ')
+    .replace(/(?:^|\s)(?:\.{0,2}\/|~\/)[\w./@-]+/g, ' ')
+    .replace(/(?:^|\s)[\w-]+(?:\/[\w.-]+)+/g, ' ')
+    .replace(/(?:^|\s)--?[a-zA-Z][\w-]*/g, ' ')
     .replace(/[@#][\p{L}\p{N}_]+/gu, ' ')
+    .replace(/\bv?\d+\.\d+(?:\.\d+)*(?:-[\w.-]+)?(?:\+[\w.-]+)?\b/gi, ' ')
+    .replace(/\b(?:0x[0-9a-f]+|[0-9a-f]{7,})\b/gi, ' ')
+    .replace(/\b(?:[a-z]+_[a-z0-9_]+|[A-Z]{2,}_[A-Z0-9_]+|[a-z]+[A-Z][a-zA-Z0-9]*)\b/g, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:ms|us|ns|fps|bps|kbps|mbps|gbps|kb|mb|gb|tb|pb|kib|mib|gib|px|em|rem|vh|vw|hz|khz|mhz|ghz|kg|mg|km|cm|mm|mo|yr|yrs|hr|hrs|min|mins|sec|secs)\b/gi, ' ')
     .replace(/\p{N}[\p{N}.,:/]*\s*[A-Za-z万亿]?(?![\p{L}])/gu, ' ')
     .replace(/[\s\p{P}\p{S}]+/gu, '');
   return rest.length >= 2 && /\p{L}/u.test(rest);
@@ -200,7 +208,14 @@ export function serializeParagraph(host: Element): Serialization {
   const protectedNodes = new Map<number, Element>();
   const styles = new Map<Element, boolean>();
   const visit = (node: Node): string => {
-    if (node.nodeType === 3) { sourceText += node.textContent ?? ''; return node.textContent ?? ''; }
+    if (node.nodeType === 3) {
+      const raw = node.textContent ?? '';
+      // Collapse pretty-printed HTML indentation/tabs/runs of spaces inside a text node
+      // without changing single spaces or explicit <br> breaks.
+      const normalized = /[\r\n\t]| {2,}/.test(raw) ? raw.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ') : raw;
+      sourceText += normalized;
+      return normalized;
+    }
     if (node.nodeType !== 1) return '';
     const element = node as Element;
     if (excluded(element) || hidden(element, styles) || (element !== host && isBlock(element))) return '';
@@ -214,8 +229,10 @@ export function serializeParagraph(host: Element): Serialization {
     const content = () => [...element.childNodes].map(visit).join('');
     if (INLINE.has(element.tagName) && (element !== host || element.tagName === 'A')) {
       const id = next++;
+      const inner = content();
+      if (!inner) { if (next === id + 1) next = id; return ''; }
       templates.set(id, element);
-      return `[[OIT_OPEN_${id}]]${content()}[[OIT_CLOSE_${id}]]`;
+      return `[[OIT_OPEN_${id}]]${inner}[[OIT_CLOSE_${id}]]`;
     }
     return content();
   };

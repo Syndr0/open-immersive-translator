@@ -380,3 +380,33 @@ test('a positioned app shell taller than the window is not mistaken for an off-s
   document.querySelector('#skip')!.getBoundingClientRect = () => new window.DOMRect(-10000, 0, 120, 20);
   assert.deepEqual(scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText), ['Let us build a model from scratch']);
 });
+
+test('pretty-printed HTML indentation collapses, empty inline wrappers drop, and pure code/unit tokens skip translation', () => {
+  const document = documentFor('<p>\n    Read   \n    <a href="#empty"></a><a href="/x">\n      this   guide\n    </a>\n    today.<br>Next line.\n  </p>');
+  const serialized = serializeParagraph(document.querySelector('p')!);
+  assert.equal(serialized.text, 'Read [[OIT_OPEN_0]] this guide [[OIT_CLOSE_0]] today.\nNext line.');
+  assert.doesNotMatch(serialized.text, /\t| {2,}/);
+  assert.equal(serialized.sourceText.replace(/ {2,}/g, ' '), 'Read this guide today.\nNext line.');
+  for (const skip of ['src/components/App.tsx', '--max-tokens', 'v2.4.1-beta.1', 'a3f9c2d1e4', 'snake_case_var', 'camelCaseFn', '120ms', '4.5GB', '60fps']) {
+    assert.equal(translatable(skip), false, skip);
+  }
+  assert.equal(translatable('Use camelCaseFn in src/app.ts today'), true);
+});
+
+test('expanded site and CMS rules focus on reading content on Substack, BBC, Nature, Mintlify and Ghost', () => {
+  assert.deepEqual(texts(`
+    <header><nav><a href="/">Home</a></nav></header>
+    <h1 class="post-title">DeepSeek Flash Architecture</h1>
+    <div class="body markup"><p>Sparse attention cuts memory traffic.</p><div class="subscribe-widget"><p>Subscribe now</p></div></div>`,
+    'https://newsletter.substack.com/p/deepseek'), ['DeepSeek Flash Architecture', 'Sparse attention cuts memory traffic.']);
+  assert.deepEqual(texts(`
+    <meta name="generator" content="Ghost 5.90">
+    <nav><a href="/about">About</a></nav>
+    <h1 class="gh-article-title">Fast Browser Translation</h1>
+    <section class="gh-content"><p>Stream lines as they arrive.</p><div class="gh-post-upgrade-cta"><p>Upgrade membership</p></div></section>`,
+    'https://engineering.example.org/fast-translation/'), ['Fast Browser Translation', 'Stream lines as they arrive.']);
+  assert.deepEqual(texts(`
+    <nav><a href="/news">News</a></nav>
+    <article><div data-component="headline-block"><h1>Global Chips Summit</h1></div><div data-component="text-block"><p>Engineers gathered in Tokyo.</p></div><div data-component="tag-list"><a href="/t">Technology</a></div></article>`,
+    'https://www.bbc.com/news/articles/c123'), ['Global Chips Summit', 'Engineers gathered in Tokyo.']);
+});

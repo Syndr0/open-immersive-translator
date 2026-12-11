@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { balanceBatches, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
+import { balanceBatches, peelInlineWrappers, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
 
 test('protected code, math, links and extension identities survive valid output', () => {
   const source = 'Read [[OIT_OPEN_0]]this[[OIT_CLOSE_0]] and `x=1`, $a+b$, https://example.test/a.';
@@ -539,6 +539,85 @@ test('broker skips non-prose literals locally and extracts Batch-0 joint glossar
   });
   assert.ok(rerun.results.every(r => r.cached));
   assert.equal(calls.length, 2);
+});
+
+test('outer inline wrappers are peeled locally, share cache with bare text, and re-wrap losslessly', async () => {
+  assert.deepEqual(peelInlineWrappers('[[OIT_OPEN_0]]Title[[OIT_CLOSE_0]]'), { prefix: '[[OIT_OPEN_0]]', core: 'Title', suffix: '[[OIT_CLOSE_0]]' });
+  assert.deepEqual(peelInlineWrappers('  [[OIT_OPEN_0]][[OIT_OPEN_1]]Bold link[[OIT_CLOSE_1]][[OIT_CLOSE_0]] '), {
+    prefix: '  [[OIT_OPEN_0]][[OIT_OPEN_1]]', core: 'Bold link', suffix: '[[OIT_CLOSE_1]][[OIT_CLOSE_0]] ',
+  });
+  // Two adjacent wrappers must never be peeled together.
+  const two = '[[OIT_OPEN_0]]A[[OIT_CLOSE_0]] and [[OIT_OPEN_1]]B[[OIT_CLOSE_1]]';
+  assert.deepEqual(peelInlineWrappers(two), { prefix: '', core: two, suffix: '' });
+
+  const sent: string[] = [];
+  const provider: Provider = {
+    kind: 'fixture', model: 'v1', configured: true, batch: { maxSegments: 8, maxCharacters: 4000 },
+    async translate(segments) {
+      sent.push(...segments.map(s => s.text));
+      return segments.map(s => ({ id: s.id, text: `译:${s.text}` }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const first = await broker.translate({
+    targetLanguage: 'zh-Hans',
+    segments: [
+      { id: 'link', text: '[[OIT_OPEN_0]]Read more[[OIT_CLOSE_0]]' },
+      { id: 'plain', text: 'Read more' },
+      { id: 'bold', text: '[[OIT_OPEN_3]]Read more[[OIT_CLOSE_3]]' },
+    ],
+  });
+  assert.deepEqual(sent, ['Read more'], 'all three variants deduplicate into one marker-free call');
+  assert.deepEqual(first.results.map(r => r.text), [
+    '[[OIT_OPEN_0]]译:Read more[[OIT_CLOSE_0]]',
+    '译:Read more',
+    '[[OIT_OPEN_3]]译:Read more[[OIT_CLOSE_3]]',
+  ]);
+  const second = await broker.translate({
+    targetLanguage: 'zh-Hans',
+    segments: [{ id: 'later', text: '[[OIT_OPEN_7]]Read more[[OIT_CLOSE_7]]' }],
+  });
+  assert.equal(second.results[0]!.cached, true);
+  assert.equal(second.results[0]!.text, '[[OIT_OPEN_7]]译:Read more[[OIT_CLOSE_7]]');
+  assert.equal(sent.length, 1);
+});
+
+test('broker streams partial onResult updates immediately and respects soft targetCharacters without chopping single paragraphs', async () => {
+  const sizes: number[][] = [];
+  const snapshots: Array<string[]> = [];
+  let releaseSecond!: () => void;
+  const gate = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const provider: Provider = {
+    kind: 'stream', model: 'v1', configured: true,
+    batch: { maxSegments: 10, maxCharacters: 400, targetCharacters: 80 },
+    concurrency: 4,
+    async translate(segments, _source, _target, _signal, _context, onResult) {
+      sizes.push(segments.map(s => s.text.length));
+      if (segments.length === 2) {
+        onResult?.({ id: segments[0]!.id, text: `T:${segments[0]!.text}` });
+        await gate;
+        onResult?.({ id: segments[1]!.id, text: `T:${segments[1]!.text}` });
+      }
+      return segments.map(s => ({ id: s.id, text: `T:${s.text}` }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const longPara = 'A single intact paragraph longer than targetCharacters. '.repeat(3).trim();
+  const pending = broker.translate({
+    targetLanguage: 'zh-Hans',
+    segments: [
+      { id: 's1', text: 'First short line.' },
+      { id: 's2', text: 'Second short line.' },
+      { id: 'long', text: longPara },
+    ],
+  }, undefined, snap => { snapshots.push(snap.results.map(r => r.id)); });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.ok(snapshots.some(ids => ids.includes('s1') && !ids.includes('s2')), 'first streamed segment emits before second finishes');
+  releaseSecond();
+  const result = await pending;
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.results.find(r => r.id === 'long')!.text, `T:${longPara}`);
+  assert.ok(sizes.some(batch => batch.length === 1 && batch[0] === longPara.length), 'single paragraph > targetCharacters stays unsplit');
 });
 
 test('balanceBatches evens out heavy-tail loads without adding extra batches or reordering segments', () => {

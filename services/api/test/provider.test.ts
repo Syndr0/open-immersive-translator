@@ -84,7 +84,7 @@ test('DeepSeek API requests turn thinking off, except for reasoner models and ot
   try {
     const cases = [
       { base: 'https://api.deepseek.com/v1', model: 'deepseek-flash', thinking: { type: 'disabled' } },
-      { base: 'https://api.deepseek.com', model: 'deepseek-chat', thinking: { type: 'disabled' } },
+      { base: 'https://api.deepseek.com', model: 'deepseek-v4-pro', thinking: { type: 'disabled' } },
       { base: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner', thinking: undefined },
       { base: 'https://openrouter.example/api/v1', model: 'deepseek-flash', thinking: undefined },
     ];
@@ -317,5 +317,80 @@ test('compatible and ollama providers extract compact glossaries (standalone and
     assert.deepEqual(joint, { results: [{ id: 'a', text: '翻译一' }, { id: 'b', text: '翻译二' }], glossary: 'Glossary:\nbase model=基座模型\nRLVR=RLVR' });
     reply = { choices: [{ message: { content: 'not json' } }] };
     assert.equal(await provider.extractGlossary!('Title: Limits of RLVR', 'en', 'zh-Hans', new AbortController().signal), undefined);
+  } finally { await close(server); }
+});
+
+test('website mode streams lean N|text responses with compact markers, partial recovery, and local marker fallback', async () => {
+  const requests: Array<{ stream?: unknown; response_format?: unknown; thinking?: unknown; messages: Array<{ role: string; content: string }> }> = [];
+  let dropMarkerForIndex1 = true;
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request) body += String(part);
+    const input = JSON.parse(body) as typeof requests[number];
+    requests.push(input);
+    const user = input.messages[1]!.content;
+    const isMulti = /^\d+\|/.test(user);
+    response.setHeader('Content-Type', 'text/event-stream');
+    if (isMulti) {
+      const lines = user.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const [, idx, text] = lines[i]!.match(/^(\d+)\|(.*)$/)!;
+        // Deliberately drop marker on segment 1 once to test zero-waste recovery without re-sending valid peers.
+        const out = dropMarkerForIndex1 && idx === '1' && text!.includes('<0>')
+          ? `${idx}|翻译丢了标记\n`
+          : `${idx}|译:${text}\n`;
+        if (idx === '1') dropMarkerForIndex1 = false;
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: out } }] })}\n\n`);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    } else {
+      // Single-segment retry still drops marker to verify local prose-fragment fallback kicks in.
+      const out = user.includes('<0>') ? '还是丢了标记' : `译:${user}`;
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: out } }] })}\n\n`);
+    }
+    response.write('data: [DONE]\n\n');
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  try {
+    const provider = providerFromEnv({
+      TRANSLATION_PROVIDER: 'compatible',
+      COMPATIBLE_BASE_URL: base,
+      COMPATIBLE_MODEL: 'deepseek-flash',
+      TRANSLATION_RETRY_BASE_MS: '1',
+    }, { mode: 'website' });
+    assert.equal(provider.batch?.maxSegments, 32);
+    assert.equal(provider.batch?.targetCharacters, 900);
+    const streamed: string[] = [];
+    const result = await new TranslationBroker(provider).translate({
+      targetLanguage: 'zh-Hans',
+      segments: [
+        { id: 'a', text: '[[OIT_OPEN_0]]Wrapped title[[OIT_CLOSE_0]]' },
+        { id: 'b', text: 'Keep `code()` intact.' },
+        { id: 'c', text: 'Third plain line.' },
+      ],
+    }, undefined, snapshot => {
+      for (const item of snapshot.results) if (!streamed.includes(item.id)) streamed.push(item.id);
+    });
+    assert.equal(result.errors.length, 0);
+    assert.deepEqual(result.results.map(r => r.text), [
+      '[[OIT_OPEN_0]]译:Wrapped title[[OIT_CLOSE_0]]',
+      '译:Keep `code()` 译:intact.',
+      '译:Third plain line.',
+    ]);
+    // Streamed segments 'a' and 'c' arrived before recovery finished for 'b'.
+    assert.ok(streamed.indexOf('a') < streamed.indexOf('b'));
+    assert.ok(streamed.indexOf('c') < streamed.indexOf('b'));
+    // First batch used lean streaming prompt (no json_object, compact <0> instead of ⟪OIT_0⟫, outer wrapper peeled).
+    assert.equal(requests[0]!.stream, true);
+    assert.equal(requests[0]!.response_format, undefined);
+    assert.ok(requests[0]!.messages[0]!.content.length < 180, 'lean website system prompt');
+    assert.doesNotMatch(requests[0]!.messages[1]!.content, /⟪OIT_/);
+    assert.match(requests[0]!.messages[1]!.content, /0\|Wrapped title/);
+    assert.match(requests[0]!.messages[1]!.content, /1\|Keep <0> intact\./);
+    // Valid peers 'a' and 'c' were never re-sent during recovery of 'b'.
+    assert.equal(requests.slice(1).some(req => req.messages[1]!.content.includes('Wrapped title')), false);
+    assert.equal(requests.slice(1).some(req => req.messages[1]!.content.includes('Third plain line')), false);
   } finally { await close(server); }
 });

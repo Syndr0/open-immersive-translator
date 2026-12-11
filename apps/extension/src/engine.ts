@@ -24,16 +24,23 @@ interface Paragraph {
 interface ScanTask { generation: number; iterator: Generator<Element | null>; candidates: Set<Element>; timer?: ReturnType<typeof setTimeout> }
 
 /** One frame owns this engine, its DOM references and cancellation generation. */
+const LOOKAHEAD_PX = 150;
+const MAX_CONCURRENT_FLUSHES = 3;
+
 export class PageTranslator {
   private records = new Map<Element, Paragraph>();
   private generation = 0;
   private nextId = 0;
   private enabled = false;
-  private busy = false;
+  private inFlight = 0;
+  private verifiedOnline = false;
   private pausedError?: string;
   private observer?: MutationObserver;
   private intersections?: IntersectionObserver;
+  private lookahead = 0;
+  private onFirstScroll?: () => void;
   private flushTimer?: ReturnType<typeof setTimeout>;
+  private flushDelay?: number;
   private mutationTimer?: ReturnType<typeof setTimeout>;
   private dirty = new Set<Element>();
   private scans = new Map<Element, ScanTask>();
@@ -48,14 +55,44 @@ export class PageTranslator {
     this.options = options;
     this.enabled = true;
     const window = this.document.defaultView!;
-    if (typeof window.IntersectionObserver === 'function') {
+    this.lookahead = 0;
+    const attachObserver = (margin: number) => {
+      this.intersections?.disconnect();
+      if (typeof window.IntersectionObserver !== 'function') return;
       this.intersections = new window.IntersectionObserver(entries => {
+        const height = this.document.defaultView?.innerHeight ?? 800;
+        let hasInViewport = false;
         for (const entry of entries) {
           const record = this.records.get(entry.target);
-          if (record) record.visible = entry.isIntersecting;
+          if (record) {
+            record.visible = entry.isIntersecting;
+            if (entry.isIntersecting) {
+              const box = entry.boundingClientRect;
+              if (!box || (box.top < height && box.bottom >= 0)) hasInViewport = true;
+            }
+          }
         }
-        this.schedule(); this.report();
-      }, { rootMargin: '1200px 0px' });
+        this.schedule(hasInViewport ? 20 : 120); this.report();
+      }, { rootMargin: `${margin}px 0px` });
+      for (const host of this.records.keys()) this.intersections.observe(host);
+    };
+    attachObserver(0);
+    if (typeof window.addEventListener === 'function' && typeof window.IntersectionObserver === 'function') {
+      // Only enable offscreen lookahead once the reader actually scrolls; initial click translates strictly the viewport.
+      this.onFirstScroll = () => {
+        if (!this.enabled || this.lookahead === LOOKAHEAD_PX) return;
+        this.lookahead = LOOKAHEAD_PX;
+        const height = this.document.defaultView?.innerHeight ?? 800;
+        for (const record of this.records.values()) {
+          if (record.status === 'queued' && !record.visible) {
+            const box = record.host.getBoundingClientRect();
+            if (box.top < height + LOOKAHEAD_PX && box.bottom >= -LOOKAHEAD_PX) record.visible = true;
+          }
+        }
+        attachObserver(LOOKAHEAD_PX);
+        this.schedule(120); this.report();
+      };
+      window.addEventListener('scroll', this.onFirstScroll, { once: true, passive: true });
     }
     if (this.document.body) {
       this.refresh(this.document.body);
@@ -96,9 +133,15 @@ export class PageTranslator {
     this.controller.abort(new Error('Page translation was restored or restarted.'));
     this.observer?.disconnect();
     this.intersections?.disconnect();
+    if (this.onFirstScroll) {
+      this.document.defaultView?.removeEventListener('scroll', this.onFirstScroll);
+      this.onFirstScroll = undefined;
+    }
+    this.lookahead = 0;
     clearTimeout(this.flushTimer);
     clearTimeout(this.mutationTimer);
     this.flushTimer = undefined;
+    this.flushDelay = undefined;
     this.mutationTimer = undefined;
     this.dirty.clear();
     for (const task of this.scans.values()) clearTimeout(task.timer);
@@ -107,7 +150,8 @@ export class PageTranslator {
     // Host applications can clone/replace a subtree containing our injected nodes.
     for (const element of this.document.querySelectorAll(`[${OWNED}="translation"],[${OWNED}="controls"]`)) element.remove();
     this.records.clear();
-    this.busy = false;
+    this.inFlight = 0;
+    this.verifiedOnline = false;
     this.pausedError = undefined;
     this.report();
   }
@@ -119,7 +163,7 @@ export class PageTranslator {
     const skipped = values.filter(record => record.status === 'skipped').length;
     const pending = values.length - translated - failed - skipped;
     const error = this.pausedError || values.find(record => record.status === 'failed')?.error;
-    const active = this.busy || this.scans.size > 0 || values.some(record => record.status === 'pending' || (record.status === 'queued' && record.visible));
+    const active = this.inFlight > 0 || this.scans.size > 0 || values.some(record => record.status === 'pending' || (record.status === 'queued' && record.visible));
     return { state: !this.enabled ? 'idle' : active ? 'translating' : pending ? 'waiting' : 'ready', total: values.length, translated, failed, pending, ...(skipped ? { skipped } : {}), ...(error ? { error } : {}) };
   }
 
@@ -149,7 +193,7 @@ export class PageTranslator {
         const height = this.document.defaultView?.innerHeight ?? 800;
         const boxes = this.intersections ? fresh.map(record => record.host.getBoundingClientRect()) : [];
         fresh.forEach((record, index) => {
-          if (this.intersections) record.visible = boxes[index]!.top < height + 1200 && boxes[index]!.bottom >= -1200;
+          if (this.intersections) record.visible = boxes[index]!.top < height + this.lookahead && boxes[index]!.bottom >= -this.lookahead;
           if (this.pausedError) this.failParagraph(record, this.pausedError);
         });
         fresh.length = 0;
@@ -192,22 +236,43 @@ export class PageTranslator {
     step();
   }
 
-  private schedule(): void {
-    if (!this.enabled || this.busy || this.flushTimer) return;
-    this.flushTimer = setTimeout(() => { this.flushTimer = undefined; void this.flush(); }, 30);
+  private maxInFlight(): number {
+    return this.verifiedOnline ? MAX_CONCURRENT_FLUSHES : 1;
+  }
+
+  private schedule(delayMs = 20): void {
+    if (!this.enabled || this.pausedError || this.inFlight >= this.maxInFlight()) return;
+    if (this.flushTimer) {
+      // Upgrade a slower scroll-settle timer to an urgent viewport timer when needed.
+      if (this.flushDelay !== undefined && delayMs < this.flushDelay) {
+        clearTimeout(this.flushTimer);
+        this.flushTimer = undefined;
+      } else return;
+    }
+    this.flushDelay = delayMs;
+    this.flushTimer = setTimeout(() => { this.flushTimer = undefined; this.flushDelay = undefined; void this.flush(); }, delayMs);
   }
 
   private async flush(): Promise<void> {
-    if (!this.enabled || this.busy || !this.options || this.pausedError) return;
+    if (!this.enabled || this.inFlight >= this.maxInFlight() || !this.options || this.pausedError) return;
     this.removeDetached();
     const generation = this.generation;
     const selected: Paragraph[] = [];
     let size = 0;
-    // Reading content reaches the provider before short navigation labels.
+    // Translate strictly on-screen reading content before lookahead margin or navigation labels.
     const queued = [...this.records.values()].filter(record => record.status === 'queued' && record.visible);
+    if (!queued.length) return;
+    const height = this.document.defaultView?.innerHeight ?? 800;
+    const boxes = new Map(queued.map(record => [record, record.host.getBoundingClientRect()]));
+    const inViewport = (record: Paragraph) => {
+      const box = boxes.get(record)!;
+      return box.top < height && box.bottom >= 0;
+    };
+    const urgent = queued.filter(inViewport);
+    const pool = urgent.length ? urgent : queued;
     const priority = (record: Paragraph) => {
-      const host = record.host, box = host.getBoundingClientRect();
-      let score = box.top >= (this.document.defaultView?.innerHeight ?? 800) || box.bottom < 0 ? 100 : 0;
+      const host = record.host, box = boxes.get(record)!;
+      let score = box.top >= height || box.bottom < 0 ? 100 : 0;
       if (host.closest('main,article,[role="main"]')) score -= 10;
       if (/^H[1-6]$/.test(host.tagName)) score -= 5;
       else if (host.matches('p,blockquote,figcaption')) score -= 3;
@@ -215,15 +280,15 @@ export class PageTranslator {
       if (record.source.sourceText.length < 20 && !/^H[1-6]$/.test(host.tagName)) score += 3;
       return score;
     };
-    const priorities = new Map(queued.map(record => [record, priority(record)]));
-    queued.sort((a, b) => priorities.get(a)! - priorities.get(b)!);
-    for (const record of queued) {
+    const priorities = new Map(pool.map(record => [record, priority(record)]));
+    pool.sort((a, b) => priorities.get(a)! - priorities.get(b)!);
+    for (const record of pool) {
       if (record.status !== 'queued' || !record.visible) continue;
       if (record.source.text.length > 20000) {
         this.failParagraph(record, 'This paragraph is too long. Split it into smaller blocks.');
         continue;
       }
-      // One request carries a screenful; the server spreads it across parallel provider calls.
+      // One request carries a screenful; the server spreads it across parallel streaming calls.
       if (selected.length && (selected.length >= 64 || size + record.source.text.length > 48000)) break;
       record.status = 'pending'; selected.push(record); size += record.source.text.length;
       const pending = this.wrapper(record);
@@ -233,11 +298,17 @@ export class PageTranslator {
     }
     this.report();
     if (!selected.length) return;
-    this.busy = true;
+    this.inFlight++;
     try {
       const result = await this.options.translate(selected.map(record => ({ id: record.id, text: record.source.text })), this.controller.signal,
-        progress => { if (this.enabled && generation === this.generation) this.applyReply(selected, progress, false); });
+        progress => {
+          if (this.enabled && generation === this.generation) {
+            if (progress.results.length) this.verifiedOnline = true;
+            this.applyReply(selected, progress, false);
+          }
+        });
       if (!this.enabled || generation !== this.generation) return;
+      this.verifiedOnline = true;
       this.applyReply(selected, result, true);
     } catch (error) {
       if (!this.enabled || generation !== this.generation) return;
@@ -247,9 +318,16 @@ export class PageTranslator {
       for (const record of [...this.records.values()]) if ((record.status === 'queued' || record.status === 'pending') && this.current(record)) this.failParagraph(record, this.pausedError);
     } finally {
       if (generation === this.generation) {
-        this.busy = false;
+        this.inFlight = Math.max(0, this.inFlight - 1);
         this.report();
-        if ([...this.records.values()].some(record => record.status === 'queued' && record.visible)) this.schedule();
+        const remaining = [...this.records.values()].filter(record => record.status === 'queued' && record.visible);
+        if (remaining.length) {
+          const hasViewport = remaining.some(record => {
+            const box = record.host.getBoundingClientRect();
+            return box.top < height && box.bottom >= 0;
+          });
+          this.schedule(hasViewport ? 20 : 120);
+        }
       }
     }
   }

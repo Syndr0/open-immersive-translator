@@ -83,7 +83,9 @@ export async function translateThroughJobs(input: TranslationInput, signal: Abor
     const deadline = Date.now() + 20 * 60 * 1000;
     while (Date.now() < deadline) {
       signal.throwIfAborted();
-      const job = await send({ type: 'oit:translation-status', jobId }) as TranslationJob;
+      const beforeCount = settled.size;
+      const pollStarted = Date.now();
+      const job = await send({ type: 'oit:translation-status', jobId, after: beforeCount }) as TranslationJob;
       signal.throwIfAborted();
       if (!job || typeof job !== 'object') throw new Error('The server returned an invalid translation job.');
       if (job.error !== undefined && typeof job.error !== 'string') throw new Error('The server returned an invalid translation job error.');
@@ -108,8 +110,14 @@ export async function translateThroughJobs(input: TranslationInput, signal: Abor
       // Deliver that validated partial snapshot before surfacing the terminal error.
       if (job.status === 'failed') { complete = true; throw new Error(job.error || 'Translation job failed.'); }
       if (job.status === 'cancelled') { complete = true; throw new Error('Translation job was cancelled.'); }
-      await delay(interval, signal);
-      interval = Math.min(maximumInterval, Math.ceil(interval * 1.5));
+      // When the server long-polled or delivered fresh streamed progress, re-poll immediately
+      // for zero delivery lag; otherwise back off cleanly (e.g. non-long-poll servers or tests).
+      const progressed = settled.size > beforeCount;
+      const waitedOnServer = Date.now() - pollStarted >= 40;
+      if (!progressed && !waitedOnServer) {
+        await delay(interval, signal);
+        interval = Math.min(maximumInterval, Math.ceil(interval * 1.5));
+      }
     }
     throw new Error('Translation exceeded the 20-minute job limit. Try smaller paragraphs or a faster model.');
   } finally {

@@ -3,6 +3,42 @@ const TOKEN = /⟪OIT_\d+⟫/g;
 
 export interface ProtectedText { text: string; values: string[] }
 
+export interface PeeledText { prefix: string; core: string; suffix: string }
+
+const OUTER_WRAPPER = /^\[\[OIT_OPEN_(\d+)\]\]([\s\S]*)\[\[OIT_CLOSE_(\d+)\]\]$/;
+
+/**
+ * Peels outer whitespace and outermost matched `[[OIT_OPEN_k]]...[[OIT_CLOSE_k]]`
+ * wrappers that enclose the entire segment. Reattaching `prefix + translated + suffix`
+ * is lossless, avoids sending redundant markers to the model, and lets identical text
+ * inside different wrapper tags (e.g. `<a>` vs `<strong>` vs plain text) share one cache key.
+ */
+export function peelInlineWrappers(text: string): PeeledText {
+  let prefix = '';
+  let suffix = '';
+  let core = text;
+  while (core.length) {
+    const lead = core.match(/^\s+/)?.[0] ?? '';
+    const trail = core.slice(lead.length).match(/\s+$/)?.[0] ?? '';
+    if (lead || trail) {
+      prefix += lead;
+      suffix = trail + suffix;
+      core = core.slice(lead.length, core.length - trail.length);
+      continue;
+    }
+    const match = core.match(OUTER_WRAPPER);
+    if (!match || match[1] !== match[3]) break;
+    const id = match[1]!;
+    const inner = match[2]!;
+    // Only peel when OPEN_id stays open for the entire inner span (never closed earlier).
+    if (inner.includes(`[[OIT_CLOSE_${id}]]`)) break;
+    prefix += `[[OIT_OPEN_${id}]]`;
+    suffix = `[[OIT_CLOSE_${id}]]` + suffix;
+    core = inner;
+  }
+  return { prefix, core, suffix };
+}
+
 export function protect(text: string): ProtectedText {
   if (text.match(TOKEN)) throw new Error('Source contains reserved translation tokens');
   const values: string[] = [];

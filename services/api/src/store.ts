@@ -23,7 +23,7 @@ export interface DocumentRecord {
 }
 
 const ID = /^[0-9a-f-]{36}$/;
-const CACHE_LIMIT = 50_000;
+const CACHE_LIMIT = 200_000;
 
 /**
  * Documents, translations and the translation cache live in one SQLite database

@@ -492,3 +492,29 @@ test('short inline titles keep an inline translation; long inline text gets its 
   assert.equal(await layout('<span class="titleline"><a href="/x">Show HN: a tiny tool</a></span>', 'https://news.ycombinator.com/', '.titleline > a'), 'inline');
   assert.equal(await layout(`<ol><li class="arxiv-result"><p class="abstract"><span class="abstract-short">${long}</span></p></li></ol>`, 'https://arxiv.org/search/?query=x', '.abstract-short'), 'block');
 });
+
+test('initial click translates strictly the viewport; lookahead margin activates on first scroll while far content stays deferred', async () => {
+  const window = new JSDOM('<main><p id="view">In viewport paragraph.</p><p id="margin">Just below fold paragraph.</p><p id="below">Half a screen down paragraph.</p></main>').window;
+  const view = window.document.querySelector('#view')!;
+  const margin = window.document.querySelector('#margin')!;
+  const below = window.document.querySelector('#below')!;
+  view.getBoundingClientRect = () => new window.DOMRect(0, 100, 300, 24);
+  margin.getBoundingClientRect = () => new window.DOMRect(0, 880, 300, 24); // within 150px below 800px viewport
+  below.getBoundingClientRect = () => new window.DOMRect(0, 1200, 300, 24); // outside 150px lookahead
+  Object.assign(window, { IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} } });
+  const calls: string[][] = [];
+  const engine = new PageTranslator(window.document);
+  engine.start({ targetLanguage: 'zh-Hans', theme: 'subtle', translate: async segments => {
+    calls.push(segments.map(segment => segment.text));
+    return { results: fixtureResults(segments), errors: [] };
+  } });
+  await waitFor(() => engine.status().state === 'waiting');
+  assert.deepEqual(calls, [['In viewport paragraph.']]);
+  assert.equal(engine.status().translated, 1);
+  assert.equal(engine.status().pending, 2);
+  window.dispatchEvent(new window.Event('scroll'));
+  await waitFor(() => engine.status().translated === 2 && engine.status().state === 'waiting');
+  assert.deepEqual(calls, [['In viewport paragraph.'], ['Just below fold paragraph.']]);
+  assert.equal(engine.status().pending, 1);
+  engine.restore(); window.close();
+});

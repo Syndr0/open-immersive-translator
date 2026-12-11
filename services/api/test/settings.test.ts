@@ -16,10 +16,18 @@ async function fakeService(prefix: string) {
     request.on('end', () => {
       response.setHeader('Content-Type', 'application/json');
       if (request.url === '/v1/models') { response.end(JSON.stringify({ data: [{ id: 'model-b' }, { id: 'model-a' }, { id: 42 }] })); return; }
-      const raw = JSON.parse(body).messages[1].content as string;
-      const input = JSON.parse(raw.slice(raw.indexOf('{'))) as Record<string, string>;
-      const out = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, `${prefix}${v}`]));
-      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
+      const parsed = JSON.parse(body) as { response_format?: unknown; messages: Array<{ content: string }> };
+      const raw = parsed.messages[1]!.content;
+      if (parsed.response_format) {
+        const input = JSON.parse(raw.slice(raw.indexOf('{'))) as Record<string, string>;
+        const out = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, `${prefix}${v}`]));
+        response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
+      } else if (/^\d+\|/.test(raw)) {
+        const content = raw.split('\n').map(line => line.replace(/^(\d+)\|(.*)$/, `$1|${prefix}$2`)).join('\n');
+        response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+      } else {
+        response.end(JSON.stringify({ choices: [{ message: { content: `${prefix}${raw}` } }] }));
+      }
     });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
