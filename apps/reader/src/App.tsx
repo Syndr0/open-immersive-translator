@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDownToLine, Columns2, FileText, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Trash2, Upload, X,
@@ -16,8 +16,14 @@ import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
 import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
+import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { isTranslatable } from '@oit/core/document';
+import { exportFilename, frontMatterRoles, isTranslatable } from '@oit/core/document';
+
+interface DesktopReaderBridge {
+  exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
+}
+const desktopReader = (): DesktopReaderBridge | undefined => (window as unknown as { oitReader?: DesktopReaderBridge }).oitReader;
 
 const languageName = (value: string) => LANGUAGES.find(([code]) => code === value)?.[1] ?? value;
 const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running'].includes(job.status);
@@ -63,7 +69,11 @@ function ReaderApp() {
   const expandButton = useRef<HTMLButtonElement>(null);
   const sidebarToggled = useRef(false);
   const [exporting, setExporting] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
+  const openLightbox = useCallback((image: LightboxImage) => setLightbox(image), []);
+  const closeLightbox = useCallback(() => setLightbox(null), []);
   const readerCard = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const epoch = useRef(0);
@@ -114,6 +124,10 @@ function ReaderApp() {
     })();
     return () => { controller.abort(); actionController.current?.abort(); };
   }, [initialLink, refreshHealth]);
+
+  useEffect(() => {
+    setLightbox(null);
+  }, [document?.id]);
 
   useEffect(() => {
     if (!document) return;
@@ -353,11 +367,77 @@ function ReaderApp() {
     if (generation === epoch.current) setUnits((previous) => ({ ...previous, [blockId]: text }));
   }, []);
 
+  async function prepareForPrint() {
+    setLightbox(null);
+    setPrinting(true);
+    // Flush layout with `content-visibility: visible` so offscreen lazy figures/tables mount and decode.
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const images = Array.from(readerCard.current?.querySelectorAll<HTMLImageElement>('img') ?? []);
+    await Promise.all(images.map(img => new Promise<void>(resolve => {
+      img.loading = 'eager';
+      const finish = () => {
+        if (typeof img.decode === 'function') img.decode().catch(() => {}).finally(resolve);
+        else resolve();
+      };
+      if (img.complete && img.naturalWidth > 0) { finish(); return; }
+      const timer = window.setTimeout(resolve, 6000);
+      const done = () => { window.clearTimeout(timer); finish(); };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', () => { window.clearTimeout(timer); resolve(); }, { once: true });
+    })));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  }
+
+  async function exportPdf() {
+    if (!document || exporting || printing) return;
+    const filename = exportFilename(document.name, target, mode, 'pdf');
+    const bridge = desktopReader();
+    if (bridge) {
+      setExporting(true); setError('');
+      try {
+        await prepareForPrint();
+        await bridge.exportPdf(filename);
+      } catch (caught) { setError(uiError(caught)); }
+      finally { setPrinting(false); setExporting(false); }
+      return;
+    }
+    const previousTitle = globalThis.document.title;
+    try {
+      await prepareForPrint();
+      globalThis.document.title = filename.replace(/\.pdf$/i, '');
+      const restore = () => { globalThis.document.title = previousTitle; setPrinting(false); };
+      window.addEventListener('afterprint', restore, { once: true });
+      window.print();
+      window.setTimeout(restore, 1000);
+    } catch (caught) {
+      globalThis.document.title = previousTitle;
+      setPrinting(false);
+      setError(uiError(caught));
+    }
+  }
+
+  // Intercept Cmd/Ctrl+P inside the Electron desktop app so it uses Skia printToPDF instead of Quartz.
+  const exportPdfRef = useRef(exportPdf);
+  exportPdfRef.current = exportPdf;
+  useEffect(() => {
+    if (!desktopReader()) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p') {
+        if (!latest.current.document) return;
+        event.preventDefault();
+        void exportPdfRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   async function download(format: 'html' | 'md') {
     if (!document) return;
     setExporting(true); setError('');
     try {
-      const response = await fetch(`/api/documents/${encodeURIComponent(document.id)}/export?format=${format}&mode=${mode === 'translated' ? 'translated' : 'bilingual'}&targetLanguage=${encodeURIComponent(target)}`);
+      const exportMode = mode === 'translated' ? 'translated' : 'bilingual';
+      const response = await fetch(`/api/documents/${encodeURIComponent(document.id)}/export?format=${format}&mode=${exportMode}&targetLanguage=${encodeURIComponent(target)}`);
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw typeof body.error === 'string' ? new Error(body.error) : new LocalizedError('exportError');
@@ -365,7 +445,7 @@ function ReaderApp() {
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const anchor = globalThis.document.createElement('a');
-      anchor.href = url; anchor.download = `${document.name.replace(/\.[^.]+$/, '')}-${target}.${format}`;
+      anchor.href = url; anchor.download = exportFilename(document.name, target, exportMode, format);
       globalThis.document.body.append(anchor); anchor.click(); anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (caught) { setError(uiError(caught)); }
@@ -377,6 +457,9 @@ function ReaderApp() {
     try { localStorage.setItem(TARGET_KEY, next); } catch { /* Applies until the page reloads. */ }
     if (document) { setUnits({}); void selectDocument(document.id, next); }
   }
+
+  const frontMatter = useMemo(() => document ? frontMatterRoles(document.blocks) : new Map(), [document]);
+  const hasDesktopPdf = Boolean(desktopReader());
 
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
   const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
@@ -455,9 +538,12 @@ function ReaderApp() {
                 <div className="toolbar-actions">
                   {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original && !originalClosing ? 'selected' : ''}`} aria-pressed={original && !originalClosing} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={toggleOriginal}><Columns2 size={17} /></button>}
                   <Menu className="download-menu" label={t('download')} title={t('download')} disabled={exporting || running || translatedCount === 0} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
-                    {(close) => (['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
+                    {(close) => <>
+                      {hasDesktopPdf && <button type="button" role="menuitem" className="menu-item" onClick={() => { close(); void exportPdf(); }}><span className="menu-label"><span>PDF</span></span></button>}
+                      {(['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
+                    </>}
                   </Menu>
-                  <button className="icon-button" disabled={running} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => window.print()}><Printer size={17} /></button>
+                  <button className="icon-button" disabled={running || exporting} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => void exportPdf()}><Printer size={17} /></button>
                   {globalThis.document.fullscreenEnabled && <button className="icon-button" aria-label={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} title={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>}
                   {running
                     ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
@@ -467,11 +553,12 @@ function ReaderApp() {
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
               <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>
                 {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
-                <article className={`paper mode-${mode}`} lang={mode === 'translated' ? target : 'und'}>
+                <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{document.name}</h1><p>{languageName(target)}</p></div>
-                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} onSave={saveUnit} />)}
+                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} frontMatter={frontMatter.get(index)} onSave={saveUnit} onZoom={openLightbox} />)}
                 </article>
               </div>
+              {lightbox && <ImageLightbox image={lightbox} onClose={closeLightbox} />}
             </section>
           )}
         </div>

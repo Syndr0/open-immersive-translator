@@ -37,7 +37,7 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await expect(page.getByRole('menuitem')).toHaveText(['Markdown', 'HTML']);
   await page.getByRole('menuitem', { name: 'HTML', exact: true }).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/reading-notes-zh-Hans\.html$/);
+  expect(download.suggestedFilename()).toMatch(/reading-notes-zh-CN-dual\.html$/);
   const path = await download.path();
   expect(path).toBeTruthy();
   const { readFile } = await import('node:fs/promises');
@@ -165,4 +165,123 @@ test('papers render math with KaTeX and leave tables untranslated', async ({ pag
   await expect(table).toHaveCount(1);
   await expect(table.locator('.cell-translation')).toHaveCount(0);
   await expect(table.locator('td').first()).toHaveText('SantaCoder');
+});
+
+test('high-DPI figures and tables scale to physical width on screen and print, and open in a zoomable lightbox', async ({ page }) => {
+  // Minimal valid SVG-free solid-color PNG generator (uncompressed zlib stored blocks) is overkill;
+  // use an HTML canvas inside the page to mint real PNG/JPEG bytes at exact 200 DPI pixel sizes.
+  await page.goto('/');
+  const assets = await page.evaluate(async () => {
+    const make = async (w: number, h: number, mime: 'image/jpeg' | 'image/png', color: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = color; ctx.fillRect(0, 0, w, h);
+      const blob = await new Promise<Blob>(resolve => canvas.toBlob(b => resolve(b!), mime));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    };
+    return {
+      wideFig: await make(1351, 489, 'image/jpeg', '#d9e8f5'),
+      singleColFig: await make(659, 432, 'image/jpeg', '#e8f5d9'),
+      singleColTable: await make(574, 143, 'image/jpeg', '#f5e8d9'),
+      doclingPng: await make(480, 320, 'image/png', '#eee0f5'),
+    };
+  });
+
+  const docId = '11111111-1111-4111-8111-111111111111';
+  await page.route(`**/api/documents/${docId}**`, async route => {
+    const url = route.request().url();
+    if (url.includes('/assets/figure-wide.jpg')) return route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(assets.wideFig) });
+    if (url.includes('/assets/figure-legacy.jpg')) return route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(assets.singleColFig) });
+    if (url.includes('/assets/table-narrow.jpg')) return route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(assets.singleColTable) });
+    if (url.includes('/assets/figure-docling.png')) return route.fulfill({ contentType: 'image/png', body: Buffer.from(assets.doclingPng) });
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        document: {
+          id: docId,
+          name: 'CLIP.pdf',
+          format: 'pdf',
+          sourceHash: 'fixture',
+          pageCount: 2,
+          warnings: [],
+          createdAt: '2026-12-10T00:00:00.000Z',
+          blocks: [
+            { id: 'b1', type: 'figure', text: '', asset: 'figure-wide.jpg', widthPt: 486.4, page: 1 },
+            // Legacy block without widthPt: reader infers 200 DPI for .jpg -> 237.2 pt.
+            { id: 'b2', type: 'figure', text: '', asset: 'figure-legacy.jpg', page: 1 },
+            { id: 'b3', type: 'table', text: '', asset: 'table-narrow.jpg', widthPt: 206.6, page: 1 },
+            // Legacy Docling PNG without widthPt: reader infers 144 DPI for .png -> 240 pt.
+            { id: 'b4', type: 'figure', text: '', asset: 'figure-docling.png', page: 2 },
+          ],
+        },
+        translations: { targetLanguage: 'zh-Hans', units: {} },
+      }),
+    });
+  });
+
+  await page.goto(`/?document=${docId}&targetLanguage=zh-Hans`);
+  const wide = page.locator('[data-block-id="b1"] img');
+  const legacyFig = page.locator('[data-block-id="b2"] img');
+  const narrowTable = page.locator('[data-block-id="b3"] img');
+  const doclingFig = page.locator('[data-block-id="b4"] img');
+  await expect(wide).toBeVisible();
+  await expect(doclingFig).toBeVisible();
+
+  // Wait for every image to load and apply legacy --asset-width inference.
+  await expect.poll(() => page.evaluate(() => {
+    const imgs = [...document.querySelectorAll<HTMLImageElement>('.paper img')];
+    return imgs.length === 4 && imgs.every(img => img.complete && img.naturalWidth > 0 && Boolean(img.parentElement?.style.getPropertyValue('--asset-width')));
+  })).toBe(true);
+
+  // Screen scale (1.25× physical pt, clamped to 784 px paper width):
+  // - wide 2-column figure (486.4pt * 1.25 = 810.7px) fills the 784px column
+  // - legacy single-column figure (237.2pt * 1.25 = 395.3px) is ~half width instead of 659px
+  // - narrow table (206.6pt * 1.25 = 344.3px + 30px card = 374.3px) instead of 574px
+  // - legacy Docling PNG (240pt * 1.25 = 400px) instead of 480px
+  const screenWidths = await page.evaluate(() => ({
+    wide: document.querySelector('[data-block-id="b1"] img')!.getBoundingClientRect().width,
+    legacyFig: document.querySelector('[data-block-id="b2"] img')!.getBoundingClientRect().width,
+    narrowTable: document.querySelector('[data-block-id="b3"] img')!.getBoundingClientRect().width,
+    doclingFig: document.querySelector('[data-block-id="b4"] img')!.getBoundingClientRect().width,
+  }));
+  expect(screenWidths.wide).toBeGreaterThan(760);
+  expect(screenWidths.wide).toBeLessThanOrEqual(785);
+  expect(screenWidths.legacyFig).toBeGreaterThan(380);
+  expect(screenWidths.legacyFig).toBeLessThan(410);
+  expect(screenWidths.narrowTable).toBeGreaterThan(360);
+  expect(screenWidths.narrowTable).toBeLessThan(390);
+  expect(screenWidths.doclingFig).toBeGreaterThan(385);
+  expect(screenWidths.doclingFig).toBeLessThan(415);
+
+  // Print scale (1.0× physical pt): single-column figure ~316px (84mm), narrow table ~302px (80mm).
+  await page.emulateMedia({ media: 'print' });
+  const printWidths = await page.evaluate(() => ({
+    wide: document.querySelector('[data-block-id="b1"] img')!.getBoundingClientRect().width,
+    legacyFig: document.querySelector('[data-block-id="b2"] img')!.getBoundingClientRect().width,
+    narrowTable: document.querySelector('[data-block-id="b3"] img')!.getBoundingClientRect().width,
+  }));
+  expect(printWidths.wide).toBeGreaterThan(635);
+  expect(printWidths.wide).toBeLessThan(665);
+  expect(printWidths.legacyFig).toBeGreaterThan(305);
+  expect(printWidths.legacyFig).toBeLessThan(330);
+  expect(printWidths.narrowTable).toBeGreaterThan(290);
+  expect(printWidths.narrowTable).toBeLessThan(315);
+
+  // Back to screen: click-to-zoom lightbox opens, steps zoom, resets, and closes on Escape.
+  await page.emulateMedia({ media: 'screen' });
+  const trigger = page.locator('[data-block-id="b3"] .asset-zoom-trigger');
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Image preview' });
+  await expect(dialog).toBeVisible();
+  const previewImg = dialog.locator('.lightbox-image');
+  await expect(previewImg).toBeVisible();
+  const fitWidth = await previewImg.evaluate(el => (el as HTMLImageElement).clientWidth);
+  await dialog.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(() => previewImg.evaluate(el => (el as HTMLImageElement).clientWidth)).toBeGreaterThan(fitWidth + 100);
+  await dialog.getByRole('button', { name: 'Fit to screen' }).click();
+  await expect.poll(() => previewImg.evaluate(el => (el as HTMLImageElement).clientWidth)).toBeLessThanOrEqual(fitWidth + 2);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });

@@ -7,6 +7,74 @@ export type { BlockType, DocumentBlock } from './types.ts';
 export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) =>
   block.type !== 'code' && block.type !== 'formula' && block.type !== 'figure' && block.type !== 'table' && block.type !== 'reference';
 
+export type ExportMode = 'bilingual' | 'translated' | 'source';
+export type ExportFormat = 'pdf' | 'html' | 'md';
+export type FrontMatterRole = 'title' | 'authors' | 'abstract';
+
+const EXPORT_LANGUAGE_TAGS: Record<string, string> = {
+  'zh-hans': 'zh-CN',
+  'zh-hant': 'zh-TW',
+};
+
+/** Maps internal target language codes to Immersive Translate's filename locale tags (e.g. zh-Hans -> zh-CN). */
+export function exportLanguageTag(language: string): string {
+  const cleaned = language.trim();
+  return EXPORT_LANGUAGE_TAGS[cleaned.toLowerCase()] ?? cleaned.replace(/[\\/:*?"<>|\s]+/g, '-');
+}
+
+/**
+ * Builds the exported filename matching Immersive Translate's convention:
+ * - Bilingual: `<name>-zh-CN-dual.<ext>`
+ * - Translated-only: `<name>-zh-CN-mono.<ext>`
+ * - Source-only: `<name>-source.<ext>`
+ */
+export function exportFilename(name: string, targetLanguage: string, mode: ExportMode, format: ExportFormat): string {
+  const stem = name.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').trim() || 'document';
+  if (mode === 'source') return `${stem}-source.${format}`;
+  const lang = exportLanguageTag(targetLanguage) || 'translated';
+  const suffix = mode === 'translated' ? 'mono' : 'dual';
+  return `${stem}-${lang}-${suffix}.${format}`;
+}
+
+/**
+ * Identifies academic paper front-matter blocks (centered title, author/affiliation lines,
+ * and Abstract heading) so the reader and HTML/PDF export can format the opening like a paper.
+ * Only activates when an Abstract marker appears shortly after the opening title heading.
+ */
+export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>): Map<number, FrontMatterRole> {
+  const roles = new Map<number, FrontMatterRole>();
+  const titleIndex = blocks.findIndex((block, index) => index <= 2 && block.type === 'heading' && (block.page === undefined || block.page === 1) && block.text.trim().length > 0);
+  if (titleIndex < 0) return roles;
+  const titlePage = blocks[titleIndex]!.page;
+  const limit = Math.min(blocks.length - 1, titleIndex + 8);
+  let abstractIndex = -1;
+  let abstractIsHeading = false;
+  for (let i = titleIndex + 1; i <= limit; i++) {
+    const block = blocks[i]!;
+    if (titlePage !== undefined && block.page !== undefined && block.page !== titlePage) break;
+    const trimmed = block.text.trim();
+    if (block.type === 'heading' && /^abstract[.:\s]*$/i.test(trimmed)) {
+      abstractIndex = i;
+      abstractIsHeading = true;
+      break;
+    }
+    if (block.type === 'paragraph' && /^(?:\*\*)?abstract(?:\*\*)?[\s.:—–-]+/i.test(trimmed)) {
+      abstractIndex = i;
+      break;
+    }
+    // Stop scanning if another body section heading intervenes before Abstract.
+    if (block.type === 'heading' && /^\d+[.\s]/.test(trimmed)) break;
+  }
+  if (abstractIndex < 0) return roles;
+  roles.set(titleIndex, 'title');
+  for (let i = titleIndex + 1; i < abstractIndex; i++) {
+    const block = blocks[i]!;
+    if (block.type === 'paragraph' && block.text.trim().length > 0 && block.text.length <= 900) roles.set(i, 'authors');
+  }
+  if (abstractIsHeading) roles.set(abstractIndex, 'abstract');
+  return roles;
+}
+
 /** A formula whose LaTeX is not known yet; its image is shown until an agent reads it. */
 export const isPendingFormula = (block: Pick<DocumentBlock, 'type' | 'text' | 'asset'>) => block.type === 'formula' && !block.text.trim() && !!block.asset;
 

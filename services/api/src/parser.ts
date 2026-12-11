@@ -72,7 +72,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v6';
+const PARSER_VERSION = 'parser-v8';
 export const sourceHash = (input: Buffer) => hash(input);
 
 /**
@@ -131,8 +131,18 @@ async function pdfTextBlocks(input: Buffer, fromPage = 1): Promise<{ blocks: Raw
  */
 async function mineruInParts(name: string, input: Buffer, mineru: MineruService, env: NodeJS.ProcessEnv, signal: AbortSignal | undefined,
   onPages: (parsed: ReturnType<typeof mineruBlocks>, pages: number, total: number) => Promise<void>): Promise<ReturnType<typeof mineruBlocks> & { stoppedAt?: number; error?: unknown }> {
-  const [total, whole] = await Promise.all([
-    loadPdf(input).then(async ({ pdf, close }) => { const pages = pdf.numPages; await close(); return pages; }),
+  const [{ total, pageSizes }, whole] = await Promise.all([
+    loadPdf(input).then(async ({ pdf, close }) => {
+      try {
+        const sizes = new Map<number, [number, number]>();
+        for (let number = 1; number <= pdf.numPages; number++) {
+          const page = await pdf.getPage(number);
+          const { width, height } = page.getViewport({ scale: 1 });
+          sizes.set(number, [width, height]);
+        }
+        return { total: pdf.numPages, pageSizes: sizes };
+      } finally { await close(); }
+    }),
     mineru.classify(input, signal),
   ]);
   // A file whose text layer MinerU trusts is read from it throughout, as MinerU reads it in
@@ -147,9 +157,13 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
   const [firstStart, firstEnd] = ranges[0]!;
   signal?.throwIfAborted();
   const outputs: Array<MineruOutput | undefined> = new Array(ranges.length);
-  outputs[0] = await mineru.read(name, input, ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`, signal, ocrMode, digest);
-  if (ranges.length === 1) return { ...mineruBlocks(outputs[0].result, outputs[0].files), pageCount: total };
-  await onPages(mineruBlocks(outputs[0].result, outputs[0].files), firstEnd, total);
+  const readPart = async (range: string) => {
+    const part = await mineru.read(name, input, range, signal, ocrMode, digest);
+    return mineru.padTableImages(input, part, signal);
+  };
+  outputs[0] = await readPart(ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`);
+  if (ranges.length === 1) return { ...mineruBlocks(outputs[0].result, outputs[0].files, pageSizes), pageCount: total };
+  await onPages(mineruBlocks(outputs[0].result, outputs[0].files, pageSizes), firstEnd, total);
 
   // Remaining chunks overlap while emitting progress strictly in contiguous page order.
   const parseConcurrency = Math.max(1, Math.min(4, Number(env.MINERU_PARSE_CONCURRENCY) || 2));
@@ -161,7 +175,7 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
       while (emitted + 1 < ranges.length - 1 && outputs[emitted + 1] && (!failure || emitted + 1 < failure.index)) {
         emitted++;
         const joined = joinMineruOutputs(outputs.slice(0, emitted + 1) as MineruOutput[]);
-        await onPages(mineruBlocks(joined.result, joined.files), ranges[emitted]![1], total);
+        await onPages(mineruBlocks(joined.result, joined.files, pageSizes), ranges[emitted]![1], total);
       }
     });
     return emitChain;
@@ -173,7 +187,7 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
       signal?.throwIfAborted();
       const [start, end] = ranges[index]!;
       try {
-        outputs[index] = await mineru.read(name, input, `${start}-${end}`, signal, ocrMode, digest);
+        outputs[index] = await readPart(`${start}-${end}`);
         await flushReady();
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -186,10 +200,10 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
   if (failure) {
     const kept = outputs.slice(0, failure.index).filter((output): output is MineruOutput => Boolean(output));
     const joined = joinMineruOutputs(kept);
-    return { ...mineruBlocks(joined.result, joined.files), pageCount: total, stoppedAt: ranges[failure.index]![0], error: failure.error };
+    return { ...mineruBlocks(joined.result, joined.files, pageSizes), pageCount: total, stoppedAt: ranges[failure.index]![0], error: failure.error };
   }
   const joined = joinMineruOutputs(outputs as MineruOutput[]);
-  return { ...mineruBlocks(joined.result, joined.files), pageCount: total };
+  return { ...mineruBlocks(joined.result, joined.files, pageSizes), pageCount: total };
 }
 
 export async function parseDocument(name: string, input: Buffer, env: NodeJS.ProcessEnv = process.env, options: ParseOptions = {}): Promise<ParsedDocument> {
@@ -298,11 +312,12 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
       const asset = typeof value.asset === 'string' && names.has(value.asset) ? value.asset : undefined;
       if (type === 'figure' && !asset) continue;
       if ((type === 'formula' || type === 'table') && !value.text.trim() && !asset) continue;
+      const widthPt = typeof value.widthPt === 'number' && Number.isFinite(value.widthPt) && value.widthPt > 0 ? Math.round(value.widthPt * 10) / 10 : undefined;
       blocks.push({ type, text: value.text,
         ...(Number.isInteger(value.page) ? { page: value.page as number } : {}),
         ...(type === 'heading' && Number.isInteger(value.level) ? { level: Math.min(6, Math.max(1, value.level as number)) } : {}),
         ...(type === 'list' && typeof value.marker === 'string' ? { marker: value.marker.slice(0, 16) } : {}),
-        ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset } : {}),
+        ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset, ...(widthPt ? { widthPt } : {}) } : {}),
         ...(type === 'formula' && asset && typeof value.hint === 'string' && value.hint.trim() ? { hint: value.hint.trim().slice(0, 2000) } : {}) });
     }
     const used = new Set(blocks.flatMap(block => block.asset ? [block.asset] : []));
