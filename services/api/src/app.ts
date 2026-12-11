@@ -18,7 +18,7 @@ import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
 import { inferAssetWidthPt } from './image-size.ts';
 import katex from 'katex';
-import { PROVIDER_KINDS, SettingsFile, forWebsites, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
+import { CLI_KINDS, PROVIDER_KINDS, SettingsFile, forWebsites, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
 const language = z.string().trim().min(2).max(60).regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/, 'Use a language tag such as en, zh-Hans or auto');
 const requestSchema = z.object({
@@ -396,18 +396,46 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
                 glossaryChecked = true;
               }
             }
-            // When extracting a joint glossary during progressive parsing, send only Batch 0 (up to 8 blocks / 4k chars)
-            // so its leftover blocks merge into full batches with pages 3+ as soon as Batch 0 returns.
+            // When extracting a joint glossary during progressive parsing, send only a lean Batch 0 (up to 6 blocks / 2.4k chars)
+            // so glossary + Page 1 return fast and leftover blocks merge into balanced full batches with pages 3+.
+            // For CLI providers (high per-call fixed prompt overhead), hold back tiny trailing remainders while more pages
+            // are still being parsed so they coalesce with the next MinerU chunk instead of burning an extra CLI call.
             let selected = pending;
             if (jointGlossary && document.parsing) {
-              const limit = Math.min(jobProvider.batch?.maxSegments ?? 8, 8);
+              const limit = Math.min(jobProvider.batch?.maxSegments ?? 6, 6);
               selected = [];
               let chars = 0;
               for (const block of pending) {
-                if (selected.length && (selected.length >= limit || chars + block.text.length > 4000)) break;
+                if (selected.length && (selected.length >= limit || chars + block.text.length > 2400)) break;
                 selected.push(block);
                 chars += block.text.length;
               }
+            } else if (!jointGlossary && document.parsing && CLI_KINDS.includes(jobProvider.kind)) {
+              const maxSegs = jobProvider.batch?.maxSegments ?? 16;
+              const maxChars = jobProvider.batch?.maxCharacters ?? 12_000;
+              const minSegs = Math.ceil(maxSegs * 0.75);
+              const minChars = Math.round(maxChars * 0.6);
+              const full: typeof pending = [];
+              let current: typeof pending = [];
+              let chars = 0;
+              for (const block of pending) {
+                if (current.length && (current.length >= maxSegs || chars + block.text.length > maxChars)) {
+                  full.push(...current);
+                  current = [];
+                  chars = 0;
+                }
+                current.push(block);
+                chars += block.text.length;
+              }
+              if (current.length >= minSegs || chars >= minChars) full.push(...current);
+              selected = full;
+            }
+            if (!selected.length) {
+              await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
+              const current = await store.load(record.document.id);
+              if (!current) throw new Error('Document was deleted');
+              document = current.document;
+              continue;
             }
             // Hand all ready blocks to the broker's sliding concurrency pool at once (no wave barrier).
             const batch = selected.map(block => ({ block, ids: translationSegments(block).map(segment => segment.id) }));

@@ -90,20 +90,32 @@ test('codex selection reports executable availability without launching or check
   const cli = await fixture(t);
   const unavailable = providerFromEnv({ TRANSLATION_PROVIDER: 'codex', CODEX_CLI_PATH: join(cli.directory, 'missing') });
   assert.equal(unavailable.kind, 'codex');
-  assert.equal(unavailable.model, 'gpt-6.1-sol');
+  assert.equal(unavailable.model, 'gpt-6.1-terra');
   assert.equal(unavailable.configured, false);
   await assert.rejects(translate(unavailable), /Codex CLI was not found/);
   const available = providerFromEnv({ TRANSLATION_PROVIDER: 'codex', CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'explicit-model' });
   assert.equal(available.configured, true);
   assert.equal(available.model, 'explicit-model');
   assert.deepEqual(available.batch, { maxSegments: 16, maxCharacters: 12_000 });
-  assert.equal(available.concurrency, 4);
-  assert.equal(codexProvider({ CODEX_CLI_PATH: cli.executable, TRANSLATION_CONCURRENCY: '9' }).concurrency, 6);
+  assert.equal(available.concurrency, 8);
+  assert.equal(codexProvider({ CODEX_CLI_PATH: cli.executable, TRANSLATION_CONCURRENCY: '20' }).concurrency, 12);
   assert.equal(codexProvider({ CODEX_CLI_PATH: cli.executable, TRANSLATION_CONCURRENCY: '2' }).concurrency, 2);
   const byPath = codexProvider({ CODEX_CLI_PATH: 'codex-fixture', PATH: cli.directory });
   assert.equal(byPath.configured, true);
   assert.notEqual(available.cacheNamespace, cli.provider().cacheNamespace);
   await assert.rejects(cli.runs(), { code: 'ENOENT' });
+});
+
+test('codex enables fast service tier automatically only for no-surcharge models and honors overrides', async t => {
+  const cli = await fixture(t);
+  await translate(codexProvider({ CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'gpt-6.1-terra' }));
+  assert.ok((await cli.audit()).args.includes('service_tier="fast"'));
+  await translate(codexProvider({ CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'gpt-6.1-terra', CODEX_SERVICE_TIER: 'standard' }));
+  assert.equal((await cli.audit()).args.some(arg => arg.startsWith('service_tier=')), false);
+  await translate(codexProvider({ CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'gpt-6.1-sol' }));
+  assert.equal((await cli.audit()).args.some(arg => arg.startsWith('service_tier=')), false);
+  await translate(codexProvider({ CODEX_CLI_PATH: cli.executable, CODEX_MODEL: 'gpt-6.1-sol', CODEX_SERVICE_TIER: 'fast' }));
+  assert.ok((await cli.audit()).args.includes('service_tier="fast"'));
 });
 
 test('codex CLI receives isolated read-only configuration and source only through stdin', async t => {
