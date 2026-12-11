@@ -318,3 +318,43 @@ test('tableCropJobs collects normalized table boxes with same-column neighbor bo
     max_y: 0.415,
   });
 });
+
+test('mineruBlocks computes physical widthPt from cropped image headers and page render scale', () => {
+  const sizedJpeg = (width: number, height: number) => new Uint8Array([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x03, 0x01, 0x11, 0x00, 0xff, 0xd9,
+  ]);
+  const sample: MineruResult = {
+    pages: [
+      {
+        page_idx: 0,
+        blocks: [
+          { type: 'image', image_source: 'images/p0_fig.jpg', content: '' },
+          { type: 'table', image_source: 'images/p0_tbl.jpg', content: '<table><tr><td>A</td></tr></table>', captions: [] },
+        ],
+      },
+      {
+        page_idx: 1,
+        blocks: [{ type: 'image', image_source: 'images/p1_poster.jpg', content: '' }],
+      },
+    ],
+  };
+  const files = {
+    'images/p0_fig.jpg': sizedJpeg(1351, 489),
+    'images/p0_tbl.jpg': sizedJpeg(574, 143),
+    'images/p1_poster.jpg': sizedJpeg(1750, 1000),
+  };
+  const pageSizes = new Map<number, [number, number]>([
+    [1, [612, 792]],
+    // Oversized poster: 2000 pt * 200/72 > 3500 px, so MinerU renders at scale = 3500/2000 = 1.75 px/pt.
+    [2, [1500, 2000]],
+  ]);
+  const { blocks } = mineruBlocks(sample, files, pageSizes);
+  assert.deepEqual(blocks.map(b => [b.type, b.asset, b.widthPt]), [
+    ['figure', 'figure-1.jpg', 486.4],
+    ['table', 'table-1.jpg', 206.6],
+    ['figure', 'figure-2.jpg', 1000],
+  ]);
+});

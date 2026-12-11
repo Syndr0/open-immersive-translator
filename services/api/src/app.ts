@@ -16,6 +16,7 @@ import { parseDocument, parserKey, sourceHash } from './parser.ts';
 import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
+import { inferAssetWidthPt } from './image-size.ts';
 import katex from 'katex';
 import { PROVIDER_KINDS, SettingsFile, forWebsites, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
@@ -568,11 +569,18 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     response.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");
     // Figures are embedded so the exported file stands alone.
     const images = new Map<string, string>();
+    const assetWidthsPt = new Map<string, number>();
     for (const block of record.document.blocks) {
       const path = block.asset ? store.assetPath(record.document.id, block.asset) : undefined;
-      if (path) images.set(block.asset!, `data:${assetMimeType(block.asset!)};base64,${(await readFile(path).catch(() => Buffer.alloc(0))).toString('base64')}`);
+      if (!path) continue;
+      const bytes = await readFile(path).catch(() => Buffer.alloc(0));
+      images.set(block.asset!, `data:${assetMimeType(block.asset!)};base64,${bytes.toString('base64')}`);
+      if (block.widthPt === undefined && bytes.length) {
+        const inferred = inferAssetWidthPt(block.asset!, bytes);
+        if (inferred !== undefined) assetWidthsPt.set(block.asset!, inferred);
+      }
     }
-    response.send(exportDocument(record, selected, format, mode, images));
+    response.send(exportDocument(record, selected, format, mode, images, assetWidthsPt));
   });
   app.use('/api', (_request, response) => response.status(404).json({ error: 'API route not found' }));
   const reader = resolve(repoRoot, 'apps/reader/dist');

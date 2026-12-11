@@ -5,6 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import { formatTable, type BlockType, type DocumentBlock } from '@oit/core';
+import { imageDimensions, mineruRenderScale, pixelsToPt } from './image-size.ts';
 import type { DocumentAsset } from './store.ts';
 
 /**
@@ -101,18 +102,24 @@ function singleColumnRows(table: string): string[] | undefined {
   return rows.map(row => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').trim()).filter(Boolean);
 }
 
-export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
+export function mineruBlocks(
+  result: MineruResult,
+  files: Record<string, Uint8Array>,
+  pageSizes?: ReadonlyMap<number, readonly [number, number]>,
+): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
   const blocks: Block[] = [];
   const assets: DocumentAsset[] = [];
   let figures = 0, formulas = 0, tables = 0;
-  const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table') => {
+  const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table', pageNumber: number) => {
     const bytes = source ? files[source] : undefined;
     const extension = source?.toLowerCase().match(/\.(png|jpe?g)$/)?.[1];
     if (!bytes?.length || !extension) return undefined;
     const index = kind === 'figure' ? ++figures : kind === 'formula' ? ++formulas : ++tables;
     const name = `${kind}-${index}.${extension === 'png' ? 'png' : 'jpg'}`;
     assets.push({ name, bytes: Buffer.from(bytes) });
-    return name;
+    const dims = imageDimensions(bytes);
+    const widthPt = dims ? pixelsToPt(dims.width, mineruRenderScale(pageSizes?.get(pageNumber))) : undefined;
+    return { name, widthPt };
   };
   const prose = (text: string, page: number, type: BlockType = 'paragraph') => {
     if (!text) return;
@@ -141,15 +148,15 @@ export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Ar
         case 'paragraph_title':
           blocks.push({ type: 'heading', text, level: Math.min(4, Math.max(2, raw.level ?? 2)), page: number }); break;
         case 'equation': case 'interline_equation': {
-          const asset = image(raw.image_source, 'formula');
+          const img = image(raw.image_source, 'formula', number);
           // LaTeX renders; the crop stays for an agent to check or repair it.
           const latex = (raw.content ?? '').replace(/&(lt|gt|amp);/g, (_m, name: string) => ENTITIES[name]!).trim();
-          if (latex || asset) blocks.push({ type: 'formula', text: latex, page: number, ...(asset ? { asset } : {}) });
+          if (latex || img) blocks.push({ type: 'formula', text: latex, page: number, ...(img ? { asset: img.name, ...(img.widthPt ? { widthPt: img.widthPt } : {}) } : {}) });
           break;
         }
         case 'image': case 'chart': {
-          const asset = image(raw.image_source, 'figure');
-          if (asset) blocks.push({ type: 'figure', text: '', asset, page: number });
+          const img = image(raw.image_source, 'figure', number);
+          if (img) blocks.push({ type: 'figure', text: '', asset: img.name, ...(img.widthPt ? { widthPt: img.widthPt } : {}), page: number });
           for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
           break;
         }
@@ -158,8 +165,8 @@ export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Ar
           // A captionless single-column pipe table is a boxed theorem or note, not a data table.
           if (rows && !captions.length) { boxed(rows.map(clean), number); break; }
           for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
-          const asset = image(raw.image_source, 'table');
-          if (asset) { blocks.push({ type: 'table', text: '', asset, page: number }); break; }
+          const img = image(raw.image_source, 'table', number);
+          if (img) { blocks.push({ type: 'table', text: '', asset: img.name, ...(img.widthPt ? { widthPt: img.widthPt } : {}), page: number }); break; }
           const html = /<table\b/i.test(raw.content ?? '') ? htmlTableRows(raw.content!) : undefined;
           if (html) blocks.push({ type: 'table', text: formatTable(html), page: number });
           else if (rows) boxed(rows.map(clean), number);
@@ -273,8 +280,7 @@ const PAD_TABLE_SCRIPT = [
   '    print("{}")',
   '    sys.exit(0)',
   'doc = pdfium.PdfDocument(data)',
-  'scale = 200.0 / 72.0',
-  'pad_x, pad_top, pad_bottom, gap, trim_margin = 8.0 * scale, 6.0 * scale, 12.0 * scale, 1.5 * scale, 6',
+  'base_scale, max_edge, trim_margin = 200.0 / 72.0, 3500.0, 6',
   'by_page = {}',
   'for job in jobs:',
   '    by_page.setdefault(int(job["page_idx"]), []).append(job)',
@@ -282,7 +288,12 @@ const PAD_TABLE_SCRIPT = [
   'for page_idx, page_jobs in by_page.items():',
   '    if page_idx < 0 or page_idx >= len(doc):',
   '        continue',
-  '    img = doc[page_idx].render(scale=scale).to_pil().convert("RGB")',
+  '    page = doc[page_idx]',
+  '    pw, ph = page.get_size()',
+  '    long_side = max(pw, ph)',
+  '    scale = min(base_scale, max_edge / long_side) if long_side > 0 else base_scale',
+  '    pad_x, pad_top, pad_bottom, gap = 8.0 * scale, 6.0 * scale, 12.0 * scale, 1.5 * scale',
+  '    img = page.render(scale=scale).to_pil().convert("RGB")',
   '    w, h = img.size',
   '    for job in page_jobs:',
   '        x0, y0, x1, y1 = job["bbox"]',

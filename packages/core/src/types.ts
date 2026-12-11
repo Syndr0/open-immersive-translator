@@ -39,6 +39,8 @@ export interface DocumentBlock {
   level?: number;
   marker?: string;
   asset?: string;
+  /** Physical width of the cropped asset in PDF points (1 pt = 1/72 in), so high-DPI crops render at true scale. */
+  widthPt?: number;
   hint?: string;
 }
 export interface SourceDocument {

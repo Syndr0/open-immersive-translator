@@ -16,6 +16,7 @@ import { Menu } from './menu';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
 import { Segmented } from './segmented';
+import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
 import { exportFilename, frontMatterRoles, isTranslatable } from '@oit/core/document';
 
@@ -66,6 +67,9 @@ function ReaderApp() {
   const [exporting, setExporting] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
+  const openLightbox = useCallback((image: LightboxImage) => setLightbox(image), []);
+  const closeLightbox = useCallback(() => setLightbox(null), []);
   const readerCard = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const epoch = useRef(0);
@@ -116,6 +120,10 @@ function ReaderApp() {
     })();
     return () => { controller.abort(); actionController.current?.abort(); };
   }, [initialLink, refreshHealth]);
+
+  useEffect(() => {
+    setLightbox(null);
+  }, [document?.id]);
 
   useEffect(() => {
     if (!document) return;
@@ -356,6 +364,7 @@ function ReaderApp() {
   }, []);
 
   async function prepareForPrint() {
+    setLightbox(null);
     setPrinting(true);
     // Flush layout with `content-visibility: visible` so offscreen lazy figures/tables mount and decode.
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -538,9 +547,10 @@ function ReaderApp() {
                 {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
                 <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{document.name}</h1><p>{languageName(target)}</p></div>
-                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} frontMatter={frontMatter.get(index)} onSave={saveUnit} />)}
+                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} frontMatter={frontMatter.get(index)} onSave={saveUnit} onZoom={openLightbox} />)}
                 </article>
               </div>
+              {lightbox && <ImageLightbox image={lightbox} onClose={closeLightbox} />}
             </section>
           )}
         </div>

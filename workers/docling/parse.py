@@ -15,6 +15,7 @@ import sys
 
 NUMBERING = re.compile(r"^(\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)\.?\s+\S")
 REFERENCES = re.compile(r"^(?:\d+\.?\s*)?(?:references|bibliography)$", re.I)
+IMAGES_SCALE = 2.0
 
 
 def convert(path, ocr, formulas):
@@ -28,7 +29,7 @@ def convert(path, ocr, formulas):
     options.do_formula_enrichment = formulas == "local"
     options.generate_picture_images = True
     options.generate_page_images = True  # Crops tables and unread formulas directly from the page image.
-    options.images_scale = 2.0
+    options.images_scale = IMAGES_SCALE
     converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
     return converter.convert(path).document
 
@@ -59,11 +60,12 @@ def blocks_from(document, asset_dir):
     def save_image(item, kind="figure"):
         image = item.get_image(document)
         if image is None:
-            return None
+            return None, None
         counts[kind] += 1
         name = f"{kind}-{counts[kind]}.png"
         image.save(f"{asset_dir}/{name}", "PNG", optimize=True)
-        return name
+        width_pt = round(image.width / IMAGES_SCALE, 1) if getattr(image, "width", 0) > 0 else None
+        return name, width_pt
 
     def page(item):
         return item.prov[0].page_no if getattr(item, "prov", None) else None
@@ -90,14 +92,20 @@ def blocks_from(document, asset_dir):
                     blocks.append({"type": "reference" if in_references else "paragraph", "text": text, "page": page(first_child) if first_child else None})
             continue
         if isinstance(item, PictureItem):
-            name = save_image(item)
+            name, width_pt = save_image(item)
             if name:
-                blocks.append({"type": "figure", "text": "", "asset": name, "page": page(item)})
+                block = {"type": "figure", "text": "", "asset": name, "page": page(item)}
+                if width_pt:
+                    block["widthPt"] = width_pt
+                blocks.append(block)
             continue
         if isinstance(item, TableItem):
-            name = save_image(item, "table")
+            name, width_pt = save_image(item, "table")
             if name:
-                blocks.append({"type": "table", "text": "", "asset": name, "page": page(item)})
+                block = {"type": "table", "text": "", "asset": name, "page": page(item)}
+                if width_pt:
+                    block["widthPt"] = width_pt
+                blocks.append(block)
             else:
                 text = table_markdown(item)
                 if text:
@@ -115,9 +123,12 @@ def blocks_from(document, asset_dir):
             else:
                 # Unread formula: the crop is shown until an agent supplies LaTeX. The
                 # text-layer reading is a hint for that agent, not a rendering.
-                name = save_image(item, "formula")
+                name, width_pt = save_image(item, "formula")
                 if name:
-                    blocks.append({"type": "formula", "text": "", "asset": name, "hint": " ".join((item.orig or "").split())[:2000], "page": page(item)})
+                    block = {"type": "formula", "text": "", "asset": name, "hint": " ".join((item.orig or "").split())[:2000], "page": page(item)}
+                    if width_pt:
+                        block["widthPt"] = width_pt
+                    blocks.append(block)
             continue
         if not text:
             continue
