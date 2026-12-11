@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_ANTIGRAVITY_MODEL } from './antigravity-provider.ts';
+import { DEFAULT_CODEX_MODEL } from './codex-provider.ts';
 
 /** Services a user can pick in the app. `demo` stays environment-only, for tests. */
 export const PROVIDER_KINDS = ['microsoft-free', 'google', 'ollama', 'compatible', 'codex', 'antigravity'] as const;
@@ -76,7 +77,7 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv): ProviderSettings {
     ollama: { baseUrl: env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434', model: env.OLLAMA_MODEL || 'qwen3.5:2b' },
     compatible: { baseUrl: env.COMPATIBLE_BASE_URL || 'http://127.0.0.1:1234/v1', model: env.COMPATIBLE_MODEL || 'local-model', apiKey: env.COMPATIBLE_API_KEY?.trim() || '' },
     google: { apiKey: env.GOOGLE_TRANSLATE_API_KEY?.trim() || '' },
-    codex: { model: env.CODEX_MODEL?.trim() || 'gpt-6.1-sol' },
+    codex: { model: env.CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL },
     antigravity: { model: env.ANTIGRAVITY_MODEL?.trim() || DEFAULT_ANTIGRAVITY_MODEL },
   };
 }

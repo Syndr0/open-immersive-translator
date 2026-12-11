@@ -46,6 +46,67 @@ function isLiteralPassthrough(raw: string, encodedText: string): boolean {
   return !/\p{L}/u.test(prose);
 }
 
+/** Packs chunks greedily in order into the minimum possible number of batches. */
+function greedyBatches<T extends { text: string }>(chunks: T[], maxSegments: number, maxCharacters: number): T[][] {
+  const batches: T[][] = [];
+  let batch: T[] = [], characters = 0;
+  for (const chunk of chunks) {
+    if (batch.length && (batch.length >= maxSegments || characters + chunk.text.length > maxCharacters)) {
+      batches.push(batch); batch = []; characters = 0;
+    }
+    batch.push(chunk); characters += chunk.text.length;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+/**
+ * Re-balances contiguous batches across the exact same minimum batch count to minimize the
+ * heaviest batch's character length. Keeps document order, obeys segment/character budgets,
+ * and adds zero extra provider calls (zero extra prompt/framework tokens).
+ */
+export function balanceBatches<T extends { text: string }>(chunks: T[], maxSegments: number, maxCharacters: number): T[][] {
+  const greedy = greedyBatches(chunks, maxSegments, maxCharacters);
+  const count = greedy.length;
+  const n = chunks.length;
+  if (count <= 1 || n <= count) return greedy;
+  const prefix = new Int32Array(n + 1);
+  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i]! + chunks[i]!.text.length;
+  if (n <= 400 && count <= 32) {
+    const dp: number[][] = Array.from({ length: count + 1 }, () => new Array<number>(n + 1).fill(Infinity));
+    const prev: Int32Array[] = Array.from({ length: count + 1 }, () => new Int32Array(n + 1).fill(-1));
+    dp[0]![0] = 0;
+    for (let b = 1; b <= count; b++) {
+      const maxI = n - (count - b);
+      for (let i = b; i <= maxI; i++) {
+        let best = Infinity, bestJ = -1;
+        const minJ = Math.max(b - 1, i - maxSegments);
+        for (let j = i - 1; j >= minJ; j--) {
+          const chars = prefix[i]! - prefix[j]!;
+          if (j < i - 1 && chars > maxCharacters) break;
+          const prior = dp[b - 1]![j]!;
+          if (prior === Infinity) continue;
+          const worst = prior > chars ? prior : chars;
+          if (worst < best) { best = worst; bestJ = j; }
+        }
+        dp[b]![i] = best;
+        prev[b]![i] = bestJ;
+      }
+    }
+    if (dp[count]![n]! < Infinity) {
+      const balanced: T[][] = new Array(count);
+      let cursor = n;
+      for (let b = count; b >= 1; b--) {
+        const start = prev[b]![cursor]!;
+        balanced[b - 1] = chunks.slice(start, cursor);
+        cursor = start;
+      }
+      return balanced;
+    }
+  }
+  return greedy;
+}
+
 export class TranslationBroker {
   private active = 0;
   private waiters: Array<{ ready: () => void; abort: () => void; signal: AbortSignal }> = [];
@@ -114,17 +175,21 @@ export class TranslationBroker {
     }
     const batches: Chunk[][] = [];
     const jointFirst = Boolean(request.extractGlossary && this.provider.translateWithGlossary);
-    // Keep Batch 0 lean (title + abstract + opening prose) so Page 1 appears fast and unlocks parallel batches sooner.
-    const firstMaxSegments = jointFirst ? Math.min(maxSegments, 8) : maxSegments;
-    const firstMaxChars = jointFirst ? Math.min(maxCharacters, 4000) : maxCharacters;
-    let batch: Chunk[] = [], characters = 0;
-    for (const chunk of chunks) {
-      const segLimit = batches.length === 0 ? firstMaxSegments : maxSegments;
-      const charLimit = batches.length === 0 ? firstMaxChars : maxCharacters;
-      if (batch.length && (batch.length >= segLimit || characters + chunk.text.length > charLimit)) { batches.push(batch); batch = []; characters = 0; }
-      batch.push(chunk); characters += chunk.text.length;
+    let tailStart = 0;
+    if (jointFirst && chunks.length) {
+      // Keep Batch 0 lean (title + abstract) so Page 1 & glossary unlock parallel batches quickly.
+      const firstMaxSegments = Math.min(maxSegments, 6);
+      const firstMaxChars = Math.min(maxCharacters, 2400);
+      const firstBatch: Chunk[] = [];
+      let characters = 0;
+      for (const chunk of chunks) {
+        if (firstBatch.length && (firstBatch.length >= firstMaxSegments || characters + chunk.text.length > firstMaxChars)) break;
+        firstBatch.push(chunk); characters += chunk.text.length;
+      }
+      batches.push(firstBatch);
+      tailStart = firstBatch.length;
     }
-    if (batch.length) batches.push(batch);
+    if (tailStart < chunks.length) batches.push(...balanceBatches(chunks.slice(tailStart), maxSegments, maxCharacters));
     const runBatch = async (currentBatch: Chunk[], withGlossary: boolean, extraContext?: string) => {
       try {
         await this.withPermit(async () => {
