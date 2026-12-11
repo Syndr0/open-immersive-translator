@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { Provider, ProviderResult, Segment } from '@oit/core';
-import { googleProvider } from './google-provider.ts';
 import { codexProvider } from './codex-provider.ts';
 import { antigravityProvider } from './antigravity-provider.ts';
 import { microsoftFreeProvider } from './microsoft-free-provider.ts';
@@ -106,10 +105,9 @@ export interface ProviderOptions {
 }
 
 export function providerFromEnv(env: NodeJS.ProcessEnv = process.env, options: ProviderOptions = {}): Provider {
-  const kind = currentKind(env.TRANSLATION_PROVIDER) || 'ollama';
+  const kind = currentKind(env.TRANSLATION_PROVIDER) || 'microsoft-free';
   if (kind === 'codex') return codexProvider(env);
   if (kind === 'antigravity') return antigravityProvider(env);
-  if (kind === 'google') return googleProvider(env.GOOGLE_TRANSLATE_API_KEY);
   if (kind === 'microsoft-free') return microsoftFreeProvider();
   if (kind === 'demo') return {
     kind: 'demo', model: 'fixture-only', configured: true,
@@ -118,25 +116,33 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env, options: P
       return segments.map(s => ({ id: s.id, text: `[Demo · ${target}] ${s.text}` }));
     },
   };
-  if (!['ollama', 'compatible'].includes(kind)) throw new Error('TRANSLATION_PROVIDER must be microsoft-free, ollama, compatible, google, codex, antigravity or demo');
-  const base = (kind === 'ollama' ? env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434' : env.COMPATIBLE_BASE_URL || 'http://127.0.0.1:1234/v1').replace(/\/$/, '');
+  if (kind !== 'compatible') throw new Error('TRANSLATION_PROVIDER must be microsoft-free, compatible, codex, antigravity or demo');
+  const base = (env.COMPATIBLE_BASE_URL?.trim() || '').replace(/\/$/, '');
+  const model = env.COMPATIBLE_MODEL?.trim() || '';
+  if (!base || !model) {
+    if (base) {
+      const check = new URL(base);
+      if (!['http:', 'https:'].includes(check.protocol) || check.username || check.password) throw new Error('Provider base URL must be HTTP(S) without embedded credentials');
+    }
+    return {
+      kind: 'compatible', model, configured: false,
+      async translate() { throw new Error('OpenAI-compatible API is not configured. Set its server URL and model in Translation settings.'); },
+    };
+  }
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Provider base URL must be HTTP(S) without embedded credentials');
-  const model = kind === 'ollama' ? env.OLLAMA_MODEL || 'qwen3.5:2b' : env.COMPATIBLE_MODEL || 'local-model';
   // Thinking controls vary by service and a field a server does not know can fail the
-  // request, so only services known to accept one get it: Qwen3/3.5 & DeepSeek-R1 on Ollama,
-  // and DeepSeek's own API, whose models think by default (its reasoner models are left as chosen).
-  const disableThinking = kind === 'ollama' ? /^(?:qwen3(?:\.\d+)?|deepseek-r1)(?::|$)/i.test(model)
-    : url.hostname === 'api.deepseek.com' && !/reasoner/i.test(model);
-  const apiKey = kind === 'compatible' ? env.COMPATIBLE_API_KEY : undefined;
-  const websiteMode = options.mode === 'website' && kind === 'compatible';
+  // request, so only DeepSeek's own API gets it (its reasoner models are left as chosen).
+  const disableThinking = url.hostname === 'api.deepseek.com' && !/reasoner/i.test(model);
+  const apiKey = env.COMPATIBLE_API_KEY?.trim() || undefined;
+  const websiteMode = options.mode === 'website';
   // Hosted streaming APIs finish fastest with crisp 12-segment/5k-char batches at high
   // concurrency (16) for documents. Website mode packs up to 32 short items per request
   // while keeping multi-segment batches around 900 chars so long prose fans out in parallel
-  // and streams first translations onto the page in ~600 ms. Local Ollama runs one at a time.
-  const concurrency = Math.max(1, Math.min(16, Number(env.TRANSLATION_CONCURRENCY) || (kind === 'ollama' ? 1 : 16)));
-  const segmentsPerRequest = Math.max(1, Math.min(100, Number(env.TRANSLATION_BATCH_SEGMENTS) || (kind === 'ollama' ? 10 : websiteMode ? 32 : 12)));
-  const defaultMaxChars = kind === 'ollama' ? 4000 : websiteMode ? 4_000 : 5_000;
+  // and streams first translations onto the page in ~600 ms.
+  const concurrency = Math.max(1, Math.min(16, Number(env.TRANSLATION_CONCURRENCY) || 16));
+  const segmentsPerRequest = Math.max(1, Math.min(100, Number(env.TRANSLATION_BATCH_SEGMENTS) || (websiteMode ? 32 : 12)));
+  const defaultMaxChars = websiteMode ? 4_000 : 5_000;
   const maxCharacters = Math.max(2, Math.min(60_000, Number(env.TRANSLATION_BATCH_CHARACTERS) || defaultMaxChars));
   const batch = {
     maxSegments: segmentsPerRequest,
@@ -177,12 +183,10 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env, options: P
   async function requestOnce(messages: Array<{ role: string; content: string }>, signal: AbortSignal): Promise<unknown> {
     let response: Response;
     try {
-      response = await fetch(`${base}${kind === 'ollama' ? '/api/chat' : '/chat/completions'}`, {
+      response = await fetch(`${base}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-        body: JSON.stringify(kind === 'ollama'
-          ? { model, messages, stream: false, format: 'json', ...(disableThinking ? { think: false } : {}), options: { temperature: 0 } }
-          : { model, messages, stream: false, temperature: 0, response_format: { type: 'json_object' }, ...(disableThinking ? { thinking: { type: 'disabled' } } : {}) }),
+        body: JSON.stringify({ model, messages, stream: false, temperature: 0, response_format: { type: 'json_object' }, ...(disableThinking ? { thinking: { type: 'disabled' } } : {}) }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       });
     } catch (error) {
@@ -201,14 +205,14 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env, options: P
       if (response.status === 429 || response.status === 408 || response.status >= 500) throw Object.assign(error, { transient: true, retryAfterMs: retryAfter(response.headers.get('retry-after')) });
       throw Object.assign(error, { permanent: true });
     }
-    let envelope: { message?: { content?: string }; choices?: Array<{ message?: { content?: string } }> };
+    let envelope: { choices?: Array<{ message?: { content?: string } }> };
     try { envelope = await response.json(); }
     catch (error) {
       signal.throwIfAborted();
       // The body stopped arriving (timeout or reset) or was not JSON at all.
       throw Object.assign(new Error('Translation provider sent an incomplete response'), { transient: (error as Error).name === 'TimeoutError' || (error as Error).name === 'TypeError', invalid: true });
     }
-    const content = kind === 'ollama' ? envelope.message?.content : envelope.choices?.[0]?.message?.content;
+    const content = envelope.choices?.[0]?.message?.content;
     if (typeof content !== 'string') throw invalid('Provider returned no message content');
     return extractJsonObject(content, 'Provider');
   }
@@ -605,17 +609,15 @@ export function providerFromEnv(env: NodeJS.ProcessEnv = process.env, options: P
       { role: 'system', content: GLOSSARY_INSTRUCTIONS },
       { role: 'user', content: JSON.stringify({ sourceLanguage: source || 'auto', targetLanguage: target, excerpt: sample.slice(0, 2400) }) },
     ];
-    const response = await fetch(`${base}${kind === 'ollama' ? '/api/chat' : '/chat/completions'}`, {
+    const response = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-      body: JSON.stringify(kind === 'ollama'
-        ? { model, messages, stream: false, format: 'json', ...(disableThinking ? { think: false } : {}), options: { temperature: 0 } }
-        : { model, messages, stream: false, temperature: 0, response_format: { type: 'json_object' }, ...(disableThinking ? { thinking: { type: 'disabled' } } : {}) }),
+      body: JSON.stringify({ model, messages, stream: false, temperature: 0, response_format: { type: 'json_object' }, ...(disableThinking ? { thinking: { type: 'disabled' } } : {}) }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
     });
     if (!response.ok) { void response.body?.cancel().catch(() => {}); return undefined; }
-    const envelope = await response.json() as { message?: { content?: string }; choices?: Array<{ message?: { content?: string } }> };
-    const content = kind === 'ollama' ? envelope.message?.content : envelope.choices?.[0]?.message?.content;
+    const envelope = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    const content = envelope.choices?.[0]?.message?.content;
     if (typeof content !== 'string') return undefined;
     try { return formatGlossary(extractJsonObject(content, 'Provider')); }
     catch { return undefined; }

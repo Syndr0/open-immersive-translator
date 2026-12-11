@@ -76,15 +76,21 @@ test('cancelled document job never saves late provider output', async () => {
 });
 
 test('demo is explicit and real provider does not silently return fixture translations', () => {
-  assert.equal(providerFromEnv({}).kind, 'ollama');
+  assert.equal(providerFromEnv({}).kind, 'microsoft-free');
   assert.equal(providerFromEnv({ TRANSLATION_PROVIDER: 'demo' }).kind, 'demo');
   assert.throws(() => providerFromEnv({ TRANSLATION_PROVIDER: 'unknown' }), /must be/);
 });
 
-test('Google health reports configuration without returning the server API key', async () => {
-  for (const key of [undefined, 'test-only-google-health-key']) {
-    const dataDir = await mkdtemp(`${tmpdir()}/oit-google-health-`);
-    const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'google', GOOGLE_TRANSLATE_API_KEY: key } });
+test('OpenAI-compatible health reports configuration without returning the server API key', async () => {
+  for (const configured of [false, true]) {
+    const key = configured ? 'test-only-compatible-health-key' : undefined;
+    const dataDir = await mkdtemp(`${tmpdir()}/oit-compatible-health-`);
+    const api = await createApp({
+      dataDir,
+      env: configured
+        ? { TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: 'https://api.deepseek.com/v1', COMPATIBLE_MODEL: 'deepseek-flash', COMPATIBLE_API_KEY: key }
+        : { TRANSLATION_PROVIDER: 'compatible' },
+    });
     const server = api.app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server.once('listening', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -92,8 +98,8 @@ test('Google health reports configuration without returning the server API key',
       const response = await fetch(`${base}/api/health`);
       assert.equal(response.status, 200);
       const body = await response.text();
-      assert.deepEqual(JSON.parse(body).provider, { kind: 'google', model: 'nmt', configured: Boolean(key) });
-      assert.equal(body.includes('GOOGLE_TRANSLATE_API_KEY'), false);
+      assert.deepEqual(JSON.parse(body).provider, { kind: 'compatible', model: configured ? 'deepseek-flash' : '', configured });
+      assert.equal(body.includes('COMPATIBLE_API_KEY'), false);
       if (key) assert.equal(body.includes(key), false);
     } finally {
       api.close(); await new Promise<void>(resolve => server.close(() => resolve()));
@@ -104,7 +110,7 @@ test('Google health reports configuration without returning the server API key',
 
 test('agent translation batches validate protected text atomically and export without a provider', async () => {
   const dataDir = await mkdtemp(`${tmpdir()}/oit-agent-save-`);
-  const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'google' } });
+  const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'compatible' } });
   const server = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

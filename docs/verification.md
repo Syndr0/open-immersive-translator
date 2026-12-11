@@ -53,7 +53,7 @@ Version: 0.1.0. Local checks performed during initial implementation:
 - A local text-extraction check of the supplied 15-page scientific PDF produced 63 blocks and 51,337 characters. This verifies basic extraction, not reading-order accuracy, formula recovery or OCR.
 - Desktop and mobile layouts were visually inspected. The README screenshot shows the actual built app.
 
-Deterministic providers are explicitly selected for automated tests. Ollama/compatible wire formats are tested against local HTTP fixtures, and the Google Cloud Translation contract is tested with intercepted fetch responses. No live Google Cloud credentials or running local model were available for translation-quality assessment. The later no-key Google web test is described above. The smaller Ollama default is a configuration choice, not a measured hardware or quality claim. The optional Docling model pipeline was not installed/executed in these lightweight checks.
+Deterministic providers are explicitly selected for automated tests. OpenAI-compatible wire formats are tested against local HTTP fixtures. The optional Docling model pipeline was not installed/executed in these lightweight checks.
 
 Known dependency-audit result at creation: three moderate advisories follow Mammoth's CLI-only `argparse` → `sprintf-js` dependency chain. This application calls Mammoth's text-extraction library and does not run its CLI. No patched upstream version was available from the registry at inspection. Track upstream rather than downgrading the parser to an obsolete version. The current PDF.js dependency is beyond the reported vulnerable range.
 

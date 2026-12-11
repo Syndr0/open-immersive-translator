@@ -26,7 +26,7 @@ test('official MCP stdio client can translate an uploaded document with its own 
   const outputs = join(temporary, 'outputs');
   await mkdir(inputs);
   await mkdir(outputs);
-  const api = await createApp({ dataDir: join(temporary, 'data'), env: { TRANSLATION_PROVIDER: 'google' } });
+  const api = await createApp({ dataDir: join(temporary, 'data'), env: { TRANSLATION_PROVIDER: 'compatible' } });
   const httpServer = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => httpServer.once('listening', resolve));
   const base = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
@@ -48,7 +48,7 @@ test('official MCP stdio client can translate an uploaded document with its own 
       assert.ok(tools.some(item => item.name === name), `Missing MCP tool ${name}`);
     }
     const status = await tool<{ provider: { kind: string; configured: boolean } }>(client, 'get_status');
-    assert.equal(status.provider.kind, 'google');
+    assert.equal(status.provider.kind, 'compatible');
     assert.equal(status.provider.configured, false);
 
     // This is the browser's upload contract. The MCP server must find the same document.
@@ -126,7 +126,7 @@ test('an agent sees formula images through MCP and saves the LaTeX its own model
     { type: 'formula', text: '', asset: 'formula-1.png', hint: 'Gt := ∞∑ k=0 γ kRt+k+1', page: 1 },
     { type: 'formula', text: '', asset: 'formula-2.png', page: 2 },
   ] })}\nJSON\n`, { mode: 0o755 });
-  const api = await createApp({ dataDir: join(temporary, 'data'), env: { TRANSLATION_PROVIDER: 'google', PARSER: 'docling', DOCLING_PYTHON: worker } });
+  const api = await createApp({ dataDir: join(temporary, 'data'), env: { TRANSLATION_PROVIDER: 'compatible', PARSER: 'docling', DOCLING_PYTHON: worker } });
   const httpServer = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => httpServer.once('listening', resolve));
   const base = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;

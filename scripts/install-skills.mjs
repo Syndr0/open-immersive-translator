@@ -1,6 +1,9 @@
 #!/usr/bin/env node
-// Copies the skills in ./skills into the user-level skill folders of Codex, Claude Code and
-// Antigravity. Re-run it after editing a skill. `--dry-run` only prints what it would do.
+// Copies the skills in ./skills into user-level skill folders for Codex, Claude Code,
+// Antigravity, the shared ~/.agents/skills directory, and (when present, or with `--all`)
+// WorkBuddy, CodeBuddy and DeepSeek Harness (dsh). Re-run after editing a skill.
+// `--dry-run` only prints what it would do.
+import { existsSync } from 'node:fs';
 import { cp, mkdir, rm, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,12 +11,28 @@ import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('../skills/', import.meta.url));
 const home = homedir();
-const targets = [
+const dryRun = process.argv.includes('--dry-run');
+const installAll = process.argv.includes('--all');
+const codebuddyRoot = process.env.CODEBUDDY_CONFIG_DIR || join(home, '.codebuddy');
+
+const alwaysTargets = [
   ['Codex', join(process.env.CODEX_HOME || join(home, '.codex'), 'skills')],
   ['Claude Code', join(home, '.claude', 'skills')],
   ['Antigravity', join(home, '.gemini', 'config', 'skills')],
+  ['Shared (~/.agents/skills)', join(home, '.agents', 'skills')],
 ];
-const dryRun = process.argv.includes('--dry-run');
+const optionalTargets = [
+  ['WorkBuddy', join(home, '.workbuddy'), join(home, '.workbuddy', 'skills')],
+  ['CodeBuddy', codebuddyRoot, join(codebuddyRoot, 'skills')],
+  ['DeepSeek Harness', join(home, '.dsh'), join(home, '.dsh', 'skills')],
+];
+
+const targets = [
+  ...alwaysTargets,
+  ...optionalTargets
+    .filter(([, root]) => installAll || existsSync(root))
+    .map(([agent, , folder]) => [agent, folder]),
+];
 
 const skills = [];
 for (const name of await readdir(source)) {

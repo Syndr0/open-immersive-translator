@@ -1,7 +1,7 @@
 /** The few calls the desktop app makes to the local Open Immersive Translator service. */
 export interface ServiceChoices {
-  active: { kind: string; model?: string; configured: boolean };
-  services: Array<{ kind: string; model: string; configured: boolean }>;
+  active: { kind: string; name?: string; model?: string; configured: boolean };
+  services: Array<{ kind: string; name?: string; model: string; configured: boolean }>;
   models: string[];
 }
 export interface JobStatus { status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; completed: number; total: number; progress?: number; error?: string }

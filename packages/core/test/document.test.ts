@@ -180,6 +180,17 @@ test('frontMatterRoles marks title, authors and Abstract heading only on paper-l
   ];
   assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors']]);
 
+  const multiAuthor: DocumentBlock[] = [
+    { id: 'n', type: 'paragraph', page: 1, text: 'Provided proper attribution is provided, permission is granted.' },
+    { id: 't', type: 'heading', level: 1, page: 1, text: 'Attention Is All You Need' },
+    ...Array.from({ length: 8 }, (_, index) => ({ id: `a${index}`, type: 'paragraph' as const, page: 1, text: `Author ${index + 1}` })),
+    { id: 'abs', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+    { id: 'body', type: 'paragraph', page: 1, text: 'The dominant sequence transduction models...' },
+  ];
+  assert.equal(frontMatterRoles(multiAuthor).get(1), 'title');
+  assert.equal(frontMatterRoles(multiAuthor).get(9), 'authors');
+  assert.equal(frontMatterRoles(multiAuthor).get(10), 'abstract');
+
   const plainNote: DocumentBlock[] = [
     { id: '0', type: 'heading', level: 1, text: 'Reading across languages' },
     { id: '1', type: 'paragraph', text: 'A short markdown note without an abstract.' },

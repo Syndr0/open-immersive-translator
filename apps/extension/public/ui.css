@@ -76,6 +76,7 @@ main { padding: 0 16px 16px; }
 .service-menu .menu-heading { padding: 6px 10px 2px 34px; color: var(--oit-muted); font-size: 12px; font-weight: 700; }
 .service-menu .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 0; padding: 7px 10px 7px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left; }
 .service-menu .menu-item:hover:not(:disabled), .service-menu .menu-item:focus-visible { background: var(--oit-hover); outline: none; }
+.service-menu .menu-item[data-unavailable] { opacity: .5; cursor: default; }
 .service-menu .menu-check { display: inline-flex; flex-shrink: 0; width: 16px; }
 .service-menu .menu-label { display: flex; flex-direction: column; min-width: 0; }
 .service-menu .menu-label small { color: var(--oit-muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }

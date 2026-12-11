@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22.22.2"
+    "node": ">=22.13.0"
   },
   "workspaces": [
     "apps/*",
@@ -19,6 +19,7 @@
     "desktop": "npm run start --workspace @oit/desktop",
     "desktop:package": "npm run package --workspace @oit/desktop",
     "agent": "node scripts/agent-service.mjs",
+    "doctor": "node scripts/doctor.mjs",
     "install-skills": "node scripts/install-skills.mjs",
     "check": "tsc --noEmit",
     "test": "node scripts/test.mjs",

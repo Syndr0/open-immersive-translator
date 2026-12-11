@@ -33,7 +33,7 @@ test('agent API blocks remote destinations, redirects, oversized responses and r
 test('unconfigured provider stops backend translation before creating a job; agent mode remains available', async () => {
   const paths: string[] = [];
   const service = new AgentService(loadConfig({}, '/workspace'), async url => {
-    paths.push(String(url)); return json({ ok: true, version: '0.1.0', provider: { kind: 'google', model: 'nmt', configured: false } });
+    paths.push(String(url)); return json({ ok: true, version: '0.1.0', provider: { kind: 'compatible', model: '', configured: false } });
   });
   const status = await service.getStatus(active());
   assert.equal(status.provider.configured, false);

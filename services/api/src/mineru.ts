@@ -230,6 +230,9 @@ export interface TableCropJob {
   bbox: MineruBBox;
   min_y: number | null;
   max_y: number | null;
+  kind?: 'table' | 'image';
+  min_x?: number | null;
+  max_x?: number | null;
 }
 
 /**
@@ -270,6 +273,47 @@ export function tableCropJobs(result: MineruResult, files: Record<string, Uint8A
   return jobs;
 }
 
+/**
+ * Finds MinerU figure (`image`) blocks with normalized page bboxes plus both vertical
+ * and horizontal neighbor bounds so padded re-cropping recovers clipped figure labels
+ * (e.g. wide titles or axis labels extending slightly outside MinerU's detection box)
+ * without bleeding into adjacent columns or captions.
+ */
+export function figureCropJobs(result: MineruResult, files: Record<string, Uint8Array>): TableCropJob[] {
+  const jobs: TableCropJob[] = [];
+  for (const page of result.pages) {
+    const boxes: Array<{ owner: MineruBlock; isSelf: boolean; bbox: MineruBBox }> = [];
+    for (const block of page.blocks) {
+      if (validBBox(block.bbox)) boxes.push({ owner: block, isSelf: true, bbox: block.bbox });
+      for (const ann of [...(block.captions ?? []), ...(block.footnotes ?? [])]) {
+        if (validBBox(ann.bbox)) boxes.push({ owner: block, isSelf: false, bbox: ann.bbox });
+      }
+    }
+    for (const block of page.blocks) {
+      if (block.type !== 'image' || !block.image_source || !files[block.image_source] || !validBBox(block.bbox)) continue;
+      const [x0, y0, x1, y1] = block.bbox;
+      let minY: number | null = null;
+      let maxY: number | null = null;
+      let minX: number | null = null;
+      let maxX: number | null = null;
+      for (const other of boxes) {
+        if (other.owner === block && other.isSelf) continue;
+        const [ox0, oy0, ox1, oy1] = other.bbox;
+        if (ox1 > x0 && ox0 < x1) {
+          if (oy1 <= y0 + 0.004) minY = minY === null ? oy1 : Math.max(minY, oy1);
+          if (oy0 >= y1 - 0.004) maxY = maxY === null ? oy0 : Math.min(maxY, oy0);
+        }
+        if (oy1 > y0 && oy0 < y1) {
+          if (ox1 <= x0 + 0.004) minX = minX === null ? ox1 : Math.max(minX, ox1);
+          if (ox0 >= x1 - 0.004) maxX = maxX === null ? ox0 : Math.min(maxX, ox0);
+        }
+      }
+      jobs.push({ kind: 'image', image_source: block.image_source, page_idx: page.page_idx, bbox: block.bbox, min_y: minY, max_y: maxY, min_x: minX, max_x: maxX });
+    }
+  }
+  return jobs;
+}
+
 const PAD_TABLE_SCRIPT = [
   'import base64, io, json, sys',
   'import numpy as np',
@@ -292,14 +336,22 @@ const PAD_TABLE_SCRIPT = [
   '    pw, ph = page.get_size()',
   '    long_side = max(pw, ph)',
   '    scale = min(base_scale, max_edge / long_side) if long_side > 0 else base_scale',
-  '    pad_x, pad_top, pad_bottom, gap = 8.0 * scale, 6.0 * scale, 12.0 * scale, 1.5 * scale',
+  '    gap = 1.5 * scale',
   '    img = page.render(scale=scale).to_pil().convert("RGB")',
   '    w, h = img.size',
   '    for job in page_jobs:',
+  '        is_image = job.get("kind") == "image"',
+  '        pad_x = (40.0 if is_image else 8.0) * scale',
+  '        pad_top = (14.0 if is_image else 6.0) * scale',
+  '        pad_bottom = (14.0 if is_image else 12.0) * scale',
   '        x0, y0, x1, y1 = job["bbox"]',
   '        px0, py0, px1, py1 = x0 * w, y0 * h, x1 * w, y1 * h',
-  '        nx0 = max(0, int(px0 - pad_x))',
-  '        nx1 = min(w, int(px1 + pad_x + 0.999))',
+  '        nx0 = max(0.0, px0 - pad_x)',
+  '        if job.get("min_x") is not None:',
+  '            nx0 = max(nx0, min(px0, float(job["min_x"]) * w + gap))',
+  '        nx1 = min(float(w), px1 + pad_x)',
+  '        if job.get("max_x") is not None:',
+  '            nx1 = min(nx1, max(px1, float(job["max_x"]) * w - gap))',
   '        ny0 = max(0.0, py0 - pad_top)',
   '        if job.get("min_y") is not None:',
   '            ny0 = max(ny0, min(py0, float(job["min_y"]) * h + gap))',
@@ -308,7 +360,7 @@ const PAD_TABLE_SCRIPT = [
   '            ny1 = min(ny1, max(py1, float(job["max_y"]) * h - gap))',
   '        if nx1 <= nx0 or ny1 <= ny0:',
   '            continue',
-  '        crop = img.crop((nx0, int(ny0), nx1, int(ny1 + 0.999)))',
+  '        crop = img.crop((int(nx0), int(ny0), int(nx1 + 0.999), int(ny1 + 0.999)))',
   '        arr = np.asarray(crop)',
   '        if arr.size > 0:',
   '            mask = np.any(arr < 245, axis=2)',
@@ -432,12 +484,12 @@ export class MineruService {
   }
 
   /**
-   * Re-crops table images from the source PDF with safe padding so MinerU's tight layout
-   * bounding boxes do not clip LaTeX `\toprule` / `\bottomrule` horizontal rules.
+   * Re-crops table and figure images from the source PDF with safe padding so MinerU's
+   * tight layout bounding boxes do not clip LaTeX table rules or wide figure labels.
    * Fails open to MinerU's original crops if pypdfium2 is unavailable.
    */
   async padTableImages(input: Buffer, output: MineruOutput, signal?: AbortSignal): Promise<MineruOutput> {
-    const jobs = tableCropJobs(output.result, output.files);
+    const jobs = [...tableCropJobs(output.result, output.files), ...figureCropJobs(output.result, output.files)];
     if (!jobs.length) return output;
     const python = this.pythonExecutable();
     await mkdir(this.workDirectory, { recursive: true }).catch(() => {});
