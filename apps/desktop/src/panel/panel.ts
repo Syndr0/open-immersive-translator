@@ -33,9 +33,10 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', tex
   return element;
 };
 
-function menuItem(label: string, detail: string, selected: boolean, onChoose: () => void) {
+function menuItem(label: string, detail: string, selected: boolean, onChoose: () => void, available = true) {
   const item = node('button', 'menu-item');
   item.type = 'button'; item.setAttribute('role', 'menuitemradio'); item.setAttribute('aria-checked', String(selected));
+  item.disabled = !available;
   const check = node('span', 'menu-check'); if (selected) check.innerHTML = CHECK;
   const text = node('span', 'menu-label'); text.append(node('span', '', label));
   if (detail) text.append(node('small', '', detail));
@@ -46,7 +47,7 @@ function menuItem(label: string, detail: string, selected: boolean, onChoose: ()
 function closeServiceMenu() { serviceMenu.hidden = true; service.setAttribute('aria-expanded', 'false'); }
 function renderServiceMenu(state: PopoverState) {
   const items: HTMLElement[] = [node('div', 'menu-heading', state.labels.service)];
-  for (const option of state.services) items.push(menuItem(option.name, option.model, option.active, () => void oit.chooseService(option.kind)));
+  for (const option of state.services) items.push(menuItem(option.name, option.detail, option.active, () => void oit.chooseService(option.kind), option.available));
   if (state.models.length && state.service) {
     items.push(node('div', 'menu-heading', state.labels.model));
     for (const model of state.models) items.push(menuItem(model.name, '', model.active, () => void oit.chooseModel(state.service!.kind, model.name)));

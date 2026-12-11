@@ -47,7 +47,7 @@ p{margin:0;orphans:3;widows:3;overflow-wrap:anywhere}
 .heading .translation :is(h1,h2,h3,h4){margin:0;font-size:16px;font-weight:600}
 .front-title{text-align:center;margin:8px 0 16px}.front-title .source :is(h1,h2){font-size:25px;font-weight:600}
 .front-title .translation{display:inline-block;margin-top:10px;padding:8px 18px}.front-title .translation :is(h1,h2){font-size:18px;font-weight:600}
-.front-authors{max-width:680px;margin:0 auto 20px;text-align:center}.front-authors p{font-size:15px;line-height:1.6}
+.front-authors{max-width:680px;margin:0 auto 20px;text-align:center}.front-authors:has(+ .front-authors){margin-bottom:6px}.front-authors p{font-size:15px;line-height:1.6}.front-authors .translation{display:inline-block;margin-top:4px;padding:4px 12px}
 .front-abstract{justify-content:center;text-align:center;margin:22px 0 12px}.front-abstract .source :is(h1,h2,h3,h4){font-size:17px;font-weight:700}
 .list{display:flex;gap:10px;padding-left:8px}.list>.marker{min-width:1.4em;text-align:right}.list>div{flex:1;min-width:0}
 .caption p,.reference p{font-size:14px;line-height:1.55}.footnote p{font-size:12.5px;color:#536471;line-height:1.5}

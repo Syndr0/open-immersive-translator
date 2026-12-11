@@ -34,7 +34,7 @@ export interface DocumentResponse {
 export interface Health {
   ok: boolean;
   version: string;
-  provider: { kind: string; model: string; configured: boolean };
+  provider: { kind: string; name?: string; model: string; configured: boolean };
 }
 
 export interface TranslationJob {

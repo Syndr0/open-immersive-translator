@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
-import { mineruBlocks, readMineruArchive, tableCropJobs, type MineruResult } from '../src/mineru.ts';
+import { figureCropJobs, mineruBlocks, readMineruArchive, tableCropJobs, type MineruResult } from '../src/mineru.ts';
 import { createApp } from '../src/app.ts';
 import type { Provider } from '@oit/core';
 
@@ -316,6 +316,37 @@ test('tableCropJobs collects normalized table boxes with same-column neighbor bo
     bbox: [0.08, 0.2, 0.48, 0.4],
     min_y: 0.18,
     max_y: 0.415,
+  });
+});
+
+test('figureCropJobs collects normalized figure boxes with vertical and horizontal neighbor bounds', () => {
+  const sample: MineruResult = {
+    pages: [{
+      page_idx: 3,
+      blocks: [
+        { type: 'text', bbox: [0.1, 0.08, 0.9, 0.14], content: 'Heading above figure.' },
+        { type: 'text', bbox: [0.55, 0.18, 0.92, 0.42], content: 'Right column text beside left-column figure.' },
+        {
+          type: 'image',
+          bbox: [0.12, 0.18, 0.48, 0.38],
+          image_source: 'images/p3_fig_1.jpg',
+          content: '',
+          captions: [{ bbox: [0.1, 0.4, 0.5, 0.44], content: 'Figure 1.' }],
+        },
+      ],
+    }],
+  };
+  const jobs = figureCropJobs(sample, { 'images/p3_fig_1.jpg': jpeg });
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0], {
+    kind: 'image',
+    image_source: 'images/p3_fig_1.jpg',
+    page_idx: 3,
+    bbox: [0.12, 0.18, 0.48, 0.38],
+    min_y: 0.14,
+    max_y: 0.4,
+    min_x: null,
+    max_x: 0.55,
   });
 });
 

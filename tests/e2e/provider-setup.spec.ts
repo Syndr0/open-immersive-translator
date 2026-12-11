@@ -3,31 +3,34 @@ import { openSettings } from './settings';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-type Active = { kind: string; model: string; configured: boolean };
+type Active = { kind: string; name?: string; model: string; configured: boolean };
 /** Shows the app as if the server ran this service, without contacting a real provider. */
-async function pretendService(page: Page, active: Active, keys: { google?: boolean } = {}) {
+async function pretendService(page: Page, active: Active, compatible: { baseUrl?: string; model?: string; hasApiKey?: boolean } = {}) {
   await page.route('**/api/health', route => route.fulfill({ json: { ok: true, version: '0.1.0', provider: active } }));
   await page.route('**/api/settings', route => route.fulfill({ json: { active, source: 'environment', provider: {
-    kind: active.kind, ollama: { baseUrl: 'http://127.0.0.1:11434', model: 'qwen3.5:2b' },
-    compatible: { baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model', hasApiKey: false },
-    google: { hasApiKey: !!keys.google }, codex: { model: 'gpt-6.1-sol' }, antigravity: { model: 'gemini-4-hydrogen-low' },
+    kind: active.kind,
+    compatible: { baseUrl: compatible.baseUrl ?? '', model: compatible.model ?? '', hasApiKey: !!compatible.hasApiKey },
+    apis: compatible.baseUrl || compatible.model || compatible.hasApiKey
+      ? [{ id: 'default', kind: 'compatible', name: active.name ?? '', baseUrl: compatible.baseUrl ?? '', model: compatible.model ?? '', hasApiKey: !!compatible.hasApiKey }]
+      : [],
+    codex: { model: active.kind === 'codex' ? active.model : 'gpt-6.1-terra' }, antigravity: { model: 'gemini-4-hydrogen-low' },
   } } }));
 }
 
 test.afterEach(async ({ request }) => { await request.delete('/api/settings/provider'); });
 
 test('services are listed in both interface languages with the active one selected', async ({ page }) => {
-  await pretendService(page, { kind: 'google', model: 'nmt', configured: true }, { google: true });
+  await pretendService(page, { kind: 'compatible', model: 'deepseek-flash', configured: true }, { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', hasApiKey: true });
   await page.goto('/');
-  await expect(page.locator('.provider-card')).toContainText('Google Cloud Translation');
+  await expect(page.locator('.provider-card')).toContainText('OpenAI-compatible API');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   let dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Translation service' })).toBeVisible();
-  await expect(dialog.getByRole('radio')).toHaveCount(6);
-  await expect(dialog.getByRole('radio', { name: /Google Cloud Translation/ })).toBeChecked();
-  await expect(dialog).toContainText('Needs a Google Cloud API key');
-  await expect(dialog.getByRole('link', { name: 'Google Cloud setup guide' })).toHaveAttribute('href', 'https://docs.cloud.google.com/translate/docs/setup');
+  await expect(dialog.getByRole('radio')).toHaveCount(4);
+  await expect(dialog.getByRole('radio', { name: /OpenAI-compatible API/ })).toBeChecked();
+  await expect(dialog).toContainText('Any OpenAI-compatible chat API.');
+  await expect(dialog.getByRole('link', { name: 'DeepSeek API keys' })).toHaveAttribute('href', 'https://platform.deepseek.com/api_keys');
   // A saved key is never sent back to the page; the field only says one exists.
   const key = dialog.getByLabel('API key');
   await expect(key).toHaveAttribute('type', 'password');
@@ -37,13 +40,13 @@ test('services are listed in both interface languages with the active one select
 
   await openSettings(page);
   await page.getByTestId('ui-language').click();
-  await expect(page.locator('.provider-card')).toContainText('Google 云翻译');
+  await expect(page.locator('.provider-card')).toContainText('OpenAI 兼容接口');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: '翻译服务' })).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: /Google 云翻译/ })).toBeChecked();
-  await expect(dialog.getByRole('link', { name: 'Google Cloud 配置指南' })).toBeVisible();
+  await expect(dialog.getByRole('radio', { name: /OpenAI 兼容接口/ })).toBeChecked();
+  await expect(dialog.getByRole('link', { name: '获取 DeepSeek API 密钥' })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   const save = dialog.getByRole('button', { name: '保存', exact: true });
@@ -51,14 +54,14 @@ test('services are listed in both interface languages with the active one select
   await expect(save).toBeInViewport();
 });
 
-test('a missing Google API key leaves document import available and translation disabled', async ({ page }) => {
-  await pretendService(page, { kind: 'google', model: 'nmt', configured: false });
+test('an unconfigured compatible API leaves document import available and translation disabled', async ({ page }) => {
+  await pretendService(page, { kind: 'compatible', model: '', configured: false });
   await page.goto('/');
   await page.getByLabel('Import document', { exact: true }).setInputFiles({
-    name: 'google-provider-setup.md', mimeType: 'text/markdown',
+    name: 'provider-setup.md', mimeType: 'text/markdown',
     buffer: Buffer.from('# Provider setup\n\nThis source remains readable before a translation provider is configured.\n'),
   });
-  await expect(page.getByRole('heading', { name: 'google-provider-setup.md' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'provider-setup.md' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Translate document', exact: true })).toBeDisabled();
   await expect(page.locator('.source-content')).toContainText(['Provider setup', 'This source remains readable']);
   await page.locator('.provider-card').click();
@@ -123,10 +126,16 @@ test('switching service in the app takes effect at once, survives a reload, and 
     await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
     await dialog.getByRole('radio', { name: /OpenAI-compatible API/ }).check();
+    await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).click();
+    await expect(dialog.getByLabel('Name (optional)')).toHaveValue('DeepSeek');
+    await expect(dialog.getByLabel('Server URL')).toHaveValue('https://api.deepseek.com/v1');
+    await expect(dialog.getByLabel('Model', { exact: true })).toHaveValue('deepseek-flash');
     await dialog.getByLabel('Server URL').fill(`http://127.0.0.1:${(service.address() as AddressInfo).port}/v1`);
+    await expect(dialog.getByLabel('Name (optional)')).toHaveValue('');
     await dialog.getByLabel('API key').fill('e2e-dummy-key');
     await expect(dialog.locator('datalist option')).toHaveCount(1);
-    await dialog.getByLabel('Model', { exact: true }).fill('paper-model');
+    await dialog.getByRole('button', { name: 'paper-model', exact: true }).click();
+    await expect(dialog.getByLabel('Model', { exact: true })).toHaveValue('paper-model');
 
     await dialog.getByRole('button', { name: 'Test', exact: true }).click();
     await expect(dialog.locator('.service-status')).toHaveText('Works: [Stand-in] Open tools make research reproducible.');
@@ -167,10 +176,78 @@ test('the sidebar menu switches to another service that is set up, without openi
   await expect(page.locator('.status-dot')).toHaveCount(0);
   await page.locator('.provider-card').click();
   const menu = page.getByRole('menu');
-  await expect(menu.getByRole('menuitemradio', { name: /Google Cloud Translation/ })).toHaveCount(0);
+  // Services that are not set up are listed but cannot be chosen.
+  const compatible = menu.getByRole('menuitemradio', { name: /OpenAI-compatible API/ });
+  await expect(compatible).toContainText('Not configured');
+  await expect(compatible).toBeDisabled();
   await menu.getByRole('menuitemradio', { name: /Microsoft Translator \(free\)/ }).click();
   await expect(menu).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.locator('.provider-card')).toContainText('Microsoft Translator (free)');
   await expect(page.getByText('Demo mode is active.')).toHaveCount(0);
+});
+
+test('multiple named APIs can be added, switched from the sidebar, and deleted', async ({ page }) => {
+  const makeStandIn = async (prefix: string, model: string) => {
+    const server = createServer((request, response) => {
+      let body = '';
+      request.on('data', chunk => { body += chunk; });
+      request.on('end', () => {
+        response.setHeader('Content-Type', 'application/json');
+        if (request.url === '/v1/models') { response.end(JSON.stringify({ data: [{ id: model }] })); return; }
+        const content = JSON.parse(body).messages[1].content as string;
+        const input = JSON.parse(content.slice(content.lastIndexOf('\n') + 1)) as Record<string, string>;
+        const output = Object.fromEntries(Object.entries(input).map(([index, text]) => [index, `${prefix}${text}`]));
+        response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    return { server, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` };
+  };
+  const first = await makeStandIn('A:', 'alpha-model');
+  const second = await makeStandIn('B:', 'beta-model');
+  try {
+    await page.goto('/');
+    await page.locator('.provider-card').click();
+    await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
+    const dialog = page.getByRole('dialog');
+
+    await dialog.getByRole('radio', { name: /OpenAI-compatible API/ }).check();
+    await dialog.getByLabel('Name (optional)').fill('Alpha API');
+    await dialog.getByLabel('Server URL').fill(first.baseUrl);
+    await dialog.getByLabel('API key').fill('alpha-key');
+    await dialog.getByLabel('Model', { exact: true }).fill('alpha-model');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog.locator('.service-status')).toHaveText('Saved. New translations use this service.');
+    await expect(page.locator('.provider-card')).toContainText('Alpha API');
+
+    await dialog.getByRole('button', { name: 'Add API', exact: true }).click();
+    await dialog.getByLabel('Name (optional)').fill('Beta API');
+    await dialog.getByLabel('Server URL').fill(second.baseUrl);
+    await dialog.getByLabel('API key').fill('beta-key');
+    await dialog.getByLabel('Model', { exact: true }).fill('beta-model');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog.locator('.service-status')).toHaveText('Saved. New translations use this service.');
+    await expect(page.locator('.provider-card')).toContainText('Beta API');
+    await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+
+    // Both named APIs appear independently in the sidebar switcher.
+    await page.locator('.provider-card').click();
+    const menu = page.getByRole('menu');
+    await expect(menu.getByRole('menuitemradio', { name: /Alpha API/ })).toBeEnabled();
+    await expect(menu.getByRole('menuitemradio', { name: /Beta API/ })).toBeChecked();
+    await menu.getByRole('menuitemradio', { name: /Alpha API/ }).click();
+    await expect(page.locator('.provider-card')).toContainText('Alpha API');
+
+    // Deleting the active API removes it and falls back cleanly to the remaining one.
+    await page.locator('.provider-card').click();
+    await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
+    await expect(dialog.getByRole('radio', { name: /Alpha API/ })).toBeChecked();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(dialog.locator('.service-status')).toHaveText('API removed.');
+    await expect(page.locator('.provider-card')).toContainText('Beta API');
+  } finally {
+    await new Promise<void>(resolve => first.server.close(() => resolve()));
+    await new Promise<void>(resolve => second.server.close(() => resolve()));
+  }
 });

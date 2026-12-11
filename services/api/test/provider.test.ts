@@ -7,70 +7,53 @@ import { providerFromEnv } from '../src/provider.ts';
 
 const parseUserMap = (content: string) => JSON.parse(content.slice(content.indexOf('{')) ) as Record<string, string>;
 
-const cases = [
-  { kind: 'ollama', name: 'default Qwen3.5 model', expectedModel: 'qwen3.5:2b', modelOverride: undefined, expectedThink: false },
-  { kind: 'ollama', name: 'configured Qwen3.5 variant', expectedModel: 'qwen3.5:4b', modelOverride: 'qwen3.5:4b', expectedThink: false },
-  { kind: 'ollama', name: 'arbitrary configured model', expectedModel: 'gpt-oss:20b', modelOverride: 'gpt-oss:20b', expectedThink: undefined },
-  { kind: 'compatible', name: 'configured compatible model', expectedModel: 'fixture-model', modelOverride: 'qwen3.5:2b', expectedThink: undefined },
-] as const;
-
-for (const { kind, name, expectedModel, modelOverride, expectedThink } of cases) {
-  test(`${kind} ${name} preserves its structured HTTP contract and protected values`, async () => {
-    const seen: Array<{ path: string; authorization?: string; input: {
-      model?: unknown; stream?: unknown; think?: unknown; format?: unknown;
-      response_format?: unknown; temperature?: unknown; options?: unknown;
-      messages: Array<{ role: string; content: string }>;
-    } }> = [];
-    const server = createServer(async (request, response) => {
-      try {
-        let body = '';
-        for await (const part of request) body += String(part);
-        const input = JSON.parse(body);
-        seen.push({ path: request.url!, authorization: request.headers.authorization, input });
-        const payload = parseUserMap(input.messages[1].content);
-        const out: Record<string, string> = {};
-        for (const [k, v] of Object.entries(payload)) out[k] = `Bonjour: ${v}`;
-        const content = JSON.stringify(out);
-        response.setHeader('Content-Type', 'application/json');
-        response.end(JSON.stringify(kind === 'ollama' ? { message: { content } } : { choices: [{ message: { content } }] }));
-      } catch {
-        response.statusCode = 400;
-        response.end(JSON.stringify({ error: 'Invalid fixture request' }));
-      }
-    });
-    server.listen(0, '127.0.0.1');
-    await new Promise<void>(resolve => server.once('listening', resolve));
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+test('compatible provider preserves its structured HTTP contract and protected values', async () => {
+  const seen: Array<{ path: string; authorization?: string; input: {
+    model?: unknown; stream?: unknown; think?: unknown; format?: unknown;
+    response_format?: unknown; temperature?: unknown; options?: unknown;
+    messages: Array<{ role: string; content: string }>;
+  } }> = [];
+  const server = createServer(async (request, response) => {
     try {
-      const provider = providerFromEnv({ TRANSLATION_PROVIDER: kind, OLLAMA_BASE_URL: base, OLLAMA_MODEL: modelOverride, COMPATIBLE_BASE_URL: `${base}/v1`, COMPATIBLE_MODEL: 'fixture-model', COMPATIBLE_API_KEY: 'test-only-key' });
-      const result = await new TranslationBroker(provider).translate({ segments: [{ id: 'sentence', text: 'Keep $E=mc^2$ and `code()`.' }], targetLanguage: 'fr' });
-      assert.equal(result.errors.length, 0);
-      assert.equal(result.results[0]!.text, 'Bonjour: Keep $E=mc^2$ and `code()`.');
-      assert.equal(provider.model, expectedModel);
-      assert.equal(seen.length, 1);
-      const recorded = seen[0]!;
-      assert.equal(recorded.path, kind === 'ollama' ? '/api/chat' : '/v1/chat/completions');
-      assert.equal(recorded.authorization, kind === 'compatible' ? 'Bearer test-only-key' : undefined);
-      assert.equal(recorded.input.model, expectedModel);
-      assert.equal(recorded.input.stream, false);
-      assert.equal(recorded.input.think, expectedThink);
-      assert.deepEqual(recorded.input.messages.map(message => message.role), ['system', 'user']);
-      if (kind === 'ollama') {
-        assert.equal(recorded.input.format, 'json');
-        assert.deepEqual(recorded.input.options, { temperature: 0 });
-        assert.equal('response_format' in recorded.input, false);
-        assert.equal('think' in recorded.input, expectedThink !== undefined);
-      } else {
-        assert.deepEqual(recorded.input.response_format, { type: 'json_object' });
-        assert.equal(recorded.input.temperature, 0);
-        assert.equal('think' in recorded.input, false);
-        assert.equal('thinking' in recorded.input, false);
-        assert.equal('format' in recorded.input, false);
-        assert.equal('options' in recorded.input, false);
-      }
-    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+      let body = '';
+      for await (const part of request) body += String(part);
+      const input = JSON.parse(body);
+      seen.push({ path: request.url!, authorization: request.headers.authorization, input });
+      const payload = parseUserMap(input.messages[1].content);
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(payload)) out[k] = `Bonjour: ${v}`;
+      const content = JSON.stringify(out);
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    } catch {
+      response.statusCode = 400;
+      response.end(JSON.stringify({ error: 'Invalid fixture request' }));
+    }
   });
-}
+  server.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: `${base}/v1`, COMPATIBLE_MODEL: 'fixture-model', COMPATIBLE_API_KEY: 'test-only-key' });
+    const result = await new TranslationBroker(provider).translate({ segments: [{ id: 'sentence', text: 'Keep $E=mc^2$ and `code()`.' }], targetLanguage: 'fr' });
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.results[0]!.text, 'Bonjour: Keep $E=mc^2$ and `code()`.');
+    assert.equal(provider.model, 'fixture-model');
+    assert.equal(seen.length, 1);
+    const recorded = seen[0]!;
+    assert.equal(recorded.path, '/v1/chat/completions');
+    assert.equal(recorded.authorization, 'Bearer test-only-key');
+    assert.equal(recorded.input.model, 'fixture-model');
+    assert.equal(recorded.input.stream, false);
+    assert.deepEqual(recorded.input.messages.map(message => message.role), ['system', 'user']);
+    assert.deepEqual(recorded.input.response_format, { type: 'json_object' });
+    assert.equal(recorded.input.temperature, 0);
+    assert.equal('think' in recorded.input, false);
+    assert.equal('thinking' in recorded.input, false);
+    assert.equal('format' in recorded.input, false);
+    assert.equal('options' in recorded.input, false);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
 
 test('DeepSeek API requests turn thinking off, except for reasoner models and other hosts', async () => {
   const realFetch = globalThis.fetch;
@@ -216,10 +199,10 @@ test('a batch with a missing paragraph is split and retried instead of failing e
   } finally { await new Promise<void>(resolve => service.server.close(() => resolve())); }
 });
 
-test('local Ollama stays one request at a time; batch size and parallelism can be configured', () => {
-  const local = providerFromEnv({ TRANSLATION_PROVIDER: 'ollama' });
-  assert.deepEqual([local.batch?.maxSegments, local.batch?.maxCharacters, local.concurrency], [10, 4000, 1]);
-  const tuned = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', TRANSLATION_BATCH_SEGMENTS: '110', TRANSLATION_BATCH_CHARACTERS: '60000', TRANSLATION_CONCURRENCY: '1' });
+test('compatible provider is unconfigured without URL/model; batch size and parallelism can be configured', () => {
+  const empty = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible' });
+  assert.equal(empty.configured, false);
+  const tuned = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: 'https://api.deepseek.com/v1', COMPATIBLE_MODEL: 'deepseek-flash', TRANSLATION_BATCH_SEGMENTS: '110', TRANSLATION_BATCH_CHARACTERS: '60000', TRANSLATION_CONCURRENCY: '1' });
   assert.deepEqual([tuned.batch, tuned.concurrency], [{ maxSegments: 100, maxCharacters: 60000 }, 1]);
   assert.equal(new TranslationBroker(tuned)['concurrency'], 1);
 });
@@ -252,7 +235,7 @@ const close = (server: ReturnType<typeof createServer>) => new Promise<void>(res
 test('rate limits and server errors are retried whole with backoff, never split', async () => {
   const service = await flakyService([429, 503, 500]);
   try {
-    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, TRANSLATION_RETRY_BASE_MS: '5' });
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, COMPATIBLE_MODEL: 'fixture-model', TRANSLATION_RETRY_BASE_MS: '5' });
     const output = await provider.translate(paragraphs(10), 'auto', 'fr', new AbortController().signal);
     assert.equal(output.length, 10);
     assert.deepEqual(service.sizes, [10, 10, 10, 10]);
@@ -262,7 +245,7 @@ test('rate limits and server errors are retried whole with backoff, never split'
 test('a provider that keeps failing gives up after the retry budget, without splitting or leaking the body', async () => {
   const service = await flakyService(Array(20).fill(503));
   try {
-    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, TRANSLATION_RETRY_BASE_MS: '1', TRANSLATION_RETRIES: '2' });
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, COMPATIBLE_MODEL: 'fixture-model', TRANSLATION_RETRY_BASE_MS: '1', TRANSLATION_RETRIES: '2' });
     await assert.rejects(provider.translate(paragraphs(8), 'auto', 'fr', new AbortController().signal), (error: Error) => /HTTP 503/.test(error.message) && !/secret/.test(error.message));
     assert.deepEqual(service.sizes, [8, 8, 8]);
   } finally { await close(service.server); }
@@ -271,7 +254,7 @@ test('a provider that keeps failing gives up after the retry budget, without spl
 test('Retry-After is honoured and auth errors fail at once', async () => {
   const service = await flakyService([{ status: 429, retryAfter: '0.2' }, 401]);
   try {
-    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, TRANSLATION_RETRY_BASE_MS: '1' });
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, COMPATIBLE_MODEL: 'fixture-model', TRANSLATION_RETRY_BASE_MS: '1' });
     await assert.rejects(provider.translate(paragraphs(3), 'auto', 'fr', new AbortController().signal), /HTTP 401/);
     assert.deepEqual(service.sizes, [3, 3]);
     assert.ok(service.times[1]! - service.times[0]! >= 180, 'waited for Retry-After');
@@ -281,7 +264,7 @@ test('Retry-After is honoured and auth errors fail at once', async () => {
 test('a stop during a backoff wait ends the request at once', async () => {
   const service = await flakyService(Array(5).fill({ status: 429, retryAfter: '30' }));
   try {
-    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base });
+    const provider = providerFromEnv({ TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: service.base, COMPATIBLE_MODEL: 'fixture-model' });
     const controller = new AbortController();
     setTimeout(() => controller.abort(new Error('stopped')), 100);
     const started = Date.now();
@@ -302,7 +285,7 @@ test('backoff doubles with jitter and Retry-After reads seconds or a date', asyn
   assert.equal(retryAfter(null), undefined);
 });
 
-test('compatible and ollama providers extract compact glossaries (standalone and Batch-0 joint) and ignore malformed replies', async () => {
+test('compatible provider extracts compact glossaries (standalone and Batch-0 joint) and ignores malformed replies', async () => {
   const { createServer } = await import('node:http');
   let reply: unknown = { choices: [{ message: { content: JSON.stringify({ 'base model': '基座模型', 'BASE MODEL': 'duplicate', RLVR: 'RLVR' }) } }] };
   const server = createServer((_request, response) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(reply)); });

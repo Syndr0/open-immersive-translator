@@ -7,7 +7,7 @@ You can attach a document to Codex or another local coding agent and say:
 Two document workflows are supported:
 
 - **Agent translation:** the agent reads protected document blocks, translates them with its own model, saves the validated translations and exports the result. No separate translation API key or local model download is required. Your agent's normal access and usage terms still apply.
-- **Configured provider:** the service starts an asynchronous translation job with your existing Codex CLI, Ollama, Google or compatible provider. The agent checks progress and exports after completion. Provider costs, account limits and availability apply. The Codex adapter reuses CLI-managed sign-in on the backend; never copy authentication tokens into this service or browser storage.
+- **Configured provider:** the service starts an asynchronous translation job with your configured provider (Microsoft Translator, DeepSeek/compatible API, Codex CLI or Antigravity CLI). The agent checks progress and exports after completion. Provider costs, account limits and availability apply. The Codex adapter reuses CLI-managed sign-in on the backend; never copy authentication tokens into this service or browser storage.
 
 ## Connect a local agent
 
@@ -38,7 +38,7 @@ Other MCP clients use a stdio entry with `command: "node"`, `args: ["/absolute/p
 
 `skills/immersive-translate/SKILL.md` turns this workflow into a single request: **沉浸式翻译 <file or folder>** (or *immersive translate …*). The agent imports each file, reads pending formula images and translates with its own model, saves the bilingual HTML next to each source and replies with a single results table. The skill forbids extra work such as re-checking formulas, previewing outputs or reviewing the translation.
 
-Install it for Codex (`~/.codex/skills`), Claude Code (`~/.claude/skills`) and Antigravity (`~/.gemini/config/skills`) with:
+Install it for Codex (`~/.codex/skills`), Claude Code (`~/.claude/skills`), Antigravity (`~/.gemini/config/skills`), the shared `~/.agents/skills` folder, and (when present, or with `--all`) WorkBuddy (`~/.workbuddy/skills`), CodeBuddy (`~/.codebuddy/skills`) and DeepSeek Harness (`~/.dsh/skills`) with:
 
 ```sh
 npm run install-skills
@@ -50,7 +50,7 @@ Re-run it after editing the skill. Each agent also needs this MCP server registe
 
 The launcher quietly reads the repository-root `.env`, while explicit process environment values take precedence.
 
-The translation service can also be chosen at runtime, and a saved choice overrides `.env`. Check `GET /api/settings` (`source` is `saved` or `environment`; keys are reported only as `hasApiKey`). Change it with `PUT /api/settings/provider`, for example `{"kind":"ollama","ollama":{"baseUrl":"http://127.0.0.1:11434","model":"qwen3.5:2b"}}`; kinds are `microsoft-free`, `google`, `ollama`, `compatible` and `codex`. `POST /api/settings/provider/test` tries a choice with one sentence without saving it, and `DELETE /api/settings/provider` returns to the `.env` configuration. If you edit `.env` while `source` is `saved`, the saved choice still wins.
+The translation service can also be chosen at runtime, and a saved choice overrides `.env`. Check `GET /api/settings` (`source` is `saved` or `environment`; keys are reported only as `hasApiKey`). Change it with `PUT /api/settings/provider`, for example `{"kind":"compatible","compatible":{"name":"DeepSeek","baseUrl":"https://api.deepseek.com/v1","model":"deepseek-flash"}}`; built-in kinds are `microsoft-free`, `compatible`, `codex` and `antigravity` (additional custom APIs use `compatible:<id>`). `POST /api/settings/provider/test` tries a choice with one sentence without saving it, and `DELETE /api/settings/provider` returns to the `.env` configuration. If you edit `.env` while `source` is `saved`, the saved choice still wins.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

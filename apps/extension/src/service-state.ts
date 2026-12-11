@@ -7,7 +7,7 @@ export const SERVICE_REACHED_KEY = 'serviceReachedAt';
 export const START_COMMAND = 'npm start';
 
 export type ServiceState = 'ready' | 'needs-provider' | 'stopped' | 'not-set-up';
-export interface Health { ok?: boolean; provider?: { configured?: boolean; kind?: string; model?: string } }
+export interface Health { ok?: boolean; provider?: { configured?: boolean; kind?: string; name?: string; model?: string } }
 
 type Area = Pick<chrome.storage.StorageArea, 'get' | 'set'>;
 

@@ -227,7 +227,9 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .mode-bilingual .block-heading.front-title.is-editing .translated-content { display: block; text-align: left; }
 .mode-bilingual .block-heading.front-title .translated-content :is(h2, h3, h4) { font-size: 18px; font-weight: 600; }
 .reading-block.front-authors { max-width: 680px; margin: 0 auto 22px; padding-right: 0; text-align: center; }
+.reading-block.front-authors:has(+ .front-authors) { margin-bottom: 6px; }
 .reading-block.front-authors .source-content p { font-size: 15px; line-height: 1.65; }
+.mode-bilingual .reading-block.front-authors .translated-content { display: inline-block; margin-top: 4px; padding: 4px 12px; }
 .reading-block.front-authors .translated-content p { font-size: 14px; line-height: 1.6; }
 .reading-block.front-abstract { margin-top: 24px; margin-bottom: 14px; justify-content: center; text-align: center; }
 .reading-block.front-abstract .source-content :is(h2, h3, h4) { font-size: 17px; font-weight: 700; }
@@ -283,20 +285,38 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .provider-settings { margin: 8px 0 24px; }
 .service-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
 .service-option { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 16px; cursor: pointer; font-size: 15px; font-weight: 600; }
-.service-option + .service-option { border-top: 1px solid var(--border); }
+.service-option + .service-option, .service-option + .service-add, .service-add + .service-option { border-top: 1px solid var(--border); }
 .service-option:hover, .service-option.selected { background: var(--bg-hover); }
 .service-option > span { flex: 1; }
+.service-option-detail { color: var(--text-secondary); font-size: 13px; font-weight: 500; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-option > svg { color: var(--success); }
 .service-option input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.service-add { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 16px; border: 0; background: transparent; color: var(--text-secondary); font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+.service-add:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.service-add:disabled { opacity: .5; cursor: default; }
 .service-fields { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
 .field-hint { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 1.5; }
 .field-hint a { color: var(--text); font-weight: 600; white-space: nowrap; }
+.preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.preset-label { color: var(--text-secondary); font-size: 13px; font-weight: 600; }
+.preset-link { margin-left: auto; color: var(--text-secondary); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.preset-link:hover { color: var(--text); text-decoration: underline; }
+.chip-button { display: inline-flex; align-items: center; min-height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 9999px; background: var(--bg); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color .15s, border-color .15s; }
+.chip-button:hover { background: var(--bg-hover); }
+.chip-button.selected { border-color: var(--primary); background: var(--bg-hover); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span:first-child { color: var(--text-secondary); font-size: 13px; font-weight: 600; }
+.field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.field-label-row label { color: var(--text-secondary); font-size: 13px; font-weight: 600; }
+.field-label-row .text-button { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
+.model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.model-chips .chip-button { min-height: 26px; padding: 0 10px; font-size: 12px; font-weight: 500; }
 .field-row { display: flex; align-items: center; gap: 12px; }
 .field input { flex: 1; width: 100%; min-width: 0; min-height: 40px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg); font-size: 15px; }
 .field input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
-.service-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.service-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.service-delete { margin-right: auto; }
+.danger-text { color: var(--danger); }
 .service-status { min-height: 20px; margin: 12px 0 0; color: var(--text-secondary); font-size: 14px; line-height: 1.5; text-align: right; overflow-wrap: anywhere; }
 .service-status.error { color: var(--danger); }
 .service-status:empty { display: none; }
@@ -367,7 +387,10 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .mode-bilingual .block-heading.front-title .translated-content { display: inline-block; margin-top: 3mm; padding: 2.2mm 5mm; border-radius: 2mm; }
   .mode-bilingual .block-heading.front-title .translated-content :is(h2, h3, h4) { font-size: 11.5pt; font-weight: 500; }
   .reading-block.front-authors { max-width: 145mm; margin: 0 auto 5.5mm; text-align: center; }
-  .reading-block.front-authors .source-content p { font-size: 10pt; line-height: 1.5; }
+  .reading-block.front-authors:has(+ .front-authors) { margin-bottom: 1.4mm; }
+  .reading-block.front-authors .source-content p { font-size: 9.5pt; line-height: 1.45; }
+  .mode-bilingual .reading-block.front-authors .translated-content { display: inline-block; margin-top: 1mm; padding: 1mm 3mm; border-radius: 1.5mm; }
+  .mode-bilingual .reading-block.front-authors .translated-content p { font-size: 8.8pt; line-height: 1.45; }
   .reading-block.front-abstract { margin-top: 5mm; margin-bottom: 3mm; justify-content: center; }
   .reading-block.front-abstract .source-content :is(h2, h3, h4) { font-size: 10.5pt; font-weight: 600; }
   .mode-bilingual .block-heading:not(.front-title) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1.5mm 3mm; }

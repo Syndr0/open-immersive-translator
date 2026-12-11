@@ -20,10 +20,10 @@ Python 3.11–3.14. From the repository root:
 ```sh
 python3.12 -m venv .venv-mineru
 .venv-mineru/bin/pip install "mineru>=4.2,<5"
-.venv-mineru/bin/mineru-kit models download --tier standard
+.venv-mineru/bin/mineru-kit models download --tier basic
 ```
 
-That is about 1.6 GB of packages and 2 GB of models (in `~/.mineru`). On Apple Silicon it uses the GPU (MPS); `mineru-kit hardware detect` shows the recommended tier.
+That downloads the `basic` tier models (about 1.6 GB of packages plus models in `~/.mineru`), matching the default `MINERU_TIER=basic`. Pass `--source modelscope` if Hugging Face is slow or unreachable, or download `--tier standard` if you also set `MINERU_TIER=standard`. On Apple Silicon it uses the GPU (MPS); `mineru-kit hardware detect` shows the recommended tier.
 
 Then set in `.env` and restart the API:
 

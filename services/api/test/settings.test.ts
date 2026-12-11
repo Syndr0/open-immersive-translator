@@ -84,7 +84,7 @@ test('the translation service switches at runtime, persists, and never returns o
     for (const path of ['/api/settings/provider', '/api/settings/provider/test', '/api/settings/provider/models']) {
       assert.equal((await fetch(`${base}${path}`, json(path.endsWith('provider') ? 'PUT' : 'POST', { kind: 'microsoft-free' }, { Origin: `chrome-extension://${'a'.repeat(32)}` }))).status, 403);
     }
-    for (const invalid of [{ kind: 'demo' }, { kind: 'compatible', compatible: { baseUrl: 'file:///etc/passwd' } }, { kind: 'ollama', ollama: { baseUrl: 'http://user:pass@127.0.0.1:1' } }, { kind: 'codex', codex: { cliPath: '/bin/sh' } }]) {
+    for (const invalid of [{ kind: 'demo' }, { kind: 'compatible', compatible: { baseUrl: 'file:///etc/passwd' } }, { kind: 'compatible', compatible: { baseUrl: 'http://user:pass@127.0.0.1:1/v1' } }, { kind: 'codex', codex: { cliPath: '/bin/sh' } }]) {
       const response = await fetch(`${base}/api/settings/provider`, json('PUT', invalid));
       if (invalid.kind === 'codex') assert.equal(JSON.stringify(await response.json()).includes('/bin/sh'), false, 'the Codex executable is not settable');
       else assert.equal(response.status, 400);
@@ -109,13 +109,13 @@ test('a missing key or unreachable service reports a failed test instead of an e
   const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'demo' } });
   const { server, base } = await listen(api.app);
   try {
-    const missing = await fetch(`${base}/api/settings/provider/test`, json('POST', { kind: 'google' })).then(r => r.json());
+    const missing = await fetch(`${base}/api/settings/provider/test`, json('POST', { kind: 'compatible' })).then(r => r.json());
     assert.deepEqual(missing, { ok: false, error: 'This service is not fully set up yet.' });
-    const unreachable = await fetch(`${base}/api/settings/provider/test`, json('POST', { kind: 'ollama', ollama: { baseUrl: 'http://127.0.0.1:9', model: 'none' } })).then(r => r.json());
-    assert.equal(unreachable.ok, false); assert.match(unreachable.error, /Cannot reach ollama/);
-    assert.deepEqual(await fetch(`${base}/api/settings/provider/models`, json('POST', { kind: 'ollama', ollama: { baseUrl: 'http://127.0.0.1:9' } })).then(r => r.json()), { models: [] });
-    const unconfigured = await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'google' })).then(r => r.json());
-    assert.deepEqual(unconfigured.active, { kind: 'google', model: 'nmt', configured: false });
+    const unreachable = await fetch(`${base}/api/settings/provider/test`, json('POST', { kind: 'compatible', compatible: { baseUrl: 'http://127.0.0.1:9/v1', model: 'none' } })).then(r => r.json());
+    assert.equal(unreachable.ok, false); assert.match(unreachable.error, /Cannot reach compatible/);
+    assert.deepEqual(await fetch(`${base}/api/settings/provider/models`, json('POST', { kind: 'compatible', compatible: { baseUrl: 'http://127.0.0.1:9/v1' } })).then(r => r.json()), { models: [] });
+    const unconfigured = await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'compatible' })).then(r => r.json());
+    assert.deepEqual(unconfigured.active, { kind: 'compatible', model: '', configured: false });
   } finally { api.close(); await closeAll(server); await rm(dataDir, { recursive: true, force: true }); }
 });
 
@@ -130,7 +130,6 @@ test('the quick switch changes between set-up services and listed models, from t
     const choices = await fetch(`${base}/api/settings/services`, { headers: extension }).then(r => r.json());
     assert.deepEqual(choices.active, { kind: 'compatible', model: 'model-a', configured: true });
     assert.deepEqual(choices.models, ['model-a', 'model-b']);
-    assert.deepEqual(choices.services.find((item: { kind: string }) => item.kind === 'google'), { kind: 'google', model: '', configured: false });
     assert.equal(choices.services.find((item: { kind: string }) => item.kind === 'microsoft-free').configured, true);
     assert.equal(choices.services.some((item: { kind: string }) => item.kind === 'google-free'), false);
     assert.doesNotMatch(JSON.stringify(choices), /test-key/);
@@ -150,7 +149,7 @@ test('the quick switch changes between set-up services and listed models, from t
     assert.equal(saved.provider.compatible.hasApiKey, true);
 
     // A model the service does not list, a service that is not set up, or any other field is refused.
-    for (const body of [{ kind: 'compatible', model: 'elsewhere' }, { kind: 'google' }, { kind: 'compatible', compatible: { baseUrl: 'http://127.0.0.1:9/v1' } }]) {
+    for (const body of [{ kind: 'compatible', model: 'elsewhere' }, { kind: 'compatible:missing' }, { kind: 'compatible', compatible: { baseUrl: 'http://127.0.0.1:9/v1' } }]) {
       assert.equal((await fetch(`${base}/api/settings/provider/active`, json('PUT', body, extension))).status, 400, JSON.stringify(body));
     }
     assert.equal((await fetch(`${base}/api/settings`).then(r => r.json())).active.model, 'model-b');
@@ -170,16 +169,17 @@ test('websites never use a CLI: they keep the last other service while documents
   const health = () => fetch(`${base}/api/health`).then(r => r.json()) as Promise<{ provider: { kind: string }; website: { kind: string } }>;
   const kinds = async () => { const value = await health(); return [value.provider.kind, value.website.kind]; };
   const services = (headers = {}) => fetch(`${base}/api/settings/services`, { headers }).then(r => r.json()) as Promise<{ active: { kind: string }; services: Array<{ kind: string }> }>;
+  const service = await fakeService('W:');
   try {
-    await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'ollama' }));
-    assert.deepEqual(await kinds(), ['ollama', 'ollama'], 'a service that suits websites serves both');
+    await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'compatible', compatible: { baseUrl: service.baseUrl, model: 'model-a' } }));
+    assert.deepEqual(await kinds(), ['compatible', 'compatible'], 'a service that suits websites serves both');
     await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'codex' }));
-    assert.deepEqual(await kinds(), ['codex', 'ollama'], 'choosing a CLI changes documents only');
+    assert.deepEqual(await kinds(), ['codex', 'compatible'], 'choosing a CLI changes documents only');
 
     // The extension sees no CLI and cannot choose one; the app still lists both.
     const forExtension = await services(extension);
-    assert.equal(forExtension.active.kind, 'ollama');
-    assert.deepEqual(forExtension.services.map(item => item.kind), ['microsoft-free', 'google', 'ollama', 'compatible']);
+    assert.equal(forExtension.active.kind, 'compatible');
+    assert.deepEqual(forExtension.services.map(item => item.kind), ['microsoft-free', 'compatible']);
     assert.ok((await services()).services.some(item => item.kind === 'antigravity'));
     assert.equal((await services()).active.kind, 'codex');
     for (const body of [{ kind: 'antigravity' }, { kind: 'codex', for: 'website' }]) {
@@ -205,14 +205,93 @@ test('websites never use a CLI: they keep the last other service while documents
 
     // The extension changes only websites while documents use a CLI; the app's own choice of
     // a service that suits websites serves both again.
-    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'ollama' }, extension));
-    assert.deepEqual(await kinds(), ['antigravity', 'ollama']);
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' }, extension));
+    assert.deepEqual(await kinds(), ['antigravity', 'compatible']);
     await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'microsoft-free' }));
     assert.deepEqual(await kinds(), ['microsoft-free', 'microsoft-free']);
-    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'ollama' }, extension));
-    assert.deepEqual(await kinds(), ['ollama', 'ollama'], 'with no CLI in use, a choice in the extension applies to both');
+    await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' }, extension));
+    assert.deepEqual(await kinds(), ['compatible', 'compatible'], 'with no CLI in use, a choice in the extension applies to both');
   } finally {
-    api.close(); await closeAll(server);
+    api.close(); await closeAll(server, service.server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('OpenAI-compatible API counts as not configured until a server URL and model are saved', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-compatible-setup-`);
+  const service = await fakeService('C:');
+  const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'microsoft-free' } });
+  const { server, base } = await listen(api.app);
+  const extension = { Origin: `chrome-extension://${'a'.repeat(32)}` };
+  const listed = async () => {
+    const choices = await fetch(`${base}/api/settings/services`, { headers: extension }).then(r => r.json()) as { services: Array<{ kind: string; model: string; configured: boolean }> };
+    return choices.services.find(item => item.kind === 'compatible');
+  };
+  try {
+    assert.deepEqual(await listed(), { kind: 'compatible', model: '', configured: false });
+    const refused = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' }, extension));
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json()).error, /Set up this service/);
+
+    await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'microsoft-free', compatible: { baseUrl: service.baseUrl, model: 'model-a' } }));
+    assert.deepEqual(await listed(), { kind: 'compatible', model: 'model-a', configured: true });
+    const chosen = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' }, extension)).then(r => r.json());
+    assert.deepEqual(chosen.active, { kind: 'compatible', model: 'model-a', configured: true });
+  } finally {
+    api.close(); await closeAll(server, service.server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('multiple named OpenAI-compatible APIs can be saved, switched independently, persisted and deleted', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-multi-api-test-`);
+  const first = await fakeService('D:'), second = await fakeService('O:');
+  const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'microsoft-free' } });
+  const { server, base } = await listen(api.app);
+  const extension = { Origin: `chrome-extension://${'a'.repeat(32)}` };
+  const translate = () => fetch(`${base}/api/translate`, json('POST', { segments: [{ id: 's', text: 'Hello' }], targetLanguage: 'fr' })).then(r => r.json());
+  try {
+    await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'compatible', compatible: { name: 'DeepSeek', baseUrl: first.baseUrl, model: 'model-a', apiKey: 'key-deepseek' } }));
+    const added = await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'compatible:api-2', compatible: { name: 'OpenAI', baseUrl: second.baseUrl, model: 'model-b', apiKey: 'key-openai' } })).then(r => r.json());
+    assert.deepEqual(added.active, { kind: 'compatible:api-2', name: 'OpenAI', model: 'model-b', configured: true });
+    assert.equal(added.provider.apis.length, 2);
+    assert.equal(JSON.stringify(added).includes('key-'), false);
+
+    const choices = await fetch(`${base}/api/settings/services`, { headers: extension }).then(r => r.json());
+    assert.deepEqual(choices.active, { kind: 'compatible:api-2', name: 'OpenAI', model: 'model-b', configured: true });
+    assert.deepEqual(
+      choices.services.filter((item: { kind: string }) => item.kind.startsWith('compatible')),
+      [
+        { kind: 'compatible', name: 'DeepSeek', model: 'model-a', configured: true },
+        { kind: 'compatible:api-2', name: 'OpenAI', model: 'model-b', configured: true },
+      ],
+    );
+    assert.equal((await translate()).results[0].text, 'O:Hello');
+    assert.ok(second.authorizations.length > 0 && second.authorizations.every(value => value === 'Bearer key-openai'));
+
+    // Quick-switching from the extension selects the first saved API without leaking keys.
+    const switched = await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible' }, extension)).then(r => r.json());
+    assert.deepEqual(switched.active, { kind: 'compatible', name: 'DeepSeek', model: 'model-a', configured: true });
+    assert.equal((await translate()).results[0].text, 'D:Hello');
+    assert.ok(first.authorizations.length > 0 && first.authorizations.every(value => value === 'Bearer key-deepseek'));
+
+    // Unknown custom API IDs cannot be activated from the extension, nor deleted from it.
+    assert.equal((await fetch(`${base}/api/settings/provider/active`, json('PUT', { kind: 'compatible:missing' }, extension))).status, 400);
+    assert.equal((await fetch(`${base}/api/settings/apis/api-2`, { method: 'DELETE', headers: extension })).status, 403);
+
+    // Persists across restart, and deleting the active API falls back cleanly.
+    const restarted = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'microsoft-free' } });
+    const again = await listen(restarted.app);
+    try {
+      const loaded = await fetch(`${again.base}/api/settings`).then(r => r.json());
+      assert.equal(loaded.provider.apis.length, 2);
+      assert.equal(loaded.active.name, 'DeepSeek');
+      const afterDelete = await fetch(`${again.base}/api/settings/apis/default`, { method: 'DELETE' }).then(r => r.json());
+      assert.equal(afterDelete.provider.apis.length, 1);
+      assert.deepEqual(afterDelete.active, { kind: 'compatible:api-2', name: 'OpenAI', model: 'model-b', configured: true });
+    } finally { restarted.close(); await closeAll(again.server); }
+  } finally {
+    api.close(); await closeAll(server, first.server, second.server);
     await rm(dataDir, { recursive: true, force: true });
   }
 });

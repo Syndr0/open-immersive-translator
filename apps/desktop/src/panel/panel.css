@@ -69,7 +69,8 @@ h1 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; te
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
 .menu-heading { padding: 6px 10px 2px 34px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px 7px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left; }
-.menu-item:hover, .menu-item:focus-visible { background: var(--hover); outline: none; }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--hover); outline: none; }
+.menu-item:disabled { opacity: .5; }
 .menu-check { display: inline-flex; width: 16px; }
 .menu-check svg { width: 16px; height: 16px; }
 .menu-label { display: flex; flex-direction: column; min-width: 0; }

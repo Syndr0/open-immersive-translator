@@ -32,10 +32,10 @@ const jobLabel = (job: Job, t: Strings) => `${job.name}  ${jobStatusText(job, t)
 /** The menu under the menu-bar icon, built from plain state so it can be tested without Electron. */
 export function trayMenu(state: MenuState, actions: MenuActions): MenuItemConstructorOptions[] {
   const t = state.strings;
-  const name = (kind: string) => t.services[kind] ?? kind;
+  const name = (service: { kind: string; name?: string }) => service.name || t.services[service.kind] || (service.kind.startsWith('compatible:') ? t.services.compatible : service.kind);
   const active = state.choices?.active;
   const status: MenuItemConstructorOptions = state.ready && active
-    ? { label: `${name(active.kind)}${active.model ? `  ${active.model}` : ''}`, enabled: false }
+    ? { label: `${name(active)}${active.model ? `  ${active.model}` : ''}`, enabled: false }
     : { label: state.starting ? t.starting : t.offline, enabled: false };
 
   const items: MenuItemConstructorOptions[] = [
@@ -60,9 +60,10 @@ export function trayMenu(state: MenuState, actions: MenuActions): MenuItemConstr
     { label: t.translateInto, submenu: LANGUAGES.map(([code, label]) => ({ label, type: 'radio' as const, checked: state.targetLanguage === code, click: () => actions.setLanguage(code) })) },
     {
       label: t.service, enabled: !!state.choices,
-      submenu: (state.choices?.services ?? []).filter(service => service.configured).map(service => ({
-        label: name(service.kind), sublabel: service.model || undefined, type: 'radio' as const,
-        checked: active?.kind === service.kind, click: () => { if (active?.kind !== service.kind) actions.chooseService(service.kind); },
+      submenu: (state.choices?.services ?? []).map(service => ({
+        label: name(service), sublabel: (service.configured ? service.model : t.notConfigured) || undefined, type: 'radio' as const,
+        enabled: service.configured, checked: active?.kind === service.kind,
+        click: () => { if (active?.kind !== service.kind) actions.chooseService(service.kind); },
       })),
     },
     {

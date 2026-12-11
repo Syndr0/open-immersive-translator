@@ -11,7 +11,8 @@ export interface PopoverState {
   /** Shown instead of the service while it starts or is unreachable. */
   status: string;
   service?: { kind: string; name: string; model: string };
-  services: Array<{ kind: string; name: string; model: string; active: boolean }>;
+  /** Every service; `detail` is the model, or "not configured" for one that is not `available`. */
+  services: Array<{ kind: string; name: string; detail: string; active: boolean; available: boolean }>;
   models: Array<{ name: string; active: boolean }>;
   targetLanguage: string;
   languages: Array<{ code: string; label: string }>;
@@ -20,7 +21,7 @@ export interface PopoverState {
 
 export function popoverState(state: MenuState): PopoverState {
   const t = state.strings;
-  const name = (kind: string) => t.services[kind] ?? kind;
+  const name = (service: { kind: string; name?: string }) => service.name || t.services[service.kind] || (service.kind.startsWith('compatible:') ? t.services.compatible : service.kind);
   const active = state.choices?.active;
   return {
     labels: {
@@ -30,9 +31,11 @@ export function popoverState(state: MenuState): PopoverState {
     },
     ready: state.ready,
     status: state.ready ? '' : state.starting ? t.starting : t.offline,
-    ...(state.ready && active ? { service: { kind: active.kind, name: name(active.kind), model: active.model ?? '' } } : {}),
-    services: (state.choices?.services ?? []).filter(service => service.configured)
-      .map(service => ({ kind: service.kind, name: name(service.kind), model: service.model, active: active?.kind === service.kind })),
+    ...(state.ready && active ? { service: { kind: active.kind, name: name(active), model: active.model ?? '' } } : {}),
+    services: (state.choices?.services ?? []).map(service => ({
+      kind: service.kind, name: name(service), detail: service.configured ? service.model : t.notConfigured,
+      active: active?.kind === service.kind, available: service.configured,
+    })),
     models: state.choices && state.choices.models.length > 1 ? state.choices.models.map(model => ({ name: model, active: active?.model === model })) : [],
     targetLanguage: state.targetLanguage,
     languages: LANGUAGES.map(([code, label]) => ({ code, label })),

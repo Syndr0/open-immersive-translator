@@ -9,7 +9,7 @@ function area(initial: Record<string, unknown> = {}) {
 
 test('an answering server is ready or needs a provider, whatever was seen before', () => {
   for (const seen of [true, false]) {
-    assert.equal(serviceState({ ok: true, provider: { configured: true, kind: 'ollama' } }, seen), 'ready');
+    assert.equal(serviceState({ ok: true, provider: { configured: true, kind: 'compatible' } }, seen), 'ready');
     assert.equal(serviceState({ ok: true, provider: { configured: false } }, seen), 'needs-provider');
     assert.equal(serviceState({ ok: true }, seen), 'needs-provider');
     assert.equal(serviceState({ ok: false, provider: { configured: true } }, seen), 'needs-provider');

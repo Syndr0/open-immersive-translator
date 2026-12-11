@@ -10,7 +10,7 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 - **Interface:** switch between Chinese and English with the **中 / EN** control. Your choice is saved separately from the document translation language.
 - **Agent help:** attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
 - **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
-- **Providers:** free Microsoft Translator without a key, Google Cloud Translation, local Ollama, an installed Codex or Antigravity CLI, or a compatible chat-completion endpoint. Provider credentials stay in the backend environment.
+- **Providers:** free Microsoft Translator without a key, an installed Codex or Antigravity CLI, or DeepSeek and multiple OpenAI-compatible chat-completion endpoints. Provider credentials stay in the backend environment.
 - **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
 - **Papers:** with the [MinerU parser](../workers/mineru/README.md), PDFs keep inline and display math as LaTeX (rendered with KaTeX), tables (each cell translated beside its source), figures, captions, footnotes and references. Docling is a lighter alternative and the fallback. The built-in parser needs no Python: it recovers headings, lists, captions and references from the text layer, but not math, figures or table grids.
 
@@ -22,7 +22,7 @@ Attach your file to the agent and ask: **“Use Open Immersive Translator to tra
 
 ## Quick start
 
-Requirements: Node.js **22.22.2+**, npm, and access to a translation provider. A local language model is optional.
+Requirements: Node.js **22.13+**, npm, and access to a translation provider.
 
 ```sh
 git clone https://github.com/Syndr0/open-immersive-translator.git
@@ -37,18 +37,16 @@ The example configuration selects Microsoft Translator's free service. Source te
 npm run dev
 ```
 
-For offline translation, set `TRANSLATION_PROVIDER=ollama`, install [Ollama](https://ollama.com/) and run `ollama pull qwen3.5:2b` before starting the app. A 7B or larger model is not required. For a smaller download, try `ollama pull qwen3.5:0.8b` and set `OLLAMA_MODEL=qwen3.5:0.8b` in `.env`. Available memory, context length and hardware affect speed and memory use. Smaller models can make more translation or structured-output errors, especially with technical documents. These are setup options, not benchmarked translation-quality recommendations. [Qwen3.5 model catalog](https://ollama.com/library/qwen3.5).
-
 Open **http://127.0.0.1:5173** for the document workspace. The API listens on **http://127.0.0.1:8787**. Choose a target language, import a file and select Translate. Your selected provider must be available for actual translation; there is no silent mock fallback.
 
 ### Choose the translation service in the app
 
-Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Microsoft Translator (free), Google Cloud Translation, Ollama, an OpenAI-compatible API, Codex or Antigravity, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
+Select the service name at the bottom of the sidebar, then **Translation settings**, to open **Translation service**. Pick Microsoft Translator (free), an OpenAI-compatible API (with a one-click **DeepSeek** preset and **Add API** to save multiple named endpoints), Codex or Antigravity, fill in its address, model or API key, select **Test** to translate one sentence, then **Save**. The change applies to new translations at once; no restart or file editing is needed.
 
-- The same menu, and the service line in the extension popup, switch at once between services that are already set up and between the models the current service lists. They cannot change a server address or key; that stays in **Translation settings**.
+- The same menu, and the service line in the extension popup, switch at once between services that are already set up and between the models the current service lists. Services that are not set up are listed as **Not configured** and cannot be chosen there. They cannot change a server address or key; that stays in **Translation settings**.
 - A choice saved in the app is stored in `settings.json` in the data folder and takes precedence over `.env`. The `.env` values below remain the defaults until something is saved.
 - API keys are sent only to the local server and are never returned to the page. Changing an OpenAI-compatible server address clears its saved key, so a key is never sent to a server it was not entered for.
-- Ollama and OpenAI-compatible services suggest their installed models in the Model field.
+- OpenAI-compatible services automatically fetch and list their available models after you enter the server URL and API key.
 
 For a single-server build:
 
@@ -89,7 +87,7 @@ Then set these backend values and restart the API:
 ```dotenv
 TRANSLATION_PROVIDER=codex
 CODEX_CLI_PATH=codex
-CODEX_MODEL=gpt-6.1-sol
+CODEX_MODEL=gpt-6.1-terra
 ```
 
 Use an absolute `CODEX_CLI_PATH`, such as `/opt/homebrew/bin/codex`, if the desktop app cannot find `codex` on its PATH. Point it at the standalone CLI, not at a copy of Codex bundled inside another app, which can be a prerelease build. The adapter uses the official CLI's saved authentication without reading or copying tokens. Each bounded translation runs in an isolated temporary directory with command/browser tools disabled, read-only sandboxing, no inherited user configuration, and a structured JSON output schema. A translation brief replaces Codex's built-in coding-agent instructions, and the request carries no tools, so a batch costs about half the input tokens of a default `codex exec` run. No separate API key or model download is needed. Account limits and model availability still apply; this is not unlimited free inference. [Official non-interactive Codex documentation](https://developers.openai.com/codex/noninteractive).
@@ -111,26 +109,15 @@ ANTIGRAVITY_MODEL=gemini-4-hydrogen-low
 
 Each batch of up to 20 paragraphs is one `agy -p` call in a temporary workspace that holds only a tool-free translation agent (`tools: []`). That agent replaces the CLI's default agent instructions and tools (about 10k tokens per call) with a compact translation brief, so a call runs in one turn with minimal overhead and zero thinking tokens. Up to eight calls run at once (`TRANSLATION_CONCURRENCY` changes it). The conversation the CLI saves for each call is deleted afterwards asynchronously. API keys in the backend environment are not passed to it. Print mode takes its prompt only as a command-line argument, so the batch text is briefly visible to other processes of the same user.
 
-### Use Google Translate without a local model
+### Use DeepSeek or another OpenAI-compatible API
 
-Use [Google Cloud Translation Basic](https://docs.cloud.google.com/translate/docs/setup): select a Cloud project, enable billing and the Cloud Translation API, then create an API key. Restrict the key to the Cloud Translation API. Set these values in your server's `.env` and restart the backend:
-
-```dotenv
-TRANSLATION_PROVIDER=google
-GOOGLE_TRANSLATE_API_KEY=your-api-key
-```
-
-Google translates extracted website paragraphs and document blocks using its hosted NMT service. No Ollama installation or local model is needed. This uses the official Cloud API, which has its own [usage pricing](https://cloud.google.com/translate/pricing); a consumer Google Translate account is not an API credential. The key stays on the backend. Source text is sent to Google when you translate. PDF recognition and reflowed export still use this project's document pipeline.
-
-### Use a compatible model API
-
-Set these values in `.env`, then restart the backend:
+You can configure this directly in the reader's **Translation settings** (click the **DeepSeek** preset and paste your API key), or set these values in `.env` and restart the backend:
 
 ```dotenv
 TRANSLATION_PROVIDER=compatible
-COMPATIBLE_BASE_URL=http://127.0.0.1:1234/v1
-COMPATIBLE_MODEL=your-model
-COMPATIBLE_API_KEY=
+COMPATIBLE_BASE_URL=https://api.deepseek.com/v1
+COMPATIBLE_MODEL=deepseek-flash
+COMPATIBLE_API_KEY=your-api-key
 ```
 
 The compatible adapter sends chat-completion requests and expects JSON containing identified translations. Configure a model that can reliably follow structured instructions. The API key is optional for local servers and required when your chosen provider requires one. Only send documents/page text to a provider you intend to use.
@@ -166,7 +153,7 @@ npx playwright install chromium
 npm run test:e2e               # browser workflow with an explicit test provider
 ```
 
-Tests use an explicitly selected deterministic demo/fake provider. Demo output is labeled and is not evidence of machine-translation quality. The example configuration selects `microsoft-free`; with no provider setting, the code falls back to Ollama. Review real translations with your selected provider before relying on them.
+Tests use an explicitly selected deterministic demo/fake provider. Demo output is labeled and is not evidence of machine-translation quality. With no provider setting, the code defaults to Microsoft Translator (`microsoft-free`). Review real translations with your selected provider before relying on them.
 
 ```text
 apps/reader       React document workspace

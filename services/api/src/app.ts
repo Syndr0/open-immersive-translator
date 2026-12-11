@@ -18,7 +18,7 @@ import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
 import { inferAssetWidthPt } from './image-size.ts';
 import katex from 'katex';
-import { CLI_KINDS, PROVIDER_KINDS, SettingsFile, forWebsites, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
+import { CLI_KINDS, PROVIDER_KINDS, SettingsFile, compatibleKind, currentKind, forWebsites, isCompatibleKind, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, removeCompatibleApi, serviceDisplayName, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
 const language = z.string().trim().min(2).max(60).regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/, 'Use a language tag such as en, zh-Hans or auto');
 const requestSchema = z.object({
@@ -62,31 +62,41 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     catch { saved = undefined; }
   }
   let broker = new TranslationBroker(provider, store);
+  const providerSettings = (): ProviderSettings => saved ?? settingsFromEnv(env);
+  let activeKind = saved?.kind ?? provider.kind;
+  let activeWebsiteKind = forWebsites(activeKind) ? activeKind : (saved?.websiteKind ?? 'microsoft-free');
   // Websites never go to a CLI: they share the documents' service when it suits them,
   // and otherwise use the last other service chosen. Hosted OpenAI-compatible services
   // (such as DeepSeek) get the lean streaming website mode to minimize tokens and latency.
-  const websiteProviderFor = (documents: Provider): Provider => {
-    if (options.provider && documents === options.provider) return documents;
-    const settings = saved ?? settingsFromEnv(env);
-    if (forWebsites(documents.kind)) {
-      if (documents.kind !== 'compatible') return documents;
-      try { return providerFromEnv(settingsToEnv(settings, env, 'compatible'), { mode: 'website' }); }
-      catch { return documents; }
+  const websiteProviderFor = (documents: Provider, docKind: string): { provider: Provider; kind: string } => {
+    if (options.provider && documents === options.provider) return { provider: documents, kind: docKind };
+    const settings = providerSettings();
+    if (forWebsites(docKind)) {
+      if (!isCompatibleKind(docKind)) return { provider: documents, kind: docKind };
+      try { return { provider: providerFromEnv(settingsToEnv(settings, env, docKind), { mode: 'website' }), kind: docKind }; }
+      catch { return { provider: documents, kind: docKind }; }
     }
-    try { return providerFromEnv(settingsToEnv(settings, env, settings.websiteKind), { mode: 'website' }); }
-    catch { return providerFromEnv({ ...env, TRANSLATION_PROVIDER: 'microsoft-free' }); }
+    try { return { provider: providerFromEnv(settingsToEnv(settings, env, settings.websiteKind), { mode: 'website' }), kind: settings.websiteKind }; }
+    catch { return { provider: providerFromEnv({ ...env, TRANSLATION_PROVIDER: 'microsoft-free' }), kind: 'microsoft-free' }; }
   };
-  let websiteProvider = websiteProviderFor(provider);
+  let websiteResolved = websiteProviderFor(provider, activeKind);
+  let websiteProvider = websiteResolved.provider;
+  activeWebsiteKind = websiteResolved.kind;
   let websiteBroker = websiteProvider === provider ? broker : new TranslationBroker(websiteProvider, store);
-  const useProvider = (next: Provider) => {
+  const useProvider = (next: Provider, docKind: string) => {
     provider = next; broker = new TranslationBroker(provider, store);
-    websiteProvider = websiteProviderFor(provider);
+    activeKind = docKind;
+    websiteResolved = websiteProviderFor(provider, docKind);
+    websiteProvider = websiteResolved.provider;
+    activeWebsiteKind = websiteResolved.kind;
     websiteBroker = websiteProvider === provider ? broker : new TranslationBroker(websiteProvider, store);
   };
-  const describe = (value: Provider) => ({ kind: value.kind, model: value.model, configured: value.configured });
-  const providerSettings = (): ProviderSettings => saved ?? settingsFromEnv(env);
+  const describe = (value: Provider, kind: string) => {
+    const name = serviceDisplayName(providerSettings(), kind);
+    return { kind, ...(name ? { name } : {}), model: value.model, configured: value.configured };
+  };
   const settingsView = () => ({
-    active: describe(provider), website: describe(websiteProvider),
+    active: describe(provider, activeKind), website: describe(websiteProvider, activeWebsiteKind),
     source: saved ? 'saved' : 'environment', provider: publicProviderSettings(providerSettings()),
   });
   const jobs = new Map<string, TranslationJob>();
@@ -128,7 +138,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     return true;
   }
 
-  app.get('/api/health', (_request, response) => response.json({ ok: true, version, provider: describe(provider), website: describe(websiteProvider) }));
+  app.get('/api/health', (_request, response) => response.json({ ok: true, version, provider: describe(provider, activeKind), website: describe(websiteProvider, activeWebsiteKind) }));
   // Settings can redirect where text and API keys are sent, so only the app's own
   // pages and local tools may change them; browser extensions may not.
   const appOnly: express.RequestHandler = (request, response, next) => {
@@ -136,28 +146,44 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     next();
   };
   const candidateProvider = (input: unknown) => {
-    const settings = mergeProviderSettings(providerSettings(), providerInput.parse(input));
+    const parsed = providerInput.parse(input);
+    let settings: ProviderSettings;
+    try { settings = mergeProviderSettings(providerSettings(), parsed); }
+    catch (error) { throw new ClientError(error instanceof Error ? error.message : 'Invalid provider settings'); }
     try { return { settings, provider: providerFromEnv(settingsToEnv(settings, env)) }; }
     catch (error) { throw new ClientError(error instanceof Error ? error.message : 'Invalid provider settings'); }
   };
   const adoptSettings = async (next: { settings: ProviderSettings; provider: Provider }) => {
     await settingsFile.save(next.settings);
-    saved = next.settings; useProvider(next.provider);
+    saved = next.settings; useProvider(next.provider, next.settings.kind);
   };
-  const isConfigured = (settings: ProviderSettings) => { try { return providerFromEnv(settingsToEnv(settings, env)).configured; } catch { return false; } };
-  const modelsOf = (settings: ProviderSettings) => listModels(settings, AbortSignal.timeout(6_000)).catch(() => [] as string[]);
-  // The services and models a quick switch offers: every service that is set up, and the
+  const isConfigured = (settings: ProviderSettings, kind = settings.kind) => { try { return providerFromEnv(settingsToEnv(settings, env, kind)).configured; } catch { return false; } };
+  const modelsOf = (settings: ProviderSettings, kind = settings.kind) => listModels(settings, AbortSignal.timeout(6_000), kind).catch(() => [] as string[]);
+  // The services and models a quick switch offers: every built-in service plus each saved
+  // OpenAI-compatible API (or one unconfigured placeholder when none are saved), and the
   // models the active one lists. Read-only and without keys, so the extension may ask too.
-  // For websites (the extension) the list leaves out the CLIs.
   const serviceChoices = async (website: boolean) => {
     const current = providerSettings();
     const active = website ? websiteProvider : provider;
-    const listed = { ...current, kind: active.kind };
-    const models = await modelsOf(listed);
-    const model = modelOf(current, active.kind);
+    const currentKindValue = website ? activeWebsiteKind : activeKind;
+    const kinds: string[] = [];
+    for (const kind of PROVIDER_KINDS) {
+      if (website && !forWebsites(kind)) continue;
+      if (kind === 'compatible') {
+        if (current.apis.length) kinds.push(...current.apis.map(api => compatibleKind(api.id)));
+        else kinds.push('compatible');
+      } else {
+        kinds.push(kind);
+      }
+    }
+    const models = await modelsOf(current, currentKindValue);
+    const model = modelOf(current, currentKindValue);
     return {
-      active: describe(active),
-      services: PROVIDER_KINDS.filter(kind => !website || forWebsites(kind)).map(kind => ({ kind, model: modelOf(current, kind), configured: isConfigured({ ...current, kind }) })),
+      active: describe(active, currentKindValue),
+      services: kinds.map(kind => {
+        const name = serviceDisplayName(current, kind);
+        return { kind, ...(name ? { name } : {}), model: modelOf(current, kind), configured: isConfigured(current, kind) };
+      }),
       models: model && !models.includes(model) && models.length ? [model, ...models] : models,
     };
   };
@@ -165,12 +191,18 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.get('/api/settings', (_request, response) => response.json(settingsView()));
   app.get('/api/settings/services', async (request, response) => response.json(await serviceChoices(forWebsite(request))));
   app.put('/api/settings/provider/active', async (request, response) => {
-    const { kind, model, for: scope } = serviceSwitch.parse(request.body);
+    const parsedSwitch = serviceSwitch.parse(request.body);
+    const kind = currentKind(parsedSwitch.kind)!;
+    const { model, for: scope } = parsedSwitch;
     const website = scope === 'website' || forWebsite(request);
     if (website && !forWebsites(kind)) throw new ClientError('The Codex and Antigravity CLIs translate documents, not websites. Choose another service for websites.');
     const current = providerSettings();
-    if (model !== undefined && model !== modelOf(current, kind) && !(await modelsOf({ ...current, kind })).includes(model)) throw new ClientError('Choose one of the models this service lists, or set the model in Translation settings.');
-    const next = candidateProvider(model === undefined || !['ollama', 'compatible', 'codex', 'antigravity'].includes(kind) ? { kind } : { kind, [kind]: { model } });
+    if (model !== undefined && model !== modelOf(current, kind) && !(await modelsOf(current, kind)).includes(model)) throw new ClientError('Choose one of the models this service lists, or set the model in Translation settings.');
+    const patch = model === undefined ? { kind }
+      : isCompatibleKind(kind) ? { kind, compatible: { model } }
+      : ['codex', 'antigravity'].includes(kind) ? { kind, [kind]: { model } }
+      : { kind };
+    const next = candidateProvider(patch);
     if (!next.provider.configured) throw new ClientError('Set up this service in Translation settings first.');
     // Choosing a website service while documents use a CLI leaves the documents' CLI as it is.
     if (website && !forWebsites(current.kind)) {
@@ -183,10 +215,17 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     await adoptSettings(candidateProvider(request.body));
     response.json(settingsView());
   });
+  app.delete('/api/settings/apis/:id', appOnly, async (request, response) => {
+    const id = String(request.params.id ?? '');
+    const nextSettings = removeCompatibleApi(providerSettings(), id);
+    if (!nextSettings) throw new ClientError('API configuration not found', 404);
+    await adoptSettings({ settings: nextSettings, provider: providerFromEnv(settingsToEnv(nextSettings, env)) });
+    response.json(settingsView());
+  });
   app.delete('/api/settings/provider', appOnly, async (_request, response) => {
     const next = providerFromEnv(env);
     await settingsFile.save(undefined);
-    saved = undefined; useProvider(next);
+    saved = undefined; useProvider(next, next.kind);
     response.json(settingsView());
   });
   // Tries unsaved choices with one real sentence, so mistakes surface before saving.

@@ -46,7 +46,7 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
   const titleIndex = blocks.findIndex((block, index) => index <= 2 && block.type === 'heading' && (block.page === undefined || block.page === 1) && block.text.trim().length > 0);
   if (titleIndex < 0) return roles;
   const titlePage = blocks[titleIndex]!.page;
-  const limit = Math.min(blocks.length - 1, titleIndex + 8);
+  const limit = Math.min(blocks.length - 1, titleIndex + 20);
   let abstractIndex = -1;
   let abstractIsHeading = false;
   for (let i = titleIndex + 1; i <= limit; i++) {
