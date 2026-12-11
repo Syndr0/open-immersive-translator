@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openSettings } from './settings';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -34,6 +35,7 @@ test('services are listed in both interface languages with the active one select
   await expect(key).toHaveAttribute('placeholder', 'Saved. Leave blank to keep it.');
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
 
+  await openSettings(page);
   await page.getByTestId('ui-language').click();
   await expect(page.locator('.provider-card')).toContainText('Google 云翻译');
   await page.locator('.provider-card').click();
@@ -82,6 +84,7 @@ test('the free Microsoft service explains itself next to a configured Codex serv
   await expect(dialog.locator('.field')).toHaveCount(0);
 
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await openSettings(page);
   await page.getByTestId('ui-language').click();
   await expect(page.locator('.provider-card')).toContainText('Codex CLI');
   await page.locator('.provider-card').click();

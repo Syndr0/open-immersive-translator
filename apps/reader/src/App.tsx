@@ -9,35 +9,39 @@ import {
   request, wait, writeRecentIds,
 } from './api';
 import { BrandMark } from './brand-mark';
-import { ThemeGlyph, useTheme } from './theme';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
 import { Menu } from './menu';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
+import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { type Mode, ReadingBlock } from './reading-block';
 import { isTranslatable } from '@oit/core/document';
-
-const LANGUAGES = [
-  ['zh-Hans', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'],
-  ['ko', '한국어'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'],
-  ['pt', 'Português'], ['it', 'Italiano'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
-] as const;
 
 const languageName = (value: string) => LANGUAGES.find(([code]) => code === value)?.[1] ?? value;
 const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running'].includes(job.status);
 const summarize = ({ id, name, format, pageCount, blocks, createdAt }: ReadingDocument): DocumentSummary => ({ id, name, format, pageCount, blockCount: blocks.length, createdAt });
 const documentPath = (id: string, language: string) => `/api/documents/${encodeURIComponent(id)}?targetLanguage=${encodeURIComponent(language)}`;
 const SIDEBAR_KEY = 'oit.sidebar-collapsed.v1';
+const TARGET_KEY = 'oit.target-language.v1';
+/** A link's language wins; otherwise the one last chosen in Settings. */
+function initialReaderLink() {
+  const link = readReaderLink(window.location.search);
+  if (new URLSearchParams(window.location.search).has('targetLanguage')) return link;
+  try {
+    const saved = localStorage.getItem(TARGET_KEY);
+    if (saved && LANGUAGES.some(([code]) => code === saved)) return { ...link, targetLanguage: saved };
+  } catch { /* Falls back to the default language. */ }
+  return link;
+}
 const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; } };
 /** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
 const NARROW = '(max-width: 1000px)';
 
 function ReaderApp() {
-  const { locale, setLocale, t } = useI18n();
-  const { theme, toggle: toggleTheme } = useTheme();
-  const [initialLink] = useState(() => readReaderLink(window.location.search));
+  const { t } = useI18n();
+  const [initialLink] = useState(initialReaderLink);
   const [health, setHealth] = useState<Health | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [library, setLibrary] = useState<DocumentSummary[]>([]);
@@ -368,6 +372,12 @@ function ReaderApp() {
     finally { setExporting(false); }
   }
 
+  function changeTarget(next: string) {
+    setTarget(next);
+    try { localStorage.setItem(TARGET_KEY, next); } catch { /* Applies until the page reloads. */ }
+    if (document) { setUnits({}); void selectDocument(document.id, next); }
+  }
+
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
   const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
   const totalCount = document?.blocks.filter(isTranslatable).length ?? 0;
@@ -406,7 +416,10 @@ function ReaderApp() {
             </li>
           ))}
         </ul>
-        <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth()} onSettings={openSettings} />
+        <div className="sidebar-footer">
+          <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth()} onSettings={openSettings} />
+          <SettingsMenu target={target} targetLocked={!!busy || running} onTarget={changeTarget} onServiceSettings={openSettings} />
+        </div>
       </aside>
 
       <main className="main-workspace">
@@ -415,10 +428,6 @@ function ReaderApp() {
           {collapsed && <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={20} /></button>}
           {/* The open document's name is the page heading; without one it is the document list. */}
           <h1 title={document?.name}>{document ? document.name : t('documents')}</h1>
-          <div className="topbar-right">
-            <button type="button" role="switch" className="switch" aria-checked={theme === 'dark'} aria-label={t('darkMode')} title={t(theme === 'dark' ? 'toLightMode' : 'toDarkMode')} onClick={toggleTheme}><span className={`switch-knob ${theme === 'dark' ? '' : 'end'}`}><ThemeGlyph dark={theme === 'dark'} /></span></button>
-            <button type="button" role="switch" className="switch" data-testid="ui-language" aria-checked={locale === 'zh'} aria-label={t('chineseInterface')} title={t('switchLanguage')} onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}><span className={`switch-knob ${locale === 'zh' ? '' : 'end'}`} lang={locale === 'zh' ? 'zh-CN' : 'en'}>{locale === 'zh' ? '中' : 'EN'}</span></button>
-          </div>
         </header>
 
         <div className="workspace-content">
@@ -437,13 +446,12 @@ function ReaderApp() {
           ) : document && (
             <section ref={readerCard} className="reader-card">
               <div className="translation-toolbar">
-                <div className="language-group">
-                  <select aria-label={t('targetLanguage')} value={target} disabled={!!busy || running} onChange={(event) => { const next = event.target.value; setTarget(next); setUnits({}); void selectDocument(document.id, next); }}>
-                    {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
-                    {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                  </select>
-                  <Segmented label={t('readingMode')} value={mode} onChange={setMode} options={[['bilingual', t('bilingual')], ['translated', t('translation')], ['source', t('source')]]} />
-                </div>
+                {/* Full screen shows the document alone: its name in place of the reading controls. */}
+                {fullscreen
+                  ? <h2 className="fullscreen-title" title={document.name}>{document.name}</h2>
+                  : <div className="language-group">
+                    <Segmented label={t('readingMode')} value={mode} onChange={setMode} options={[['bilingual', t('bilingual')], ['translated', t('translation')], ['source', t('source')]]} />
+                  </div>}
                 <div className="toolbar-actions">
                   {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original && !originalClosing ? 'selected' : ''}`} aria-pressed={original && !originalClosing} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={toggleOriginal}><Columns2 size={17} /></button>}
                   <Menu className="download-menu" label={t('download')} title={t('download')} disabled={exporting || running || translatedCount === 0} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>

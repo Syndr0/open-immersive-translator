@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openSettings, targetLanguage } from './settings';
 
 test('an agent result link selects the right document and language without changing translations', async ({ page }) => {
   const upload = async (name: string, text: string) => {
@@ -22,12 +23,14 @@ test('an agent result link selects the right document and language without chang
   });
   await page.goto(`/?document=${desired.id}&targetLanguage=es`);
   await expect(page.getByRole('heading', { name: 'agent-result.md', exact: true })).toBeVisible();
-  await expect(page.locator('.language-group select')).toHaveValue('es');
+  await openSettings(page);
+  await expect(targetLanguage(page)).toHaveValue('es');
   await expect(page.locator('.translated-content')).toHaveCount(2);
   const translations = await page.locator('.translated-content').allTextContents();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'agent-result.md', exact: true })).toBeVisible();
-  await expect(page.locator('.language-group select')).toHaveValue('es');
+  await openSettings(page);
+  await expect(targetLanguage(page)).toHaveValue('es');
   await expect(page.locator('.translated-content')).toHaveText(translations);
   expect(translationPosts).toBe(0);
 });

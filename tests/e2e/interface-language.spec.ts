@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test';
+import { openSettings, targetLanguage } from './settings';
 
 test('interface language switches independently and survives a reload', async ({ page }) => {
   await page.goto('/');
-  // One switch, drawn like the day/night switch: its knob shows the current language.
+  // One switch in Settings, drawn like the day/night switch: its knob shows the current language.
+  await openSettings(page);
   const language = page.getByTestId('ui-language');
   const heading = page.locator('.page-heading h1');
 
@@ -22,6 +24,7 @@ test('interface language switches independently and survives a reload', async ({
   await page.reload();
   await expect(heading).toHaveText('文档');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await openSettings(page);
   await expect(language).toBeChecked();
 
   await language.click();
@@ -33,6 +36,8 @@ test('interface language switches independently and survives a reload', async ({
 test('interface language controls stay visible without horizontal overflow on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await openSettings(page);
   const language = page.getByTestId('ui-language');
 
   await expect(language).toBeVisible();
@@ -66,7 +71,8 @@ test('changing interface language preserves document, target, translations and a
   const { document } = await uploadResponse.json() as { document: { id: string } };
   await expect(page.getByRole('heading', { name: 'interface-language-notes.md' })).toBeVisible();
 
-  const target = page.locator('.language-group select');
+  await openSettings(page);
+  const target = targetLanguage(page);
   await target.selectOption('es');
   await expect(target).toHaveValue('es');
   const translate = page.getByRole('button', { name: 'Translate document', exact: true });
@@ -88,6 +94,7 @@ test('changing interface language preserves document, target, translations and a
   const unsaved = 'UNSAVED DRAFT — keep this wording while changing the interface.';
   await draft.fill(unsaved);
 
+  await openSettings(page);
   await page.getByTestId('ui-language').click();
   // The heading is the open document's name in either language; the controls change language.
   await expect(page.getByRole('button', { name: '双语对照', exact: true })).toBeVisible();
@@ -97,6 +104,7 @@ test('changing interface language preserves document, target, translations and a
   await expect(page.locator('.source-content')).toHaveText(originalSource);
   await expect(page.locator('.translated-content')).toHaveCount(3);
 
+  await openSettings(page);
   await page.getByTestId('ui-language').click();
   await expect(page.getByRole('button', { name: 'Bilingual', exact: true })).toBeVisible();
   await expect(draft).toHaveValue(unsaved);

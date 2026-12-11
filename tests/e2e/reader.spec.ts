@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openSettings } from './settings';
 
 test('import, translate, edit, persist and export a bilingual document', async ({ page }) => {
   const errors: string[] = [];
@@ -48,8 +49,12 @@ test('import, translate, edit, persist and export a bilingual document', async (
   // Full screen shows the document alone, and the same button leaves it.
   await page.getByRole('button', { name: 'Full screen', exact: true }).click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains('reader-card') ?? false)).toBe(true);
+  // Its name stands in for the reading controls at the top left.
+  await expect(page.locator('.translation-toolbar .fullscreen-title')).toHaveText('reading-notes.md');
+  await expect(page.getByRole('group', { name: 'Reading mode', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+  await expect(page.getByRole('group', { name: 'Reading mode', exact: true })).toBeVisible();
 
   await page.emulateMedia({ media: 'print' });
   await expect(page.locator('.sidebar')).toBeHidden();
@@ -81,6 +86,7 @@ test('the theme toggle switches between light and dark and remembers the choice'
   const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await page.goto('/');
   expect(await background()).toBe('rgb(255, 255, 255)');
+  await openSettings(page);
   const toggle = page.getByRole('switch', { name: 'Dark mode', exact: true });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
@@ -90,6 +96,7 @@ test('the theme toggle switches between light and dark and remembers the choice'
   await page.reload();
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
   await expect.poll(background).toBe('rgb(0, 0, 0)');
+  await openSettings(page);
   await page.getByRole('switch', { name: 'Dark mode', exact: true }).click();
   await expect.poll(background).toBe('rgb(255, 255, 255)');
 });
@@ -98,6 +105,7 @@ test('without a choice the reader follows the system theme', async ({ page }) =>
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/');
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(0, 0, 0)');
+  await openSettings(page);
   await expect(page.getByRole('switch', { name: 'Dark mode', exact: true })).toBeChecked();
   await page.emulateMedia({ colorScheme: 'light' });
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(255, 255, 255)');
