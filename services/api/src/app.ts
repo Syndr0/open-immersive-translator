@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, glossarySample, isPendingFormula, isTranslatable, protect, restore, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, isPendingFormula, isTranslatable, protect, restore, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
@@ -564,7 +564,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const missing = record.document.blocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
     if (missing.length && request.query.allowPartial !== 'true') { response.status(409).json({ error: `${missing.length} blocks are untranslated. Complete translation or explicitly export with allowPartial=true.` }); return; }
     response.type(format === 'md' ? 'text/markdown' : 'text/html');
-    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${record.document.name}.${selected}.${format}`)}`);
+    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(exportFilename(record.document.name, selected, mode, format))}`);
     response.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");
     // Figures are embedded so the exported file stands alone.
     const images = new Map<string, string>();

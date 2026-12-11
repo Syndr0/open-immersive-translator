@@ -3,7 +3,7 @@ import { LoaderCircle, Pencil } from 'lucide-react';
 import type { DocumentBlock } from './api';
 import { type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { RichText, MathBlock } from './math';
-import { isTranslatable, parseTable } from '@oit/core/document';
+import { type FrontMatterRole, isTranslatable, parseTable } from '@oit/core/document';
 
 export type Mode = 'bilingual' | 'translated' | 'source';
 
@@ -11,9 +11,9 @@ export type Mode = 'bilingual' | 'translated' | 'source';
  * One paragraph, heading, table or formula. Memoized with a stable `onSave`, so a
  * job poll or an edit elsewhere re-renders only the blocks whose props changed.
  */
-export const ReadingBlock = memo(function ReadingBlock({ block, documentId, translation, mode, language, index, editable, onSave }: {
+export const ReadingBlock = memo(function ReadingBlock({ block, documentId, translation, mode, language, index, editable, frontMatter, onSave }: {
   block: DocumentBlock; documentId: string; translation?: string; mode: Mode; language: string; index: number;
-  editable: boolean; onSave: (blockId: string, text: string) => Promise<void>;
+  editable: boolean; frontMatter?: FrontMatterRole; onSave: (blockId: string, text: string) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
@@ -45,7 +45,7 @@ export const ReadingBlock = memo(function ReadingBlock({ block, documentId, tran
     </div> : null}
   </>;
 
-  return <section className={`reading-block block-${block.type} ${translated ? 'has-translation' : ''}`} data-block-id={block.id}>
+  return <section className={`reading-block block-${block.type}${translated ? ' has-translation' : ''}${frontMatter ? ` front-${frontMatter}` : ''}${editing ? ' is-editing' : ''}`} data-block-id={block.id}>
     {block.type === 'list' ? <><span className="list-marker" aria-hidden="true">{block.marker ?? '•'}</span><div className="list-body">{body}</div></> : body}
   </section>;
 });

@@ -36,7 +36,7 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await expect(page.getByRole('menuitem')).toHaveText(['Markdown', 'HTML']);
   await page.getByRole('menuitem', { name: 'HTML', exact: true }).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/reading-notes-zh-Hans\.html$/);
+  expect(download.suggestedFilename()).toMatch(/reading-notes-zh-CN-dual\.html$/);
   const path = await download.path();
   expect(path).toBeTruthy();
   const { readFile } = await import('node:fs/promises');

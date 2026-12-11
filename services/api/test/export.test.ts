@@ -58,3 +58,35 @@ test('tables with original images and references export as-is without translatio
   assert.match(md, /\[1\] Vaswani et al\. Attention Is All You Need\. 2017\./);
   assert.doesNotMatch(md, /Untranslated source/);
 });
+
+test('academic paper HTML export applies front-matter classes, serif English / sans Chinese, and white table cards', () => {
+  const paper: DocumentRecord = {
+    document: {
+      ...record.document,
+      blocks: [
+        { id: 'h0', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models' },
+        { id: 'au', type: 'paragraph', page: 1, text: '**Alec Radford** 1' },
+        { id: 'ab', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+        { id: 'bd', type: 'paragraph', page: 1, text: 'Vision systems are trained to predict fixed categories.' },
+      ],
+    },
+    translations: {
+      'zh-Hans': {
+        targetLanguage: 'zh-Hans',
+        units: {
+          h0: '学习可迁移的视觉模型',
+          au: '**Alec Radford** 1',
+          ab: '摘要',
+          bd: '视觉系统通常被训练来预测固定类别。',
+        },
+      },
+    },
+  };
+  const html = exportDocument(paper, 'zh-Hans', 'html', 'bilingual');
+  assert.match(html, /<section class="heading front-title">/);
+  assert.match(html, /<section class="paragraph front-authors">/);
+  assert.match(html, /<section class="heading front-abstract">/);
+  assert.doesNotMatch(html, /<p class="note">Open Immersive Translator/);
+  assert.match(html, /Georgia/);
+  assert.match(html, /\.table img\{[^}]*padding:10px 14px/);
+});

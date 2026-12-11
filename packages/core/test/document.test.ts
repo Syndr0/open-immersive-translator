@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, formatTable, glossarySample, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, exportFilename, exportLanguageTag, formatTable, frontMatterRoles, glossarySample, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -151,4 +151,38 @@ test('restore keeps adjacent inline math and code spans separated when translati
     { kind: 'math', value: '\\{s_j\\}', display: false },
     { kind: 'math', value: '\\kappa_j', display: false },
   ]);
+});
+
+test('exportFilename follows Immersive Translate naming (zh-CN-dual / zh-CN-mono / source)', () => {
+  assert.equal(exportLanguageTag('zh-Hans'), 'zh-CN');
+  assert.equal(exportLanguageTag('zh-Hant'), 'zh-TW');
+  assert.equal(exportLanguageTag('ja'), 'ja');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hans', 'bilingual', 'pdf'), 'CLIP-zh-CN-dual.pdf');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hans', 'translated', 'pdf'), 'CLIP-zh-CN-mono.pdf');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hans', 'source', 'pdf'), 'CLIP-source.pdf');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hant', 'bilingual', 'html'), 'CLIP-zh-TW-dual.html');
+  assert.equal(exportFilename('reading-notes.md', 'ja', 'bilingual', 'md'), 'reading-notes-ja-dual.md');
+});
+
+test('frontMatterRoles marks title, authors and Abstract heading only on paper-like openings', () => {
+  const paper: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models From Natural Language Supervision' },
+    { id: '1', type: 'paragraph', page: 1, text: '**Alec Radford** * 1 **Jong Wook Kim** * 1' },
+    { id: '2', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+    { id: '3', type: 'paragraph', page: 1, text: 'State-of-the-art computer vision systems...' },
+  ];
+  assert.deepEqual([...frontMatterRoles(paper).entries()], [[0, 'title'], [1, 'authors'], [2, 'abstract']]);
+
+  const inlineAbstract: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, page: 1, text: 'Paper Title' },
+    { id: '1', type: 'paragraph', page: 1, text: 'Alice Smith, Bob Jones' },
+    { id: '2', type: 'paragraph', page: 1, text: '**Abstract** — We study vision models.' },
+  ];
+  assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors']]);
+
+  const plainNote: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, text: 'Reading across languages' },
+    { id: '1', type: 'paragraph', text: 'A short markdown note without an abstract.' },
+  ];
+  assert.equal(frontMatterRoles(plainNote).size, 0);
 });

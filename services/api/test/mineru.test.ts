@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
-import { mineruBlocks, readMineruArchive, type MineruResult } from '../src/mineru.ts';
+import { mineruBlocks, readMineruArchive, tableCropJobs, type MineruResult } from '../src/mineru.ts';
 import { createApp } from '../src/app.ts';
 import type { Provider } from '@oit/core';
 
@@ -256,4 +256,65 @@ process.stderr.write('loading models\\nModel weights are missing\\n', () => proc
   const service = new MineruService({ PARSER: 'mineru', MINERU_COMMAND: command, MINERU_PORT: '9' }, '/', directory);
   try { await assert.rejects(service.parse('x.pdf', Buffer.from('%PDF')), /^Error: MinerU stopped \(exit 3\)\. Model weights are missing$/); }
   finally { service.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('same-page cross-column hyphen and sentence splits merge while keeping compound hyphens and lists', () => {
+  const sample: MineruResult = {
+    pages: [{
+      page_idx: 1,
+      blocks: [
+        { type: 'text', content: 'However, it is not without compro-' },
+        { type: 'text', content: 'mises. Both works limit supervision.' },
+        { type: 'text', content: 'Taori et al. (2020) handle this by max-' },
+        { type: 'text', content: 'pooling predictions across sub-classes.' },
+        { type: 'text', content: 'To do this, CLIP learns a' },
+        { type: 'text', content: 'multi-modal embedding space.' },
+        { type: 'text', content: 'We evaluate the following items:' },
+        { type: 'text', content: '(a) first item in a list.' },
+      ],
+    }],
+  };
+  const { blocks } = mineruBlocks(sample, {});
+  assert.deepEqual(blocks.map(b => [b.type, b.text]), [
+    ['paragraph', 'However, it is not without compromises. Both works limit supervision.'],
+    ['paragraph', 'Taori et al. (2020) handle this by max-pooling predictions across sub-classes.'],
+    ['paragraph', 'To do this, CLIP learns a multi-modal embedding space.'],
+    ['paragraph', 'We evaluate the following items:'],
+    ['list', 'first item in a list.'],
+  ]);
+});
+
+test('tableCropJobs collects normalized table boxes with same-column neighbor bounds', () => {
+  const sample: MineruResult = {
+    pages: [{
+      page_idx: 4,
+      blocks: [
+        { type: 'text', bbox: [0.08, 0.1, 0.48, 0.18], content: 'Left column text above table.' },
+        { type: 'text', bbox: [0.55, 0.2, 0.92, 0.45], content: 'Right column text (should not clamp left table).' },
+        {
+          type: 'table',
+          bbox: [0.08, 0.2, 0.48, 0.4],
+          image_source: 'images/p4_table_1.jpg',
+          content: '<table><tr><td>A</td><td>B</td></tr></table>',
+          captions: [{ bbox: [0.08, 0.415, 0.48, 0.45], content: 'Table 1.' }],
+        },
+        {
+          type: 'table',
+          bbox: [0.55, 0.5, 0.92, 0.6],
+          image_source: 'images/p4_box.jpg',
+          content: '| Theorem 1 |\n| --- |\n| Boxed note |',
+          captions: [],
+        },
+      ],
+    }],
+  };
+  const jobs = tableCropJobs(sample, { 'images/p4_table_1.jpg': jpeg, 'images/p4_box.jpg': jpeg });
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0], {
+    image_source: 'images/p4_table_1.jpg',
+    page_idx: 4,
+    bbox: [0.08, 0.2, 0.48, 0.4],
+    min_y: 0.18,
+    max_y: 0.415,
+  });
 });

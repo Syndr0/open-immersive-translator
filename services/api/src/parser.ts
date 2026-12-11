@@ -72,7 +72,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v6';
+const PARSER_VERSION = 'parser-v7';
 export const sourceHash = (input: Buffer) => hash(input);
 
 /**
@@ -147,7 +147,11 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
   const [firstStart, firstEnd] = ranges[0]!;
   signal?.throwIfAborted();
   const outputs: Array<MineruOutput | undefined> = new Array(ranges.length);
-  outputs[0] = await mineru.read(name, input, ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`, signal, ocrMode, digest);
+  const readPart = async (range: string) => {
+    const part = await mineru.read(name, input, range, signal, ocrMode, digest);
+    return mineru.padTableImages(input, part, signal);
+  };
+  outputs[0] = await readPart(ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`);
   if (ranges.length === 1) return { ...mineruBlocks(outputs[0].result, outputs[0].files), pageCount: total };
   await onPages(mineruBlocks(outputs[0].result, outputs[0].files), firstEnd, total);
 
@@ -173,7 +177,7 @@ async function mineruInParts(name: string, input: Buffer, mineru: MineruService,
       signal?.throwIfAborted();
       const [start, end] = ranges[index]!;
       try {
-        outputs[index] = await mineru.read(name, input, `${start}-${end}`, signal, ocrMode, digest);
+        outputs[index] = await readPart(`${start}-${end}`);
         await flushReady();
       } catch (error) {
         if (signal?.aborted) throw error;
