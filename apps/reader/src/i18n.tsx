@@ -95,6 +95,12 @@ const en = {
   serviceInUse: 'In use',
   testPassed: 'Works: {text}',
   serviceSaved: 'Saved. New translations use this service.',
+  zoomImage: 'Enlarge image',
+  imagePreview: 'Image preview',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  resetZoom: 'Fit to screen',
+  closePreview: 'Close preview',
 } satisfies Record<string, Phrase>;
 
 export type TranslationKey = keyof typeof en;
@@ -189,6 +195,12 @@ const zh: Record<TranslationKey, Phrase> = {
   serviceInUse: '使用中',
   testPassed: '可用：{text}',
   serviceSaved: '已保存，新的翻译将使用此服务。',
+  zoomImage: '放大查看图片',
+  imagePreview: '图片预览',
+  zoomIn: '放大',
+  zoomOut: '缩小',
+  resetZoom: '适应屏幕',
+  closePreview: '关闭预览',
 };
 
 export type Translate = (key: TranslationKey, parameters?: Parameters) => string;

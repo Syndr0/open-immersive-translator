@@ -58,3 +58,61 @@ test('tables with original images and references export as-is without translatio
   assert.match(md, /\[1\] Vaswani et al\. Attention Is All You Need\. 2017\./);
   assert.doesNotMatch(md, /Untranslated source/);
 });
+
+test('academic paper HTML export applies front-matter classes, serif English / sans Chinese, and white table cards', () => {
+  const paper: DocumentRecord = {
+    document: {
+      ...record.document,
+      blocks: [
+        { id: 'h0', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models' },
+        { id: 'au', type: 'paragraph', page: 1, text: '**Alec Radford** 1' },
+        { id: 'ab', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+        { id: 'bd', type: 'paragraph', page: 1, text: 'Vision systems are trained to predict fixed categories.' },
+      ],
+    },
+    translations: {
+      'zh-Hans': {
+        targetLanguage: 'zh-Hans',
+        units: {
+          h0: '学习可迁移的视觉模型',
+          au: '**Alec Radford** 1',
+          ab: '摘要',
+          bd: '视觉系统通常被训练来预测固定类别。',
+        },
+      },
+    },
+  };
+  const html = exportDocument(paper, 'zh-Hans', 'html', 'bilingual');
+  assert.match(html, /<section class="heading front-title">/);
+  assert.match(html, /<section class="paragraph front-authors">/);
+  assert.match(html, /<section class="heading front-abstract">/);
+  assert.doesNotMatch(html, /<p class="note">Open Immersive Translator/);
+  assert.match(html, /Georgia/);
+  assert.match(html, /\.table img\{[^}]*padding:10px 14px/);
+});
+
+test('HTML export writes physical --asset-width from block.widthPt or legacy fallback map with screen/print scale', () => {
+  const paper: DocumentRecord = {
+    document: {
+      ...record.document,
+      blocks: [
+        { id: 'f1', type: 'figure', text: '', asset: 'figure-1.jpg', widthPt: 486.4 },
+        { id: 't1', type: 'table', text: '', asset: 'table-1.jpg' },
+        { id: 'eq', type: 'formula', text: '', asset: 'formula-1.png', widthPt: 180 },
+      ],
+    },
+    translations: { 'zh-Hans': { targetLanguage: 'zh-Hans', units: {} } },
+  };
+  const images = new Map([
+    ['figure-1.jpg', 'data:image/jpeg;base64,QUJD'],
+    ['table-1.jpg', 'data:image/jpeg;base64,QUJD'],
+    ['formula-1.png', 'data:image/png;base64,QUJD'],
+  ]);
+  const legacyWidths = new Map([['table-1.jpg', 206.6]]);
+  const html = exportDocument(paper, 'zh-Hans', 'html', 'bilingual', images, legacyWidths);
+  assert.match(html, /--asset-scale:1\.25/);
+  assert.match(html, /@media print\{body\{--asset-scale:1/);
+  assert.match(html, /<section class="figure"><img src="data:image\/jpeg;base64,QUJD" alt="" style="--asset-width:486\.4pt"><\/section>/);
+  assert.match(html, /<section class="table"><img src="data:image\/jpeg;base64,QUJD" alt="" style="--asset-width:206\.6pt"><\/section>/);
+  assert.match(html, /<section class="formula"><img src="data:image\/png;base64,QUJD" alt="" style="--asset-width:180pt"><\/section>/);
+});
