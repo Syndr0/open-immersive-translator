@@ -98,7 +98,9 @@ function hiddenSelf(current: Element): boolean {
     const clipped = zeroClip || /^inset\(50%(?:[^)]*)\)$/.test(clipPath);
     if (clipped && (positioned || tiny || clipPath.startsWith('inset(50%'))) return true;
     if (positioned && tiny && [style.overflow, style.overflowX, style.overflowY].some(value => ['hidden', 'clip'].includes(value))) return true;
-    if (positioned && [style.left, style.right, style.top, style.bottom, style.getPropertyValue('inset-inline-start')].some(value => parseFloat(value) <= -1000)) return true;
+    // Large negative offsets also come from a positioned app shell taller than the window
+    // (YouTube's <ytd-app> computes bottom: -3700px), so confirm the box really left the page.
+    if (positioned && [style.left, style.right, style.top, style.bottom, style.getPropertyValue('inset-inline-start')].some(value => parseFloat(value) <= -1000) && offPage(current)) return true;
     const fragmentLink = current.tagName === 'A' && current.getAttribute('href')?.startsWith('#');
     if (positioned && fragmentLink && [style.left, style.top].some(value => parseFloat(value) < 0)) return true;
     // Skip-link conventions use large transforms, not normal page scrolling.
@@ -128,6 +130,15 @@ export function inlineTail(host: Element): ChildNode | undefined {
     tail = child; blockAfter = false;
   }
   return blockAfter ? tail : undefined;
+}
+
+/** The box lies entirely before the page origin or past its right edge (skip links, off-screen labels). */
+function offPage(element: Element): boolean {
+  const view = element.ownerDocument.defaultView;
+  const box = element.getBoundingClientRect();
+  const x = view?.scrollX ?? 0, y = view?.scrollY ?? 0;
+  const width = element.ownerDocument.documentElement.scrollWidth;
+  return box.right + x <= 0 || box.bottom + y <= 0 || (width > 0 && box.left + x >= width);
 }
 
 export function paragraphOwner(node: Node): Element | null {
