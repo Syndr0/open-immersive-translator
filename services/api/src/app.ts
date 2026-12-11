@@ -63,11 +63,17 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   }
   let broker = new TranslationBroker(provider, store);
   // Websites never go to a CLI: they share the documents' service when it suits them,
-  // and otherwise use the last other service chosen.
+  // and otherwise use the last other service chosen. Hosted OpenAI-compatible services
+  // (such as DeepSeek) get the lean streaming website mode to minimize tokens and latency.
   const websiteProviderFor = (documents: Provider): Provider => {
-    if (forWebsites(documents.kind)) return documents;
+    if (options.provider && documents === options.provider) return documents;
     const settings = saved ?? settingsFromEnv(env);
-    try { return providerFromEnv(settingsToEnv(settings, env, settings.websiteKind)); }
+    if (forWebsites(documents.kind)) {
+      if (documents.kind !== 'compatible') return documents;
+      try { return providerFromEnv(settingsToEnv(settings, env, 'compatible'), { mode: 'website' }); }
+      catch { return documents; }
+    }
+    try { return providerFromEnv(settingsToEnv(settings, env, settings.websiteKind), { mode: 'website' }); }
     catch { return providerFromEnv({ ...env, TRANSLATION_PROVIDER: 'microsoft-free' }); }
   };
   let websiteProvider = websiteProviderFor(provider);
@@ -85,6 +91,13 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   });
   const jobs = new Map<string, TranslationJob>();
   const controllers = new Map<string, AbortController>();
+  const jobWaiters = new Map<string, Set<() => void>>();
+  const notifyJob = (id: string) => {
+    const waiters = jobWaiters.get(id);
+    if (!waiters) return;
+    jobWaiters.delete(id);
+    for (const wake of waiters) wake();
+  };
   const generations = new Map<string, number>();
   const activeTranslations = new Map<string, AbortController>();
   // PDFs still being read in the background, by document, so a delete or shutdown stops them.
@@ -215,6 +228,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         job.result = snapshot;
         job.completed = snapshot.results.length + snapshot.errors.length;
         advance(job);
+        notifyJob(job.id);
       });
       controller.signal.throwIfAborted();
       job.result = result;
@@ -224,7 +238,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     })().catch(error => {
       if (controller.signal.aborted) job.status = 'cancelled';
       else { job.status = 'failed'; job.error = error instanceof Error ? error.message : 'Translation failed'; }
-    }).finally(() => controllers.delete(job.id));
+    }).finally(() => { controllers.delete(job.id); notifyJob(job.id); });
   });
   app.post('/api/documents', express.raw({ type: 'application/octet-stream', limit: '25mb' }), async (request, response) => {
     if (!Buffer.isBuffer(request.body)) { response.status(415).json({ error: 'Upload raw bytes with Content-Type: application/octet-stream' }); return; }
@@ -473,6 +487,26 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.get('/api/jobs/:id', (request, response) => {
     const job = jobs.get(request.params.id);
     if (!job) { response.status(404).json({ error: 'Job not found; jobs are session-local and do not survive an API restart' }); return; }
+    const wait = Math.max(0, Math.min(5_000, Number(request.query.wait) || 0));
+    const after = Math.max(0, Number(request.query.after) || 0);
+    if (wait > 0 && (job.status === 'queued' || job.status === 'running') && job.completed <= after) {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        response.off('close', finish);
+        const set = jobWaiters.get(job.id);
+        if (set) { set.delete(finish); if (!set.size) jobWaiters.delete(job.id); }
+        if (!response.writableEnded) response.json(job);
+      };
+      const timer = setTimeout(finish, wait);
+      response.once('close', finish);
+      let set = jobWaiters.get(job.id);
+      if (!set) { set = new Set(); jobWaiters.set(job.id, set); }
+      set.add(finish);
+      return;
+    }
     response.json(job);
   });
   // An agent can supply its own translations without a separate model/API account.
@@ -513,7 +547,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.post('/api/jobs/:id/cancel', (request, response) => {
     const job = jobs.get(request.params.id);
     if (!job) { response.status(404).json({ error: 'Job not found' }); return; }
-    if (job.status === 'queued' || job.status === 'running') { controllers.get(job.id)?.abort(new Error('Translation cancelled')); job.status = 'cancelled'; }
+    if (job.status === 'queued' || job.status === 'running') { controllers.get(job.id)?.abort(new Error('Translation cancelled')); job.status = 'cancelled'; notifyJob(job.id); }
     response.json(job);
   });
   // An agent reads formula images with its own model and supplies LaTeX. The batch is
@@ -608,6 +642,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   // Stops running jobs, then waits for pending writes before closing the database.
   const close = async () => {
     for (const controller of controllers.values()) controller.abort(new Error('Server shutting down'));
+    for (const id of [...jobWaiters.keys()]) notifyJob(id);
     for (const controller of parsingDocuments) controller.abort(new Error('Server shutting down'));
     mineru.close();
     await store.close();

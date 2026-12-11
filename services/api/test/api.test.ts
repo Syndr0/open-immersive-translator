@@ -505,3 +505,51 @@ test('formulas kept as images are filled in with validated LaTeX from an agent',
     assert.equal(await readFile(`${root}/mode.txt`, 'utf8'), 'local');
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
 });
+
+test('website job status long-poll wakes immediately when streamed progress arrives', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-longpoll-test-`);
+  let releaseFirst!: () => void;
+  let releaseSecond!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const secondGate = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const provider: Provider = {
+    kind: 'stream-fixture', model: 'test', configured: true, batch: { maxSegments: 4, maxCharacters: 4000 },
+    async translate(segments, _source, _target, _signal, _context, onResult) {
+      await firstGate;
+      onResult?.({ id: segments[0]!.id, text: 'First streamed' });
+      await secondGate;
+      onResult?.({ id: segments[1]!.id, text: 'Second streamed' });
+      return [
+        { id: segments[0]!.id, text: 'First streamed' },
+        { id: segments[1]!.id, text: 'Second streamed' },
+      ];
+    },
+  };
+  const api = await createApp({ dataDir, provider });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const { jobId } = await fetch(`${base}/api/translation-jobs`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLanguage: 'zh-Hans', segments: [{ id: 's1', text: 'One' }, { id: 's2', text: 'Two' }] }),
+    }).then(r => r.json());
+    const t0 = Date.now();
+    const waitOne = fetch(`${base}/api/jobs/${jobId}?after=0&wait=3000`).then(r => r.json());
+    setTimeout(releaseFirst, 30);
+    const snap1 = await waitOne;
+    assert.equal(snap1.completed, 1);
+    assert.equal(snap1.result.results[0].text, 'First streamed');
+    assert.ok(Date.now() - t0 < 500, 'woke right after first segment instead of waiting full timeout');
+    const waitTwo = fetch(`${base}/api/jobs/${jobId}?after=1&wait=3000`).then(r => r.json());
+    setTimeout(releaseSecond, 30);
+    const snap2 = await waitTwo;
+    assert.equal(snap2.completed, 2);
+    assert.equal(snap2.result.results[1].text, 'Second streamed');
+    const finalSnap = snap2.status === 'completed'
+      ? snap2
+      : await fetch(`${base}/api/jobs/${jobId}?after=2&wait=3000`).then(r => r.json());
+    assert.equal(finalSnap.status, 'completed');
+    assert.equal(finalSnap.completed, 2);
+  } finally { releaseFirst(); releaseSecond(); api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});

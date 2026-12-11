@@ -111,7 +111,10 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   if (message.type === 'oit:translation-status' || message.type === 'oit:translation-cancel') {
     if (!sender.tab) throw new Error('Translation requests must come from a translated tab.');
     if (typeof message.jobId !== 'string' || !/^[0-9a-f-]{36}$/.test(message.jobId)) throw new Error('Invalid translation job ID.');
-    return request(`/api/jobs/${message.jobId}${message.type === 'oit:translation-cancel' ? '/cancel' : ''}`, { method: message.type === 'oit:translation-cancel' ? 'POST' : 'GET' });
+    if (message.type === 'oit:translation-cancel') return request(`/api/jobs/${message.jobId}/cancel`, { method: 'POST' });
+    const after = Number.isInteger(message.after) && Number(message.after) >= 0 ? Number(message.after) : undefined;
+    const query = after !== undefined ? `?after=${after}&wait=4000` : '';
+    return request(`/api/jobs/${message.jobId}${query}`, { method: 'GET' });
   }
   // Commands are accepted only from this extension's own pages.
   if (sender.tab) throw new Error('This command is available only in the extension popup.');

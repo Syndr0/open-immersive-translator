@@ -76,10 +76,22 @@ export interface Provider {
   configured: boolean;
   cacheNamespace?: string;
   /** Opt in to identified multi-segment calls; maxCharacters must be at least 2. */
-  batch?: { maxSegments: number; maxCharacters: number };
+  batch?: {
+    maxSegments: number;
+    maxCharacters: number;
+    /** Optional soft character target for packing multiple segments without splitting a single longer segment. */
+    targetCharacters?: number;
+  };
   /** Requests the provider serves well at once; the broker defaults to 2. */
   concurrency?: number;
-  translate(segments: Segment[], source: string, target: string, signal: AbortSignal, context?: string): Promise<ProviderResult[]>;
+  translate(
+    segments: Segment[],
+    source: string,
+    target: string,
+    signal: AbortSignal,
+    context?: string,
+    onResult?: (result: ProviderResult) => void,
+  ): Promise<ProviderResult[]>;
   /** Optional one-shot glossary extraction before translating a multi-batch document. */
   extractGlossary?(sample: string, source: string, target: string, signal: AbortSignal): Promise<string | undefined>;
   /** Optional joint call: translates Batch 0 and returns a concise bilingual glossary in the same request. */

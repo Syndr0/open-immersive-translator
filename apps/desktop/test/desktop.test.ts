@@ -110,7 +110,7 @@ test('unsupported, oversized and failing files are reported without stopping the
 const choices: ServiceChoices = {
   active: { kind: 'compatible', model: 'deepseek-flash', configured: true },
   services: [{ kind: 'microsoft-free', model: '', configured: true }, { kind: 'google', model: '', configured: false }, { kind: 'compatible', model: 'deepseek-flash', configured: true }],
-  models: ['deepseek-chat', 'deepseek-flash'],
+  models: ['deepseek-v4-pro', 'deepseek-flash'],
 };
 function menuWith(overrides: Partial<Parameters<typeof trayMenu>[0]> = {}) {
   const called: string[] = [];
@@ -131,11 +131,11 @@ test('the menu-bar menu offers translation, the target language, and the service
   assert.deepEqual(sub('Translate Into').filter(item => item.checked).map(item => item.label), ['简体中文']);
   // Google Cloud is not set up, so only two services are offered.
   assert.deepEqual(sub('Service').map(item => [item.label, item.checked]), [['Microsoft Translator (free)', false], ['OpenAI-compatible API', true]]);
-  assert.deepEqual(sub('Model').map(item => [item.label, item.checked]), [['deepseek-chat', false], ['deepseek-flash', true]]);
+  assert.deepEqual(sub('Model').map(item => [item.label, item.checked]), [['deepseek-v4-pro', false], ['deepseek-flash', true]]);
   click(sub('Service')[0]!); click(sub('Model')[0]!); click(sub('Translate Into')[3]!); click(find('Translate a File…'));
   // Choosing what is already active does nothing.
   click(sub('Model')[1]!);
-  assert.deepEqual(called, ['chooseService microsoft-free', 'chooseModel compatible deepseek-chat', 'setLanguage ja', 'translateFiles']);
+  assert.deepEqual(called, ['chooseService microsoft-free', 'chooseModel compatible deepseek-v4-pro', 'setLanguage ja', 'translateFiles']);
   assert.ok(!JSON.stringify(items.map(item => item.label)).includes('·'), 'no middle dots in labels');
 });
 
@@ -196,7 +196,7 @@ test('the menu-bar panel gets its labels, the services and models, and each file
   assert.equal(state.labels.chooseDocuments, '选择文档');
   assert.deepEqual(state.service, { kind: 'compatible', name: 'OpenAI 兼容接口', model: 'deepseek-flash' });
   assert.deepEqual(state.services.map(item => [item.name, item.active]), [['微软翻译（免费）', false], ['OpenAI 兼容接口', true]]);
-  assert.deepEqual(state.models, [{ name: 'deepseek-chat', active: false }, { name: 'deepseek-flash', active: true }]);
+  assert.deepEqual(state.models, [{ name: 'deepseek-v4-pro', active: false }, { name: 'deepseek-flash', active: true }]);
   assert.equal(state.targetLanguage, 'ja');
   assert.equal(state.languages.length, 12);
   assert.deepEqual(state.jobs.map(job => [job.name, job.text, job.progress, job.error]), [
