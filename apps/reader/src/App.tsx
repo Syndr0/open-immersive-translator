@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDownToLine, Columns2, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Search, Trash2, Upload, X,
@@ -12,7 +12,7 @@ import { BrandMark } from './brand-mark';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
 import { Menu } from './menu';
-import { OutlineTree, collectCollapsibleIds, collectOutlineIds, type OutlineEntry } from './outline-tree';
+import { OutlineTree, collectCollapsibleIds, type OutlineEntry } from './outline-tree';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
 import { LANGUAGES, SettingsMenu } from './settings-menu';
@@ -31,7 +31,56 @@ const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running']
 const summarize = ({ id, name, format, pageCount, blocks, createdAt }: ReadingDocument): DocumentSummary => ({ id, name, format, pageCount, blockCount: blocks.length, createdAt });
 const documentPath = (id: string, language: string) => `/api/documents/${encodeURIComponent(id)}?targetLanguage=${encodeURIComponent(language)}`;
 const SIDEBAR_KEY = 'oit.sidebar-collapsed.v1';
+const SIDEBAR_WIDTH_KEY = 'oit.sidebar-width.v1';
+const LIBRARY_ORDER_KEY = 'oit.library-order.v1';
 const TARGET_KEY = 'oit.target-language.v1';
+const DOCUMENT_TARGETS_KEY = 'oit.document-targets.v1';
+const DEFAULT_SIDEBAR_WIDTH = 275;
+const MIN_SIDEBAR_WIDTH = 220;
+const MAX_SIDEBAR_WIDTH = 440;
+
+const clampSidebarWidth = (width: number) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
+const readSidebarWidth = () => {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    return Number.isFinite(raw) && raw > 0 ? clampSidebarWidth(raw) : DEFAULT_SIDEBAR_WIDTH;
+  } catch { return DEFAULT_SIDEBAR_WIDTH; }
+};
+const readLibraryOrder = (): string[] => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LIBRARY_ORDER_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch { return []; }
+};
+const writeLibraryOrder = (ids: string[]) => {
+  try { localStorage.setItem(LIBRARY_ORDER_KEY, JSON.stringify(ids)); } catch { /* Ignore storage failures. */ }
+};
+const applyLibraryOrder = (documents: DocumentSummary[]): DocumentSummary[] => {
+  const order = readLibraryOrder();
+  if (!order.length) return documents;
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return [...documents].sort((a, b) => {
+    const ra = rank.get(a.id);
+    const rb = rank.get(b.id);
+    if (ra === undefined && rb === undefined) return 0;
+    if (ra === undefined) return -1;
+    if (rb === undefined) return 1;
+    return ra - rb;
+  });
+};
+const readDocumentTargets = (): Record<string, string> => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DOCUMENT_TARGETS_KEY) ?? '{}');
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, string> : {};
+  } catch { return {}; }
+};
+const readDocumentTarget = (id: string, fallback: string) => readDocumentTargets()[id] ?? fallback;
+const writeDocumentTarget = (id: string, language: string) => {
+  try {
+    const next = { ...readDocumentTargets(), [id]: language };
+    localStorage.setItem(DOCUMENT_TARGETS_KEY, JSON.stringify(next));
+  } catch { /* Ignore storage failures. */ }
+};
 /** A link's language wins; otherwise the one last chosen in Settings. */
 function initialReaderLink() {
   const link = readReaderLink(window.location.search);
@@ -85,18 +134,22 @@ function ReaderApp() {
   const [originalClosing, setOriginalClosing] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [dragDocId, setDragDocId] = useState<string | null>(null);
+  const [dragOverDocId, setDragOverDocId] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<DocumentSummary[] | null>(null);
   const [searchActiveId, setSearchActiveId] = useState<string | null>(null);
-  const [activeHeading, setActiveHeading] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
   const searchInput = useRef<HTMLInputElement>(null);
   const searchBox = useRef<HTMLDivElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
   const libraryList = useRef<HTMLUListElement>(null);
+  const jumpCleanup = useRef<(() => void) | null>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const sidebarToggled = useRef(false);
@@ -199,19 +252,23 @@ function ReaderApp() {
       try { documents = (await request<{ documents: DocumentSummary[] }>('/api/documents', { signal: controller.signal })).documents; }
       catch { /* An offline server leaves the library empty; the banner explains why. */ }
       if (controller.signal.aborted || generation !== epoch.current) return;
-      setLibrary(documents);
+      setLibrary(applyLibraryOrder(documents));
       // A link that names a document never silently falls back to a different one.
       const id = initialLink.requestedDocument || initialLink.invalid ? requested : readRecentIds().find((recent) => documents.some((item) => item.id === recent));
+      const initialTarget = id && !new URLSearchParams(window.location.search).has('targetLanguage')
+        ? readDocumentTarget(id, initialLink.targetLanguage)
+        : initialLink.targetLanguage;
+      if (initialTarget !== initialLink.targetLanguage) setTarget(initialTarget);
       let reattach: { job: TranslationJob; documentId: string; targetLanguage: string } | undefined;
       if (id) {
         try {
-          const response = await request<DocumentResponse>(documentPath(id, initialLink.targetLanguage), { signal: controller.signal });
+          const response = await request<DocumentResponse>(documentPath(id, initialTarget), { signal: controller.signal });
           if (controller.signal.aborted || generation !== epoch.current) return;
           setDocument(response.document);
-          setUnits(response.translations?.targetLanguage === initialLink.targetLanguage ? response.translations.units : {});
+          setUnits(response.translations?.targetLanguage === initialTarget ? response.translations.units : {});
           writeRecentIds([id, ...readRecentIds()]);
           if (response.activeJob && isRunning(response.activeJob)) {
-            reattach = { job: response.activeJob, documentId: response.document.id, targetLanguage: initialLink.targetLanguage };
+            reattach = { job: response.activeJob, documentId: response.document.id, targetLanguage: initialTarget };
           }
         } catch {
           if (controller.signal.aborted || generation !== epoch.current) return;
@@ -329,21 +386,23 @@ function ReaderApp() {
     }
   }
 
-  async function selectDocument(id: string, language = target) {
+  async function selectDocument(id: string, language?: string) {
+    const chosenLanguage = language ?? readDocumentTarget(id, target);
+    if (chosenLanguage !== target) setTarget(chosenLanguage);
     const { generation, signal } = beginAction();
     activeJob.current = null;
     closeSearch();
     setBusy('load'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
-      const response = await request<DocumentResponse>(documentPath(id, language), { signal });
+      const response = await request<DocumentResponse>(documentPath(id, chosenLanguage), { signal });
       if (generation !== epoch.current) return;
       setDocument(response.document);
-      setUnits(response.translations?.targetLanguage === language ? response.translations.units : {});
+      setUnits(response.translations?.targetLanguage === chosenLanguage ? response.translations.units : {});
       remember(response.document);
       setBusy(null);
       if (response.activeJob && isRunning(response.activeJob)) {
         setJob(response.activeJob);
-        void monitorJob(response.activeJob.id, response.document.id, language, generation, signal);
+        void monitorJob(response.activeJob.id, response.document.id, chosenLanguage, generation, signal);
       }
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) setError(uiError(caught));
@@ -530,7 +589,11 @@ function ReaderApp() {
   function changeTarget(next: string) {
     setTarget(next);
     try { localStorage.setItem(TARGET_KEY, next); } catch { /* Applies until the page reloads. */ }
-    if (document) { setUnits({}); void selectDocument(document.id, next); }
+    if (document) {
+      writeDocumentTarget(document.id, next);
+      setUnits({});
+      void selectDocument(document.id, next);
+    }
   }
 
   const frontMatter = useMemo(() => document ? frontMatterRoles(document.blocks) : new Map(), [document]);
@@ -544,7 +607,6 @@ function ReaderApp() {
     });
     return decorate(documentOutline(document.blocks, frontMatter));
   }, [document, frontMatter, units, mode]);
-  const outlineIds = useMemo(() => collectOutlineIds(outline), [outline]);
   const collapsibleOutlineIds = useMemo(() => collectCollapsibleIds(outline), [outline]);
   const allOutlineCollapsed = collapsibleOutlineIds.length > 0 && collapsibleOutlineIds.every((id) => collapsedSections.has(id));
 
@@ -610,30 +672,7 @@ function ReaderApp() {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [searchQuery, library.length]);
 
-  useEffect(() => {
-    if (!document || sidebarTab !== 'outline' || !outlineIds.length) { setActiveHeading(null); return; }
-    let frame = 0;
-    const sync = () => {
-      frame = 0;
-      const threshold = fullscreen ? 84 : 132;
-      let current = outlineIds[0] ?? null;
-      for (const id of outlineIds) {
-        const element = globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
-        if (element && element.getBoundingClientRect().top <= threshold) current = id;
-      }
-      setActiveHeading(current);
-    };
-    const onScroll = () => { if (!frame) frame = requestAnimationFrame(sync); };
-    sync();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    const card = readerCard.current;
-    card?.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-      window.removeEventListener('scroll', onScroll);
-      card?.removeEventListener('scroll', onScroll);
-    };
-  }, [document, sidebarTab, outlineIds, fullscreen]);
+  useEffect(() => () => { jumpCleanup.current?.(); }, []);
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const visibleLibrary = useMemo(() => {
@@ -689,12 +728,81 @@ function ReaderApp() {
   }
 
   function jumpToHeading(id: string) {
-    setActiveHeading(id);
+    jumpCleanup.current?.();
     if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
-    const element = globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
+    const find = () => globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
+    const element = find();
     if (!element) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const scroller: Window | HTMLElement = fullscreen && readerCard.current ? readerCard.current : window;
+    const expectedTop = fullscreen ? 76 : 84;
     element.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+
+    // Offscreen blocks use `content-visibility: auto`, so their real height is only measured
+    // as the viewport passes them. Re-align once scrolling settles if layout expansion shifted the target.
+    let active = true;
+    const timers: number[] = [];
+    const cancel = () => {
+      if (!active) return;
+      active = false;
+      for (const timer of timers) window.clearTimeout(timer);
+      scroller.removeEventListener('scrollend', align);
+      window.removeEventListener('wheel', cancel);
+      window.removeEventListener('touchstart', cancel);
+      window.removeEventListener('keydown', cancel);
+      if (jumpCleanup.current === cancel) jumpCleanup.current = null;
+    };
+    const align = () => {
+      if (!active) return;
+      const targetEl = find();
+      if (!targetEl) { cancel(); return; }
+      const top = targetEl.getBoundingClientRect().top;
+      if (Math.abs(top - expectedTop) > 28) {
+        targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    };
+    scroller.addEventListener('scrollend', align, { once: true });
+    window.addEventListener('wheel', cancel, { passive: true, once: true });
+    window.addEventListener('touchstart', cancel, { passive: true, once: true });
+    window.addEventListener('keydown', cancel, { once: true });
+    timers.push(window.setTimeout(align, 360));
+    timers.push(window.setTimeout(() => { align(); cancel(); }, 800));
+    jumpCleanup.current = cancel;
+  }
+
+  function reorderLibrary(sourceId: string, targetId: string) {
+    if (sourceId === targetId) return;
+    setLibrary((previous) => {
+      const from = previous.findIndex((item) => item.id === sourceId);
+      const to = previous.findIndex((item) => item.id === targetId);
+      if (from < 0 || to < 0) return previous;
+      const next = [...previous];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved!);
+      writeLibraryOrder(next.map((item) => item.id));
+      return next;
+    });
+  }
+
+  function startSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || window.matchMedia(NARROW).matches) return;
+    event.preventDefault();
+    setResizingSidebar(true);
+    let latestWidth = sidebarWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = clampSidebarWidth(moveEvent.clientX);
+      setSidebarWidth(latestWidth);
+    };
+    const onUp = () => {
+      setResizingSidebar(false);
+      try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestWidth)); } catch { /* Ignore storage failures. */ }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   const hasDesktopPdf = Boolean(desktopReader());
@@ -712,7 +820,10 @@ function ReaderApp() {
   const demo = health?.provider.kind === 'demo';
 
   return (
-    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
+    <div
+      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}`}
+      style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
+    >
       <input ref={fileInput} className="visually-hidden" tabIndex={-1} type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
       <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
@@ -813,14 +924,37 @@ function ReaderApp() {
             ) : visibleLibrary.map((item) => {
               const isSelected = document?.id === item.id;
               const isSearchActive = searchOpen && activeSearchItem?.id === item.id;
+              const isDragging = dragDocId === item.id;
+              const isDragOver = dragOverDocId === item.id && dragDocId !== null && dragDocId !== item.id;
               return (
                 <li
                   key={item.id}
                   id={searchOpen ? `library-option-${item.id}` : undefined}
                   data-doc-id={item.id}
                   data-search-active={isSearchActive ? 'true' : undefined}
-                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}`}
+                  draggable={!trimmedQuery}
+                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${isDragOver ? ' drag-over' : ''}`}
                   onPointerMove={() => { if (searchOpen && searchActiveId !== item.id) setSearchActiveId(item.id); }}
+                  onDragStart={(event) => {
+                    if (trimmedQuery) { event.preventDefault(); return; }
+                    setDragDocId(item.id);
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', item.id);
+                  }}
+                  onDragOver={(event) => {
+                    if (!dragDocId || dragDocId === item.id) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                    if (dragOverDocId !== item.id) setDragOverDocId(item.id);
+                  }}
+                  onDrop={(event) => {
+                    if (!dragDocId) return;
+                    event.preventDefault();
+                    reorderLibrary(dragDocId, item.id);
+                    setDragDocId(null);
+                    setDragOverDocId(null);
+                  }}
+                  onDragEnd={() => { setDragDocId(null); setDragOverDocId(null); }}
                 >
                   <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={isSelected ? 'true' : undefined}>
                     <strong>{item.name}</strong>
@@ -838,7 +972,6 @@ function ReaderApp() {
             ) : (
               <OutlineTree
                 nodes={outline}
-                activeHeading={activeHeading}
                 collapsed={collapsedSections}
                 onToggle={toggleOutlineSection}
                 onSelect={jumpToHeading}
@@ -848,8 +981,19 @@ function ReaderApp() {
         )}
         <div className="sidebar-footer">
           <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth(true)} onSettings={openSettings} />
-          <SettingsMenu target={target} targetLocked={!!busy || running} onTarget={changeTarget} onServiceSettings={openSettings} />
+          <SettingsMenu onServiceSettings={openSettings} />
         </div>
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('resizeSidebar')}
+          onPointerDown={startSidebarResize}
+          onDoubleClick={() => {
+            setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+            try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH)); } catch { /* Ignore storage failures. */ }
+          }}
+        />
       </aside>
 
       <main className="main-workspace">
@@ -894,7 +1038,18 @@ function ReaderApp() {
                   {globalThis.document.fullscreenEnabled && <button className="icon-button" aria-label={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} title={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>}
                   {running
                     ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                    : !complete && <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
+                    : !complete && (
+                      <>
+                        <label className="toolbar-target">
+                          <span>{t('translateTo')}</span>
+                          <select value={target} disabled={!!busy || running} aria-label={t('targetLanguage')} onChange={(event) => changeTarget(event.target.value)}>
+                            {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
+                            {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                          </select>
+                        </label>
+                        <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>
+                      </>
+                    )}
                 </div>
               </div>
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
@@ -903,6 +1058,11 @@ function ReaderApp() {
                 <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{document.name}</h1><p>{languageName(target)}</p></div>
                   {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} frontMatter={frontMatter.get(index)} onZoom={openLightbox} />)}
+                  {document.parsing && (
+                    <div className="parsing-indicator" role="status" aria-label={t('preparingDocument')}>
+                      <span /><span /><span /><span />
+                    </div>
+                  )}
                 </article>
               </div>
               {lightbox && <ImageLightbox image={lightbox} onClose={closeLightbox} />}

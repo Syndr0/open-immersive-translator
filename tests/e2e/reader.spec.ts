@@ -372,23 +372,24 @@ test('sidebar switches cleanly between document library with search and article 
   const outlineItems = page.locator('.outline-item');
   await expect(outlineItems).toHaveText(['Introduction', 'Model Architecture', 'Multi-Head Attention']);
 
-  // Major chapter is visually stronger than subsections, and adjacent outline rows never overlap.
+  // All outline levels share uniform typography, indent strictly per level, and adjacent rows never overlap.
   const outlineMetrics = await page.evaluate(() => {
     const items = [...document.querySelectorAll<HTMLElement>('.outline-item')];
     const rows = [...document.querySelectorAll<HTMLElement>('.outline-row')];
-    const chapterStyle = getComputedStyle(items[0]!);
-    const subStyle = getComputedStyle(items[1]!);
+    const styles = items.map((el) => getComputedStyle(el));
+    const lefts = items.map((el) => el.getBoundingClientRect().left);
     const gaps = rows.slice(1).map((row, index) => row.getBoundingClientRect().top - rows[index]!.getBoundingClientRect().bottom);
     return {
-      chapterWeight: Number(chapterStyle.fontWeight),
-      subWeight: Number(subStyle.fontWeight),
-      chapterSize: parseFloat(chapterStyle.fontSize),
-      subSize: parseFloat(subStyle.fontSize),
+      weights: styles.map((s) => Number(s.fontWeight)),
+      sizes: styles.map((s) => parseFloat(s.fontSize)),
+      lefts,
       minGap: Math.min(...gaps),
     };
   });
-  expect(outlineMetrics.chapterWeight).toBeGreaterThan(outlineMetrics.subWeight);
-  expect(outlineMetrics.chapterSize).toBeGreaterThan(outlineMetrics.subSize);
+  expect(outlineMetrics.weights[0]).toBe(outlineMetrics.weights[1]);
+  expect(outlineMetrics.sizes[0]).toBe(outlineMetrics.sizes[1]);
+  expect(outlineMetrics.lefts[1]).toBeGreaterThan(outlineMetrics.lefts[0]!);
+  expect(outlineMetrics.lefts[2]).toBeGreaterThan(outlineMetrics.lefts[1]!);
   expect(outlineMetrics.minGap).toBeGreaterThanOrEqual(3);
 
   // Collapsing a chapter hides its subsections; expanding brings them back.
@@ -402,7 +403,7 @@ test('sidebar switches cleanly between document library with search and article 
   await expect(outlineItems.nth(2)).toBeVisible();
 
   await outlineItems.nth(2).click();
-  await expect(outlineItems.nth(2)).toHaveClass(/active/);
+  await expect(outlineItems.nth(2)).not.toHaveClass(/active/);
 
   // Collapse all / Expand all button toggles every collapsible chapter in one click.
   await page.getByRole('button', { name: 'Collapse all sections', exact: true }).click();
@@ -421,7 +422,7 @@ test('sidebar switches cleanly between document library with search and article 
   await openSettings(page);
   await page.getByRole('switch', { name: 'Dark mode', exact: true }).click();
   await expect.poll(() => page.evaluate(() => {
-    const sample = document.querySelector<HTMLElement>('.outline-depth-1 .outline-item')!;
+    const sample = document.querySelector<HTMLElement>('.provider-card small')!;
     const rgb = getComputedStyle(sample).color.match(/\d+/g)!.map(Number);
     const channel = (value: number) => {
       const s = value / 255;

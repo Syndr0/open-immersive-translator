@@ -14,8 +14,8 @@ export const LANGUAGES = [
  * language and day or night. A small panel above the button; a click outside or Escape
  * closes it, and it stays open while its controls change.
  */
-export function SettingsMenu({ target, targetLocked, onTarget, onServiceSettings }: {
-  target: string; targetLocked: boolean; onTarget: (language: string) => void; onServiceSettings: () => void;
+export function SettingsMenu({ onServiceSettings }: {
+  onServiceSettings: () => void;
 }) {
   const { locale, setLocale, t } = useI18n();
   const { theme, toggle: toggleTheme } = useTheme();
@@ -30,7 +30,7 @@ export function SettingsMenu({ target, targetLocked, onTarget, onServiceSettings
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); trigger.current?.focus(); } };
     globalThis.document.addEventListener('pointerdown', outside);
     globalThis.document.addEventListener('keydown', key);
-    root.current?.querySelector<HTMLElement>('.settings-popover select, .settings-popover button')?.focus();
+    root.current?.querySelector<HTMLElement>('.settings-popover button')?.focus();
     return () => { globalThis.document.removeEventListener('pointerdown', outside); globalThis.document.removeEventListener('keydown', key); };
   }, [open]);
 
@@ -38,13 +38,6 @@ export function SettingsMenu({ target, targetLocked, onTarget, onServiceSettings
     <button ref={trigger} type="button" className={`icon-button settings-button ${open ? 'selected' : ''}`} aria-label={t('settings')} title={t('settings')}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}><Settings size={20} /></button>
     {open && <div id={id} className="menu settings-popover" role="dialog" aria-label={t('settings')}>
-      <label className="settings-row">
-        <span>{t('targetLanguage')}</span>
-        <select value={target} disabled={targetLocked} onChange={(event) => onTarget(event.target.value)}>
-          {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
-          {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-        </select>
-      </label>
       <div className="settings-row">
         <span>{t('interfaceLanguage')}</span>
         <button type="button" role="switch" className="switch" data-testid="ui-language" aria-checked={locale === 'zh'} aria-label={t('chineseInterface')} title={t('switchLanguage')} onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}><span className={`switch-knob ${locale === 'zh' ? '' : 'end'}`} lang={locale === 'zh' ? 'zh-CN' : 'en'}>{locale === 'zh' ? '中' : 'EN'}</span></button>
