@@ -358,3 +358,134 @@ test('the page button takes its light or dark look from the page behind it, not 
   await tab.hover();
   await expect(circle).toHaveCSS('opacity', '1');
 });
+
+test('bilingual website headings, paragraphs, flex stacks and nav bars keep harmonious spacing', async ({ page }) => {
+  const translations: Record<string, string> = {
+    'My Blog': '我的博客',
+    '[[OIT_OPEN_0]]about me[[OIT_CLOSE_0]]': '[[OIT_OPEN_0]]关于我[[OIT_CLOSE_0]]',
+    '[[OIT_OPEN_0]]search[[OIT_CLOSE_0]]': '[[OIT_OPEN_0]]搜索[[OIT_CLOSE_0]]',
+    'How I self-host my agent factory': '我如何自托管我的智能体工厂',
+    'First paragraph describing a self-hosted software development setup.': '第一段介绍自托管软件开发环境的基本方案。',
+    'Second paragraph continuing the discussion of the setup.': '第二段继续讨论这一方案的具体实现细节。',
+    'Routing work to older machines': '把重任务分发给旧机器',
+    'A short follow-up paragraph beneath the section heading.': '小节标题下方的一小段正文说明。',
+    'Only paragraph inside a card with zero trailing margin.': '卡片内唯一一段且尾部外边距为零的正文。',
+    'Flex stacked heading': '弹性纵向排列的标题',
+    'Flex stacked paragraph below the heading.': '位于弹性纵向标题下方的正文段落。',
+  };
+  let pendingSegments: Array<{ id: string; text: string }> = [];
+  await page.route('**/api/translation-jobs', async route => {
+    pendingSegments = route.request().postDataJSON().segments;
+    await route.fulfill({ json: { jobId: 'blog-layout-job' } });
+  });
+  await page.route('**/api/jobs/blog-layout-job', async route => {
+    const results = pendingSegments.map(segment => ({ id: segment.id, text: translations[segment.text] ?? `译文：${segment.text}` }));
+    await route.fulfill({ json: { id: 'blog-layout-job', status: 'completed', completed: results.length, total: results.length, result: { results, errors: [] } } });
+  });
+  await page.route('**/blog-layout-fixture', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><html lang="en"><head><style>
+    body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #1f2328; }
+    .shell { max-width: 680px; margin: 0 auto; padding: 24px; }
+    header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; }
+    header ul { display: flex; gap: 20px; list-style: none; margin: 0; padding: 0; }
+    article h1 { font-size: 32px; line-height: 1.2; font-weight: 700; margin: 40px 0 8px; }
+    .meta { color: #666; font-size: 14px; margin: 0 0 28px; }
+    article p { margin: 0 0 22px; }
+    article h2 { font-size: 24px; line-height: 1.3; margin: 36px 0 12px; }
+    .card { padding: 16px; border: 1px solid #e5e7eb; }
+    .card p { margin: 0 0 18px; }
+    .card p:last-child { margin-bottom: 0; }
+    .stack { display: flex; flex-direction: column; gap: 20px; margin-top: 24px; }
+    .stack h3, .stack p { margin: 0; }
+    .stack h3 { font-size: 22px; line-height: 1.25; }
+  </style></head><body><div class="shell">
+    <header>
+      <span id="brand">My Blog</span>
+      <nav><ul><li id="nav-about"><a href="/about">about me</a></li><li id="nav-search"><a href="/search">search</a></li></ul></nav>
+    </header>
+    <article>
+      <h1 id="post-title">How I self-host my agent factory</h1>
+      <div id="post-meta" class="meta">2026-12-01 · 17 min</div>
+      <p id="p1">First paragraph describing a self-hosted software development setup.</p>
+      <p id="p2">Second paragraph continuing the discussion of the setup.</p>
+      <h2 id="section-title">Routing work to older machines</h2>
+      <p id="p3">A short follow-up paragraph beneath the section heading.</p>
+      <div id="card" class="card"><p id="card-last">Only paragraph inside a card with zero trailing margin.</p></div>
+      <div class="stack"><h3 id="stack-h">Flex stacked heading</h3><p id="stack-p">Flex stacked paragraph below the heading.</p></div>
+    </article>
+  </div></body></html>` }));
+  await installChromeTransport(page);
+  await page.setViewportSize({ width: 1000, height: 1200 });
+  await page.goto('/blog-layout-fixture');
+  const originalArticle = await page.locator('article').innerHTML();
+  await startBuiltTranslator(page);
+  await expect(page.locator('[data-oit-pending="true"]')).toHaveCount(0);
+  await expect(page.locator('#post-title + [data-oit-owned="translation"]')).toHaveText('我如何自托管我的智能体工厂');
+
+  // Split-bar brand stays grouped on the left instead of drifting to the center.
+  const brandBox = (await page.locator('#brand').boundingBox())!;
+  const brandTransBox = (await page.locator('#brand + [data-oit-owned="translation"]').boundingBox())!;
+  expect(Math.abs(brandTransBox.y - brandBox.y)).toBeLessThan(6);
+  expect(brandTransBox.x - (brandBox.x + brandBox.width)).toBeGreaterThanOrEqual(2);
+  expect(brandTransBox.x - (brandBox.x + brandBox.width)).toBeLessThan(16);
+
+  // Horizontal flex nav items stay on a single line instead of stacking vertically.
+  const navAboutLink = (await page.locator('#nav-about > a').boundingBox())!;
+  const navAboutTrans = (await page.locator('#nav-about [data-oit-owned="translation"]').boundingBox())!;
+  expect(Math.abs(navAboutTrans.y - navAboutLink.y)).toBeLessThan(6);
+  expect(navAboutTrans.x - (navAboutLink.x + navAboutLink.width)).toBeGreaterThanOrEqual(2);
+  expect(navAboutTrans.x - (navAboutLink.x + navAboutLink.width)).toBeLessThan(16);
+
+  // Title translation binds tightly under h1 instead of inheriting h1's 40px top margin.
+  const titleBox = (await page.locator('#post-title').boundingBox())!;
+  const titleTransBox = (await page.locator('#post-title + [data-oit-owned="translation"]').boundingBox())!;
+  const metaBox = (await page.locator('#post-meta').boundingBox())!;
+  const titlePairGap = titleTransBox.y - (titleBox.y + titleBox.height);
+  const titleMetaGap = metaBox.y - (titleTransBox.y + titleTransBox.height);
+  expect(titlePairGap).toBeGreaterThanOrEqual(2);
+  expect(titlePairGap).toBeLessThanOrEqual(6);
+  expect(titleMetaGap).toBeGreaterThan(titlePairGap);
+
+  // Body paragraphs group tightly with their translations while preserving the 22px inter-paragraph break.
+  const p1Box = (await page.locator('#p1').boundingBox())!;
+  const p1TransBox = (await page.locator('#p1 + [data-oit-owned="translation"]').boundingBox())!;
+  const p2Box = (await page.locator('#p2').boundingBox())!;
+  const paraPairGap = p1TransBox.y - (p1Box.y + p1Box.height);
+  const paraNextGap = p2Box.y - (p1TransBox.y + p1TransBox.height);
+  expect(paraPairGap).toBeGreaterThanOrEqual(4);
+  expect(paraPairGap).toBeLessThanOrEqual(8);
+  expect(paraNextGap).toBeGreaterThanOrEqual(paraPairGap * 2.5);
+
+  // Section heading (margin: 36px 0 12px) stays tightly paired with its translation.
+  const h2Box = (await page.locator('#section-title').boundingBox())!;
+  const h2TransBox = (await page.locator('#section-title + [data-oit-owned="translation"]').boundingBox())!;
+  const p3Box = (await page.locator('#p3').boundingBox())!;
+  const h2PairGap = h2TransBox.y - (h2Box.y + h2Box.height);
+  const h2NextGap = p3Box.y - (h2TransBox.y + h2TransBox.height);
+  expect(h2PairGap).toBeGreaterThanOrEqual(2);
+  expect(h2PairGap).toBeLessThanOrEqual(6);
+  expect(h2NextGap).toBeGreaterThan(h2PairGap * 2);
+
+  // A former :last-child paragraph still gets the tight intra-pair gap without adding trailing card margin.
+  const cardLastBox = (await page.locator('#card-last').boundingBox())!;
+  const cardLastTransBox = (await page.locator('#card-last + [data-oit-owned="translation"]').boundingBox())!;
+  const cardBox = (await page.locator('#card').boundingBox())!;
+  const cardPairGap = cardLastTransBox.y - (cardLastBox.y + cardLastBox.height);
+  expect(cardPairGap).toBeGreaterThanOrEqual(4);
+  expect(cardPairGap).toBeLessThanOrEqual(8);
+  expect((cardBox.y + cardBox.height) - (cardLastTransBox.y + cardLastTransBox.height)).toBeCloseTo(17, 1);
+
+  // Vertical flex stack subtracts row-gap inside the pair while preserving 20px between pairs.
+  const stackHBox = (await page.locator('#stack-h').boundingBox())!;
+  const stackHTransBox = (await page.locator('#stack-h + [data-oit-owned="translation"]').boundingBox())!;
+  const stackPBox = (await page.locator('#stack-p').boundingBox())!;
+  const stackPairGap = stackHTransBox.y - (stackHBox.y + stackHBox.height);
+  const stackNextGap = stackPBox.y - (stackHTransBox.y + stackHTransBox.height);
+  expect(stackPairGap).toBeGreaterThanOrEqual(2);
+  expect(stackPairGap).toBeLessThanOrEqual(6);
+  expect(stackNextGap).toBeCloseTo(20, 1);
+
+  // Restore leaves the original article DOM intact.
+  await page.getByRole('button', { name: 'Restore original page' }).click();
+  await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
+  expect(await page.locator('article').innerHTML()).toBe(originalArticle);
+});

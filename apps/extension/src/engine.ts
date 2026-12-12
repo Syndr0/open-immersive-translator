@@ -1,5 +1,5 @@
 import { OWNED, inlineTail, owned, paragraphCandidates, paragraphOwner, renderTranslation, scanParagraphs, serializeParagraph, translatable, type Serialization } from './dom';
-import { createTranslationPresentation } from './presentation';
+import { createTranslationPresentation, syncSiblingSpacing } from './presentation';
 
 export interface TranslationReply {
   results: Array<{ id: string; text: string }>;
@@ -379,15 +379,19 @@ export class PageTranslator {
       record.wrapper.replaceChildren();
       return record.wrapper;
     }
-    const { element, placement } = createTranslationPresentation(record.host, record.source.sourceText.length);
+    const tail = inlineTail(record.host);
+    const wasLast = !tail && !record.host.nextElementSibling;
+    const { element, placement } = createTranslationPresentation(record.host, record.source.sourceText.length, { inside: !!tail });
     element.setAttribute(OWNED, 'translation');
     element.className = `oit-translation oit-${this.options?.theme ?? 'subtle'}`;
     element.setAttribute('lang', this.options?.targetLanguage ?? '');
     element.setAttribute('dir', /^(ar|he|fa|ur)(-|$)/.test(this.options?.targetLanguage ?? '') ? 'rtl' : 'auto');
-    const tail = inlineTail(record.host);
     if (tail) tail.after(element);
     else if (placement === 'append') record.host.append(element);
-    else record.host.after(element);
+    else {
+      record.host.after(element);
+      if (wasLast) syncSiblingSpacing(record.host, element);
+    }
     record.wrapper = element;
     return element;
   }
