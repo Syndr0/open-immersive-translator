@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, ChevronsDownUp, ChevronsUpDown, Columns2, LoaderCircle, Maximize, Minimize,
+  AlertCircle, ArrowDownToLine, Columns2, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import {
@@ -45,6 +45,25 @@ function initialReaderLink() {
 const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; } };
 /** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
 const NARROW = '(max-width: 1000px)';
+
+/** Outward/inward vertical arrow pair for expanding or collapsing all outline sections. */
+function OutlineFoldIcon({ expanded }: { expanded: boolean }) {
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {expanded ? (
+        <>
+          <path d="M8 1.75v4.5M5.5 4 8 6.5 10.5 4" />
+          <path d="M8 14.25v-4.5M5.5 12 8 9.5 10.5 12" />
+        </>
+      ) : (
+        <>
+          <path d="M8 6.5V2M5.5 4.25 8 1.75l2.5 2.5" />
+          <path d="M8 9.5V14M5.5 11.75 8 14.25l2.5-2.5" />
+        </>
+      )}
+    </svg>
+  );
+}
 
 function ReaderApp() {
   const { t } = useI18n();
@@ -698,7 +717,7 @@ function ReaderApp() {
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
       <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
         <div className="sidebar-head">
-          <a className="brand" href="/" aria-label={t('home')}><BrandMark size={28} /></a>
+          <span className="brand" aria-hidden="true"><BrandMark size={28} /></span>
           <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
         </div>
         <div className="library-heading">
@@ -727,7 +746,7 @@ function ReaderApp() {
                 title={t(allOutlineCollapsed ? 'expandAllSections' : 'collapseAllSections')}
                 onClick={toggleAllOutlineSections}
               >
-                {allOutlineCollapsed ? <ChevronsUpDown size={16} /> : <ChevronsDownUp size={16} />}
+                <OutlineFoldIcon expanded={!allOutlineCollapsed} />
               </button>
             </div>
           )}
