@@ -170,7 +170,7 @@ test('progress exposes cache hits and out-of-order completions with independent 
   const snapshots: TranslationResponse[] = [];
   const segments = [{ id: 'slow', text: 'Slow' }, { id: 'cache', text: 'Cached' }, { id: 'fast', text: 'Fast' }, { id: 'alias', text: 'Fast' }, { id: 'blank', text: ' ' }];
   const resultPromise = broker.translate({ segments, targetLanguage: 'fr' }, undefined, snapshot => { snapshots.push(snapshot); });
-  assert.deepEqual(snapshots.map(snapshot => snapshot.results.map(result => result.id)), [['cache'], ['cache', 'blank']]);
+  assert.deepEqual(snapshots.map(snapshot => snapshot.results.map(result => result.id)), [['cache', 'blank']]);
   snapshots[0]!.results[0]!.text = 'observer mutation';
   snapshots[0]!.results.push({ id: 'injected', text: 'injected' });
   pending.get('Fast')!.finish();
@@ -180,13 +180,13 @@ test('progress exposes cache hits and out-of-order completions with independent 
   assert.equal(partial.results[0]!.text, 'fr: Cached');
   assert.equal(partial.results[0]!.cached, true);
   assert.equal(partial.results[1]!.cached, false);
-  assert.notStrictEqual(partial.results[0], snapshots[1]!.results[0]);
+  assert.notStrictEqual(partial.results[0], snapshots[0]!.results[0]);
   pending.get('Slow')!.finish();
   const result = await resultPromise;
   assert.deepEqual(result.results.map(result => result.id), segments.map(segment => segment.id));
   assert.deepEqual(result.errors, []);
   assert.notStrictEqual(result.results, snapshots.at(-1)!.results);
-  assert.deepEqual(snapshots[1]!.results.map(result => result.id), ['cache', 'blank']);
+  assert.deepEqual(snapshots[0]!.results.map(result => result.id), ['cache', 'blank', 'injected']);
 });
 
 test('a marker-invalid batch member fails its aliases while valid peers alone enter cache', async () => {
@@ -639,4 +639,48 @@ test('balanceBatches evens out heavy-tail loads without adding extra batches or 
   const maxWeight = Math.max(...out.map(b => b.reduce((s, c) => s + c.text.length, 0)));
   assert.ok(maxWeight <= 8500, `expected balanced max weight <= 8500, got ${maxWeight}`);
   assert.deepEqual(out.flat().map(c => c.id), realistic.map(c => c.id));
+});
+
+test('cache keys isolate distinct contexts while keeping same-context hits', async () => {
+  let calls = 0;
+  const provider: Provider = {
+    kind: 'ctx', model: 'v1', configured: true,
+    async translate(segments, _source, _target, _signal, context) {
+      calls++;
+      return segments.map(segment => ({
+        id: segment.id,
+        text: context?.includes('geography') ? '河岸' : '银行',
+      }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const finance = await broker.translate({ segments: [{ id: '1', text: 'bank' }], targetLanguage: 'zh-Hans', context: 'finance' });
+  const geography = await broker.translate({ segments: [{ id: '1', text: 'bank' }], targetLanguage: 'zh-Hans', context: 'geography' });
+  const financeAgain = await broker.translate({ segments: [{ id: '1', text: 'bank' }], targetLanguage: 'zh-Hans', context: 'finance' });
+  assert.equal(finance.results[0]!.text, '银行');
+  assert.equal(geography.results[0]!.text, '河岸');
+  assert.equal(geography.results[0]!.cached, false);
+  assert.equal(financeAgain.results[0]!.text, '银行');
+  assert.equal(financeAgain.results[0]!.cached, true);
+  assert.equal(calls, 2);
+});
+
+test('cached pre-scan emits a single batched progress snapshot instead of O(n^2) callbacks', async () => {
+  const provider: Provider = {
+    kind: 'fast', model: 'v1', configured: true, batch: { maxSegments: 100, maxCharacters: 50_000 },
+    async translate(segments) { return segments.map(segment => ({ id: segment.id, text: `zh:${segment.text}` })); },
+  };
+  const broker = new TranslationBroker(provider);
+  const segments = Array.from({ length: 400 }, (_, i) => ({ id: `s${i}`, text: `Sentence number ${i}.` }));
+  await broker.translate({ segments, targetLanguage: 'zh-Hans' });
+  let callbacks = 0;
+  let totalRecords = 0;
+  const cached = await broker.translate({ segments, targetLanguage: 'zh-Hans' }, undefined, snapshot => {
+    callbacks++;
+    totalRecords += snapshot.results.length;
+  });
+  assert.equal(cached.results.length, 400);
+  assert.ok(cached.results.every(item => item.cached));
+  assert.equal(callbacks, 1);
+  assert.equal(totalRecords, 400);
 });

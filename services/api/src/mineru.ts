@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync, strFromU8 } from 'fflate';
 import { formatTable, type BlockType, type DocumentBlock } from '@oit/core';
 import { imageDimensions, mineruRenderScale, pixelsToPt } from './image-size.ts';
@@ -546,10 +547,12 @@ export class MineruService {
    * from the pages it is given.
    */
   async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000), ocrMode: OcrMode = 'auto', sha256sum?: string): Promise<MineruOutput> {
+    const timeoutMs = Math.max(100, Number(this.env.MINERU_TASK_TIMEOUT_MS) || 1_200_000);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     const json = { 'Content-Type': 'application/json' };
     const digest = sha256sum ?? createHash('sha256').update(input).digest('hex');
     const post = (origin: string, mode: OcrMode) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, deadline);
     const create = async (origin: string) => {
       try { return await post(origin, ocrMode); }
       catch (error) {
@@ -563,7 +566,7 @@ export class MineruService {
     try { response = await create(origin); }
     catch (error) {
       // A server found already running may have stopped since; start or find it again once.
-      if (!(error instanceof TypeError) || this.env.MINERU_URL?.trim() || signal.aborted) throw error;
+      if (!(error instanceof TypeError) || this.env.MINERU_URL?.trim() || deadline.aborted) throw error;
       if (this.child) { this.child.kill(); this.child = undefined; }
       this.ready = undefined;
       origin = await this.origin();
@@ -576,15 +579,15 @@ export class MineruService {
       const upload = firstFile.upload?.url;
       // The upload link must stay on the same local service.
       if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
-      await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, signal);
+      await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, deadline);
     }
     let task = created;
     try {
       // A loopback status check is cheap; checking often matters when a PDF is read in several parts.
       while (!['completed', 'failed', 'canceled'].includes(task.status)) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        signal.throwIfAborted();
-        task = await (await this.call(origin, `/v1/tasks/${encodeURIComponent(created.task_id)}`, {}, signal)).json() as Task;
+        await delay(100, undefined, { signal: deadline });
+        deadline.throwIfAborted();
+        task = await (await this.call(origin, `/v1/tasks/${encodeURIComponent(created.task_id)}`, {}, deadline)).json() as Task;
       }
     } catch (error) {
       await fetch(`${origin}/v1/tasks/${encodeURIComponent(created.task_id)}/cancel`, { method: 'POST', signal: AbortSignal.timeout(5000) }).catch(() => {});
@@ -593,7 +596,7 @@ export class MineruService {
     const file = task.files[0];
     if (task.status !== 'completed' || !file?.result_url) throw new Error(`MinerU could not read this PDF${file?.error?.message || task.error?.message ? `: ${(file?.error?.message || task.error?.message)!.slice(0, 300)}` : ''}`);
     if (new URL(file.result_url).origin !== origin) throw new Error('MinerU returned an unexpected result address');
-    const archive = new Uint8Array(await (await this.call(origin, new URL(file.result_url).pathname, {}, signal)).arrayBuffer());
+    const archive = new Uint8Array(await (await this.call(origin, new URL(file.result_url).pathname, {}, deadline)).arrayBuffer());
     return unpackMineruArchive(archive);
   }
 

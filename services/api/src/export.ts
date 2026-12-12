@@ -62,7 +62,8 @@ table{border-collapse:collapse;width:100%;break-inside:avoid;font-size:14px}th,t
 
 export function exportDocument(record: DocumentRecord, language: string, format: string, mode: string, images: ReadonlyMap<string, string> = new Map(), assetWidthsPt: ReadonlyMap<string, number> = new Map()) {
   const translation = record.translations[language];
-  const bilingual = mode !== 'translated';
+  const sourceOnly = mode === 'source';
+  const bilingual = mode !== 'translated' && !sourceOnly;
   if (format === 'md') {
     return `# ${record.document.name}\n\n` + record.document.blocks.map(block => {
       const image = block.asset ? images.get(block.asset) : undefined;
@@ -74,18 +75,21 @@ export function exportDocument(record: DocumentRecord, language: string, format:
         : block.type === 'table' ? (image ? `![](${image})` : text)
         : block.type === 'list' ? `${block.marker ?? '-'} ${text}` : text;
       };
-      if (!isTranslatable(block)) return render(block.text);
+      if (sourceOnly || !isTranslatable(block)) return render(block.text);
       const target = translation?.units[block.id];
       return bilingual ? `${render(block.text)}${target ? `\n\n${render(target)}` : '\n\n[Untranslated source]'}` : target !== undefined ? render(target) : `${render(block.text)}\n\n[Untranslated source]`;
     }).filter(Boolean).join('\n\n');
   }
   const frontMatter = frontMatterRoles(record.document.blocks);
-  return `<!doctype html><html lang="${escapeHtml(language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(record.document.name)}</title><style>${STYLE}</style></head><body>${frontMatter.size ? '' : `<p class="note">Open Immersive Translator · ${escapeHtml(language)} · ${bilingual ? 'Bilingual' : 'Translated'}</p>`}${record.document.blocks.map((block, index) => {
+  const htmlLang = sourceOnly ? 'und' : escapeHtml(language);
+  const modeLabel = sourceOnly ? 'Source' : bilingual ? 'Bilingual' : 'Translated';
+  return `<!doctype html><html lang="${htmlLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(record.document.name)}</title><style>${STYLE}</style></head><body>${frontMatter.size ? '' : `<p class="note">Open Immersive Translator${sourceOnly ? '' : ` · ${escapeHtml(language)}`} · ${modeLabel}</p>`}${record.document.blocks.map((block, index) => {
     const target = translation?.units[block.id];
     const role = frontMatter.get(index);
     const widthPt = block.widthPt ?? (block.asset ? assetWidthsPt.get(block.asset) : undefined);
     let inner: string;
     if (!isTranslatable(block)) inner = blockHtml(block, block.text, block.asset ? images.get(block.asset) : undefined, widthPt);
+    else if (sourceOnly) inner = `<div class="source">${blockHtml(block, block.text)}</div>`;
     else if (block.type === 'table' && target !== undefined) inner = bilingual ? tableHtml(block.text, target) : tableHtml(target);
     else if (bilingual && target?.trim() === block.text.trim()) inner = `<div class="source">${blockHtml(block, block.text)}</div>`;
     else inner = `${bilingual || target === undefined ? `<div class="source">${blockHtml(block, block.text)}</div>` : ''}${target !== undefined ? `<div class="translation" dir="auto">${blockHtml(block, target)}</div>` : '<p class="note">Untranslated source</p>'}`;

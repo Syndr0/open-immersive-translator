@@ -28,8 +28,17 @@ export function ProviderMenu({ health, loading, onChanged, onSettings }: {
 
   async function load() {
     setError('');
-    try { setChoices(await request<Choices>('/api/settings/services')); }
-    catch (caught) { setChoices(null); setError(uiError(caught)); }
+    try {
+      const next = await request<Choices>('/api/settings/services');
+      setChoices(next);
+      if (
+        !health ||
+        next.active.kind !== health.provider.kind ||
+        next.active.model !== health.provider.model ||
+        next.active.name !== health.provider.name ||
+        next.active.configured !== health.provider.configured
+      ) onChanged();
+    } catch (caught) { setChoices(null); setError(uiError(caught)); }
   }
   async function choose(close: () => void, kind: string, model?: string) {
     setPending(model === undefined ? `s:${kind}` : `m:${model}`); setError('');

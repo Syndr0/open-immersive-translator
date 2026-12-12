@@ -1,11 +1,11 @@
 """Docling layout adapter for papers.
 
-Usage: parse.py INPUT.pdf ASSET_DIR [agent|local]
+Usage: parse.py INPUT.pdf ASSET_DIR [images|local]
 Stdout is one JSON object: {"pageCount": n, "blocks": [...]}. Figures are
 written to ASSET_DIR as figure-N.png and formula crops as formula-N.png.
 
-Formula mode "agent" (default) skips Docling's formula model, which is slow on
-a laptop CPU: each formula is kept as an image for an AI agent to read later.
+Formula mode "images" (default) skips Docling's formula model, which is slow on
+a laptop CPU: each display formula is kept as a cropped image.
 "local" runs the model and keeps an image only where it fails.
 """
 import contextlib
@@ -121,8 +121,7 @@ def blocks_from(document, asset_dir):
             if text:
                 blocks.append({"type": "formula", "text": text, "page": page(item)})
             else:
-                # Unread formula: the crop is shown until an agent supplies LaTeX. The
-                # text-layer reading is a hint for that agent, not a rendering.
+                # Unread formula: render the cropped image; keep text-layer reading as alt hint.
                 name, width_pt = save_image(item, "formula")
                 if name:
                     block = {"type": "formula", "text": "", "asset": name, "hint": " ".join((item.orig or "").split())[:2000], "page": page(item)}
@@ -154,7 +153,7 @@ def blocks_from(document, asset_dir):
 
 def main():
     source, asset_dir = sys.argv[1], sys.argv[2]
-    formulas = "local" if len(sys.argv) > 3 and sys.argv[3] == "local" else "agent"
+    formulas = "local" if len(sys.argv) > 3 and sys.argv[3] == "local" else "images"
     # Keep conversion progress and model logging away from the JSON protocol.
     with contextlib.redirect_stdout(sys.stderr):
         document = convert(source, ocr=False, formulas=formulas)

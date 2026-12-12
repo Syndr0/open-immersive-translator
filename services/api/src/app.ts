@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, isPendingFormula, isTranslatable, protect, restore, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, isTranslatable, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
@@ -17,7 +17,6 @@ import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
 import { exportDocument } from './export.ts';
 import { inferAssetWidthPt } from './image-size.ts';
-import katex from 'katex';
 import { CLI_KINDS, PROVIDER_KINDS, SettingsFile, compatibleKind, currentKind, forWebsites, isCompatibleKind, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, removeCompatibleApi, serviceDisplayName, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
 const language = z.string().trim().min(2).max(60).regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/, 'Use a language tag such as en, zh-Hans or auto');
@@ -47,29 +46,45 @@ function advance(job: TranslationJob): void {
   job.progress = Math.max(job.progress ?? 0, job.total ? Math.min(0.99, job.completed / job.total) : 0);
 }
 
-export async function createApp(options: { dataDir?: string; provider?: Provider; env?: NodeJS.ProcessEnv } = {}) {
+export async function createApp(options: { dataDir?: string; provider?: Provider; env?: NodeJS.ProcessEnv; recoverInterrupted?: boolean } = {}) {
   const env = options.env || process.env;
   const store = new Store(options.dataDir || resolve(repoRoot, env.DATA_DIR || '.data'));
-  await store.initialize();
+  await store.initialize({ recoverInterrupted: options.recoverInterrupted });
   const mineru = new MineruService(env, repoRoot, resolve(store.directory, 'mineru'));
   mineru.warm();
+  const corruptedProvider = (message: string): Provider => ({
+    kind: 'unconfigured',
+    model: '',
+    configured: false,
+    async translate() { throw new Error(message); },
+  });
   // The service chosen in the app wins over the environment and can change while running.
   const settingsFile = new SettingsFile(store.directory);
-  let saved = options.provider ? undefined : await settingsFile.load();
-  let provider = options.provider || providerFromEnv(env);
+  const loadedSettings = options.provider ? {} : await settingsFile.loadWithStatus();
+  let saved = loadedSettings.settings;
+  let settingsError = loadedSettings.error;
+  let provider = options.provider || (settingsError ? corruptedProvider(settingsError) : providerFromEnv(env));
   if (saved) {
     try { provider = providerFromEnv(settingsToEnv(saved, env)); }
-    catch { saved = undefined; }
+    catch (error) {
+      saved = undefined;
+      settingsError = `Saved translation settings could not be applied: ${error instanceof Error ? error.message : String(error)}`;
+      provider = corruptedProvider(settingsError);
+    }
+  }
+  if (settingsError) {
+    console.error(JSON.stringify({ level: 'error', time: new Date().toISOString(), file: 'settings.json', message: settingsError }));
   }
   let broker = new TranslationBroker(provider, store);
   const providerSettings = (): ProviderSettings => saved ?? settingsFromEnv(env);
-  let activeKind = saved?.kind ?? provider.kind;
-  let activeWebsiteKind = forWebsites(activeKind) ? activeKind : (saved?.websiteKind ?? 'microsoft-free');
+  let activeKind = settingsError ? provider.kind : (saved?.kind ?? provider.kind);
+  let activeWebsiteKind = settingsError ? provider.kind : (forWebsites(activeKind) ? activeKind : (saved?.websiteKind ?? 'microsoft-free'));
   // Websites never go to a CLI: they share the documents' service when it suits them,
   // and otherwise use the last other service chosen. Hosted OpenAI-compatible services
   // (such as DeepSeek) get the lean streaming website mode to minimize tokens and latency.
   const websiteProviderFor = (documents: Provider, docKind: string): { provider: Provider; kind: string } => {
     if (options.provider && documents === options.provider) return { provider: documents, kind: docKind };
+    if (settingsError) return { provider: documents, kind: docKind };
     const settings = providerSettings();
     if (forWebsites(docKind)) {
       if (!isCompatibleKind(docKind)) return { provider: documents, kind: docKind };
@@ -109,7 +124,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     for (const wake of waiters) wake();
   };
   const generations = new Map<string, number>();
-  const activeTranslations = new Map<string, AbortController>();
+  const activeTranslations = new Map<string, { job: TranslationJob; controller: AbortController }>();
   // PDFs still being read in the background, by document, so a delete or shutdown stops them.
   const parsing = new Map<string, AbortController>();
   const parsingDocuments = new Set<AbortController>();
@@ -155,7 +170,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   };
   const adoptSettings = async (next: { settings: ProviderSettings; provider: Provider }) => {
     await settingsFile.save(next.settings);
-    saved = next.settings; useProvider(next.provider, next.settings.kind);
+    saved = next.settings; settingsError = undefined; useProvider(next.provider, next.settings.kind);
   };
   const isConfigured = (settings: ProviderSettings, kind = settings.kind) => { try { return providerFromEnv(settingsToEnv(settings, env, kind)).configured; } catch { return false; } };
   const modelsOf = (settings: ProviderSettings, kind = settings.kind) => listModels(settings, AbortSignal.timeout(6_000), kind).catch(() => [] as string[]);
@@ -225,7 +240,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   app.delete('/api/settings/provider', appOnly, async (_request, response) => {
     const next = providerFromEnv(env);
     await settingsFile.save(undefined);
-    saved = undefined; useProvider(next, next.kind);
+    saved = undefined; settingsError = undefined; useProvider(next, next.kind);
     response.json(settingsView());
   });
   // Tries unsaved choices with one real sentence, so mistakes surface before saving.
@@ -285,8 +300,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     try { name = decodeURIComponent(request.get('X-File-Name') || 'document.txt').split(/[\\/]/).pop()!.replace(/[\x00-\x1f]/g, '').slice(0, 200); }
     catch { response.status(400).json({ error: 'Invalid filename encoding' }); return; }
     const input = request.body;
-    // The same file read by the same parser gives the same blocks: reuse them,
-    // including formulas an agent has repaired since.
+    // The same file read by the same parser gives the same blocks: reuse them.
     const key = parserKey(name, env);
     const cached = await store.findParsed(sourceHash(input), key);
     if (cached) {
@@ -323,16 +337,21 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       if (created) parsing.delete(created);
     }
   });
-  app.get('/api/documents', async (_request, response) => { response.json({ documents: await store.list() }); });
+  app.get('/api/documents', async (request, response) => {
+    const query = typeof request.query.q === 'string' ? request.query.q : undefined;
+    response.json({ documents: await store.list(query) });
+  });
   app.get('/api/documents/:id', async (request, response) => {
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const selected = typeof request.query.targetLanguage === 'string' ? request.query.targetLanguage : record.latestLanguage;
-    response.json({ document: record.document, translations: selected ? record.translations[selected] : undefined });
+    const running = selected ? activeTranslations.get(`${record.document.id}:${selected}`)?.job : undefined;
+    const activeJob = running && (running.status === 'queued' || running.status === 'running') ? running : undefined;
+    response.json({ document: record.document, translations: selected ? record.translations[selected] : undefined, ...(activeJob ? { activeJob } : {}) });
   });
   app.delete('/api/documents/:id', async (request, response) => {
     const id = request.params.id;
-    for (const [key, controller] of activeTranslations) if (key.startsWith(`${id}:`)) controller.abort(new Error('Document deleted'));
+    for (const [key, entry] of activeTranslations) if (key.startsWith(`${id}:`)) entry.controller.abort(new Error('Document deleted'));
     parsing.get(id)?.abort(new Error('Document deleted'));
     if (!(await store.delete(id))) { response.status(404).json({ error: 'Document not found' }); return; }
     response.status(204).end();
@@ -356,13 +375,13 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const input = translationSchema.parse(request.body);
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
-    activeTranslations.get(translationKey)?.abort(new Error('Superseded by a newer translation'));
+    activeTranslations.get(translationKey)?.controller.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
     generations.set(translationKey, generation);
     const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length + unreadEstimate(record.document), progress: 0 };
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
-    activeTranslations.set(translationKey, controller);
+    activeTranslations.set(translationKey, { job, controller });
     response.status(202).json({ jobId: job.id });
     const jobBroker = broker, jobProvider = provider;
     const changed = () => { if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer translations were preserved'); };
@@ -371,7 +390,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       const failures: string[] = [];
       // Saves blocks whose every segment has arrived, as each provider request
       // finishes, so progress moves steadily and a stop keeps what was done. A newer
-      // job or agent translations for this language take precedence.
+      // job for this language takes precedence.
       const commit = async (units: Record<string, string>) => {
         if (!Object.keys(units).length || generations.get(translationKey) !== generation) return;
         if (!(await store.saveUnits(record.document.id, input.targetLanguage, units))) throw new Error('Document was deleted');
@@ -496,6 +515,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
               }
               job.completed = completedBlocks.size;
               advance(job);
+              notifyJob(job.id);
               // Saves run one after another, so an older batch never lands after a newer one.
               saving = saving.then(() => commit(units));
               return saving;
@@ -549,7 +569,11 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     })().catch(error => {
       if (controller.signal.aborted) job.status = 'cancelled';
       else { job.status = 'failed'; job.error = error instanceof Error ? error.message : 'Translation failed'; }
-    }).finally(() => { controllers.delete(job.id); if (activeTranslations.get(translationKey) === controller) activeTranslations.delete(translationKey); });
+    }).finally(() => {
+      controllers.delete(job.id);
+      if (activeTranslations.get(translationKey)?.controller === controller) activeTranslations.delete(translationKey);
+      notifyJob(job.id);
+    });
   });
   app.get('/api/jobs/:id', (request, response) => {
     const job = jobs.get(request.params.id);
@@ -576,85 +600,37 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     }
     response.json(job);
   });
-  // An agent can supply its own translations without a separate model/API account.
-  // Validate the entire batch before cancelling work or changing any saved value.
-  app.post('/api/documents/:id/translations', async (request, response) => {
-    const input = z.object({
-      targetLanguage: language,
-      segments: z.array(z.object({ id: z.string().min(1).max(200), text: z.string().min(1).max(100_000) })).min(1).max(100),
-    }).parse(request.body);
-    if (input.segments.reduce((sum, segment) => sum + segment.text.length, 0) > 200_000) {
-      response.status(400).json({ error: 'Translation batch exceeds 200000 characters' }); return;
-    }
-    const record = await store.load(request.params.id);
-    if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
-    const blocks = new Map(record.document.blocks.map(block => [block.id, block]));
-    const seen = new Set<string>();
-    const validated: Record<string, string> = {};
-    for (const segment of input.segments) {
-      const block = blocks.get(segment.id);
-      if (!block || !isTranslatable(block) || seen.has(segment.id)) {
-        response.status(400).json({ error: 'Use unique IDs of translatable document blocks' }); return;
-      }
-      if (!segment.text.trim()) { response.status(400).json({ error: 'Translations must not be blank' }); return; }
-      seen.add(segment.id);
-      try { validated[segment.id] = restore(segment.text, protect(block.text)); }
-      catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'Translation does not match its block' }); return; }
-    }
-    const translationKey = `${record.document.id}:${input.targetLanguage}`;
-    generations.set(translationKey, (generations.get(translationKey) || 0) + 1);
-    activeTranslations.get(translationKey)?.abort(new Error('Agent translations saved; pending job cancelled'));
-    // Only these blocks are written; other blocks and languages stay as they are.
-    if (!(await store.saveUnits(record.document.id, input.targetLanguage, validated))) { response.status(404).json({ error: 'Document not found' }); return; }
-    const current = (await store.load(record.document.id))!;
-    const translatable = current.document.blocks.filter(isTranslatable);
-    const translated = translatable.filter(block => current.translations[input.targetLanguage]!.units[block.id] !== undefined).length;
-    response.json({ documentId: current.document.id, targetLanguage: input.targetLanguage, method: 'agent', saved: seen.size, translated, total: translatable.length, complete: translated === translatable.length });
-  });
   app.post('/api/jobs/:id/cancel', (request, response) => {
     const job = jobs.get(request.params.id);
     if (!job) { response.status(404).json({ error: 'Job not found' }); return; }
     if (job.status === 'queued' || job.status === 'running') { controllers.get(job.id)?.abort(new Error('Translation cancelled')); job.status = 'cancelled'; notifyJob(job.id); }
     response.json(job);
   });
-  // An agent reads formula images with its own model and supplies LaTeX. The batch is
-  // validated as a whole, so one unreadable formula never leaves the others half-saved.
-  app.put('/api/documents/:id/formulas', async (request, response) => {
-    const input = z.object({ formulas: z.array(z.object({ id: z.string().min(1).max(200), latex: z.string().trim().min(1).max(5000) }).strict()).min(1).max(100) }).strict().parse(request.body);
-    const record = await store.load(request.params.id);
-    if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
-    // New pages replace the block list; a repair made now could be overwritten.
-    if (record.document.parsing) throw new ClientError('This document is still being read. Save formulas once every page is in.', 409);
-    const blocks = new Map(record.document.blocks.map(block => [block.id, block]));
-    const seen = new Set<string>();
-    const problems: string[] = [];
-    for (const { id, latex } of input.formulas) {
-      if (blocks.get(id)?.type !== 'formula' || seen.has(id)) { problems.push(`${id}: not a formula block of this document, or listed twice`); continue; }
-      seen.add(id);
-      // Links, images and HTML attributes are never rendered; KaTeX would show them as red error text.
-      const untrusted: string[] = [];
-      try {
-        katex.renderToString(latex, { displayMode: true, throwOnError: true, trust: context => { untrusted.push(context.command); return false; }, strict: 'ignore', maxExpand: 1000 });
-        if (untrusted.length) problems.push(`${id}: ${[...new Set(untrusted)].join(', ')} is not allowed in a formula`);
-      } catch (error) { problems.push(`${id}: ${error instanceof Error ? error.message.replace(/^KaTeX parse error: /, '').slice(0, 300) : 'invalid LaTeX'}`); }
-    }
-    if (problems.length) { response.status(400).json({ error: `No formulas were saved. Fix these and resubmit the batch: ${problems.join('; ')}` }); return; }
-    // Changed in one transaction, so a concurrent translation of other blocks is kept.
-    const latexById = new Map(input.formulas.map(({ id, latex }) => [id, latex]));
-    const updated = await store.updateDocument(record.document.id, document => ({ ...document, blocks: document.blocks.map(block => latexById.has(block.id) ? { ...block, text: latexById.get(block.id)! } : block) }));
-    if (!updated) { response.status(404).json({ error: 'Document not found' }); return; }
-    const formulas = updated.blocks.filter(block => block.type === 'formula');
-    response.json({ documentId: updated.id, saved: latexById.size, pending: formulas.filter(isPendingFormula).length, total: formulas.length });
-  });
   app.get('/api/documents/:id/export', async (request, response) => {
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const selected = typeof request.query.targetLanguage === 'string' ? request.query.targetLanguage : record.latestLanguage || 'unknown';
     const format = request.query.format === 'md' ? 'md' : 'html';
-    const mode = request.query.mode === 'translated' ? 'translated' : 'bilingual';
+    const mode = request.query.mode === 'translated' ? 'translated' : request.query.mode === 'source' ? 'source' : 'bilingual';
+    const allowPartial = request.query.allowPartial === 'true';
+    if (record.document.parsing && !allowPartial) {
+      const { pages, total } = record.document.parsing;
+      response.status(409).json({
+        error: `Document is still being read (${pages}/${total} pages). Wait for reading to finish or explicitly export with allowPartial=true.`,
+        code: 'parsing_incomplete',
+      });
+      return;
+    }
     const units = record.translations[selected]?.units || {};
-    const missing = record.document.blocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
-    if (missing.length && request.query.allowPartial !== 'true') { response.status(409).json({ error: `${missing.length} blocks are untranslated. Complete translation or explicitly export with allowPartial=true.` }); return; }
+    const missing = mode === 'source' ? [] : record.document.blocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
+    if (missing.length && !allowPartial) {
+      response.status(409).json({
+        error: `${missing.length} blocks are untranslated. Complete translation or explicitly export with allowPartial=true.`,
+        code: 'translation_incomplete',
+        missing: missing.length,
+      });
+      return;
+    }
     response.type(format === 'md' ? 'text/markdown' : 'text/html');
     response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(exportFilename(record.document.name, selected, mode, format))}`);
     response.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");

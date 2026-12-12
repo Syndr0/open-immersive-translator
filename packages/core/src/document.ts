@@ -1,4 +1,4 @@
-/** Browser-safe document helpers shared by the API, reader and agent service. */
+/** Browser-safe document helpers shared by the API and reader. */
 import type { DocumentBlock, Segment } from './types.ts';
 
 export type { BlockType, DocumentBlock } from './types.ts';
@@ -74,9 +74,6 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
   if (abstractIsHeading) roles.set(abstractIndex, 'abstract');
   return roles;
 }
-
-/** A formula whose LaTeX is not known yet; its image is shown until an agent reads it. */
-export const isPendingFormula = (block: Pick<DocumentBlock, 'type' | 'text' | 'asset'>) => block.type === 'formula' && !block.text.trim() && !!block.asset;
 
 const CELL_SEPARATOR = /(?<!\\)\|/;
 

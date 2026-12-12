@@ -4,7 +4,7 @@
 
 Website paragraphs and document blocks become `{id, text}` segments with source/target language. The server selects an environment-configured provider, protects inline literals, validates identified results and caches compatible successful translations. Provider output remains text; it is never trusted as executable page HTML.
 
-Original source content and translated overlays are stored separately. A document can be translated again without repeating parsing. Job progress records count actual units; cancellation prevents a late job from publishing a newer result. Human translation edits are saved as translated values rather than changing the parsed source.
+Original source content and translated overlays are stored separately. A document can be translated again without repeating parsing. Job progress records count actual units; cancellation prevents a late job from publishing a newer result.
 
 The OpenAI-compatible chat adapter requests identified JSON translations (and streams compact line-delimited output for websites) from an instruction model. The optional Codex and Antigravity adapters invoke installed CLIs with existing authentication in isolated temporary workspaces without coding tools. Provider keys stay on the backend.
 
@@ -30,7 +30,7 @@ Documents become typed blocks: `heading`, `paragraph`, `list` (with its marker),
 
 Basic parsing supports text-layer PDF, TXT, Markdown, HTML and DOCX. For PDFs, a layout pass over PDF.js text positions recovers headings (font size and numbering), two-column reading order, lists, captions, footnotes and one block per reference; it rejoins hyphenated words and paragraphs split by page breaks, and drops page numbers, running headers and rotated margin text. It cannot see figures, formulas or table grids. HTML is reduced to safe readable content; importing a document does not execute its scripts.
 
-The recommended PDF parser is MinerU, run as its own local service that the API starts with the models preloaded (`services/api/src/mineru.ts`). Its structured output becomes the same blocks: inline math as `$…$` in prose, display formulas as LaTeX with a cropped image kept for agent review, HTML tables with merged cells as grids, and boxed theorems that layout analysis labels as code or one-column tables turned back into prose. If it fails, the import falls back to Docling, then to the built-in parser, with a note on the document.
+The recommended PDF parser is MinerU, run as its own local service that the API starts with the models preloaded (`services/api/src/mineru.ts`). Its structured output becomes the same blocks: inline math as `$…$` in prose, display formulas as LaTeX with a cropped image fallback, HTML tables with merged cells as grids, and boxed theorems that layout analysis labels as code or one-column tables turned back into prose. If it fails, the import falls back to Docling, then to the built-in parser, with a note on the document.
 
 The optional Python worker runs Docling with table structure and figure extraction, and emits the same typed blocks plus PNG images. Display formulas are kept as images by default (a formula block with empty LaTeX, an image asset and the PDF text as a hint) because Docling's formula model is too slow on typical CPUs. `DOCLING_FORMULAS=local` runs Docling's model instead. Pages without a text layer are recognized with OCR. Install `workers` requirements in a Python environment and configure:
 
@@ -52,7 +52,6 @@ The API binds to loopback. Provider credentials come from environment variables 
 ## Deliberate future work
 
 - Source geometry for layout-preserving PDF output.
-- Incremental document revisions and stronger edit-conflict handling.
 - Per-site extraction rules authored independently with regression fixtures.
 - Accessible translation-only display, richer trusted inline reconstruction and frame coordination.
 - A separate coordinate-preserving PDF backend with font and overflow handling.

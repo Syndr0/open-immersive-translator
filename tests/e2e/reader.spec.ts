@@ -284,3 +284,139 @@ test('high-DPI figures and tables scale to physical width on screen and print, a
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
 });
+
+test('sidebar switches cleanly between document library with search and article outline with jump-to-heading', async ({ page }) => {
+  await page.goto('/');
+  const tag = Date.now().toString(36);
+  const floraName = `coastal-flora-${tag}.md`;
+  const guideName = `transformer-guide-${tag}.md`;
+  const initialCount = await page.locator('.library-item').count();
+  const upload = async (name: string, body: string) => {
+    await page.getByLabel('Import document', { exact: true }).setInputFiles({
+      name, mimeType: 'text/markdown', buffer: Buffer.from(body),
+    });
+    await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible();
+  };
+
+  await upload(floraName, `# Coastal Flora\n\nMangrove ecosystems thrive in tidal estuaries-${tag}.\n\n## Soil Salinity\n\nSalt tolerance varies across species.\n`);
+  await upload(guideName, '# Introduction\n\nSequence transduction models.\n\n## Model Architecture\n\nEncoder and decoder stacks.\n\n### Multi-Head Attention\n\nScaled dot-product attention in parallel.\n');
+
+  // Search button toggles the minimalist placeholder-free search pill and filters by filename and full text.
+  await page.getByRole('button', { name: 'Search documents', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: 'Search documents', exact: true });
+  await expect(search).toBeFocused();
+  await expect(search).not.toHaveAttribute('placeholder', /.+/);
+  await search.fill(`coastal-flora-${tag}`);
+  await expect(page.locator('.library-item')).toHaveCount(1);
+  await expect(page.locator('.library-item').first()).toContainText(floraName);
+
+  // Full-text search matches body prose even when the filename does not contain the term.
+  await search.fill(`estuaries-${tag}`);
+  await expect(page.locator('.library-item')).toHaveCount(1);
+  await expect(page.locator('.library-item').first()).toContainText(floraName);
+
+  // Clicking outside collapses the search box and restores the full library.
+  await page.locator('.paper').click();
+  await expect(search).toHaveCount(0);
+  await expect(page.locator('.library-item')).toHaveCount(initialCount + 2);
+
+  // Reopen search and verify Escape clears query first, then closes.
+  await page.getByRole('button', { name: 'Search documents', exact: true }).click();
+  await search.fill(`coastal-flora-${tag}`);
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(page.locator('.library-item')).toHaveCount(initialCount + 2);
+  await search.press('Escape');
+  await expect(search).toHaveCount(0);
+
+  // Switch sidebar to Contents (outline) using the shared Segmented control and verify heading hierarchy & click-to-jump.
+  const sidebarSwitch = page.getByRole('group', { name: 'Sidebar view', exact: true });
+  await expect(sidebarSwitch.locator('.segment-indicator')).toHaveCount(1);
+  await sidebarSwitch.getByRole('button', { name: 'Contents', exact: true }).click();
+  const outlineItems = page.locator('.outline-item');
+  await expect(outlineItems).toHaveText(['Introduction', 'Model Architecture', 'Multi-Head Attention']);
+  await outlineItems.nth(2).click();
+  await expect(outlineItems.nth(2)).toHaveClass(/active/);
+
+  // Translating updates outline labels in bilingual mode; switching to Source shows original headings.
+  await page.getByRole('button', { name: 'Translate document', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeEnabled();
+  await expect(outlineItems.first()).toContainText('[Demo');
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await expect(outlineItems).toHaveText(['Introduction', 'Model Architecture', 'Multi-Head Attention']);
+
+  // Switching back to Library restores the document list; Documents returns to import screen and hides the switcher.
+  await sidebarSwitch.getByRole('button', { name: 'Library', exact: true }).click();
+  await expect(page.locator('.library-item')).toHaveCount(initialCount + 2);
+  await page.getByRole('button', { name: 'Documents', exact: true }).click();
+  await expect(sidebarSwitch).toHaveCount(0);
+});
+
+test('source mode exports original-only files before translation, navigation preserves running jobs, and Escape closes mobile drawer', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Import document', { exact: true }).setInputFiles({
+    name: 'source-export.md', mimeType: 'text/markdown', buffer: Buffer.from('# Field Study\n\nA field study of coastal plants.\n'),
+  });
+  await expect(page.getByRole('heading', { name: 'source-export.md', level: 1 })).toBeVisible();
+
+  // Bilingual mode keeps Download disabled before translation; Original mode allows immediate source export.
+  const downloadButton = page.getByRole('button', { name: 'Download', exact: true });
+  await expect(downloadButton).toBeDisabled();
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await expect(downloadButton).toBeEnabled();
+  const downloadPromise = page.waitForEvent('download');
+  await downloadButton.click();
+  await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('source-export-source.md');
+  const { readFile } = await import('node:fs/promises');
+  const content = await readFile((await download.path())!, 'utf8');
+  expect(content).toContain('A field study of coastal plants.');
+  expect(content).not.toContain('[Demo');
+
+  // Navigating to another document does not cancel an in-flight translation job.
+  await page.getByRole('button', { name: 'Bilingual', exact: true }).click();
+  await page.getByLabel('Import document', { exact: true }).setInputFiles({
+    name: 'second-doc.md', mimeType: 'text/markdown', buffer: Buffer.from('# Second\n\nAnother document.\n'),
+  });
+  await expect(page.getByRole('heading', { name: 'second-doc.md', level: 1 })).toBeVisible();
+
+  let cancelCalls = 0;
+  let pollCalls = 0;
+  await page.route('**/api/jobs/*/cancel', async route => {
+    cancelCalls++;
+    await route.continue();
+  });
+  await page.route('**/api/jobs/*', async route => {
+    if (route.request().method() === 'GET' && !route.request().url().endsWith('/cancel')) {
+      pollCalls++;
+      if (pollCalls === 1) {
+        await route.fulfill({ status: 503, json: { error: 'Temporary blip' } });
+        return;
+      }
+      await route.fulfill({ json: { id: 'mock-job', status: 'running', completed: 0, total: 2, progress: 0.2 } });
+      return;
+    }
+    await route.continue();
+  });
+  await page.route('**/api/documents/*/translate', async route => {
+    await route.fulfill({ status: 202, json: { jobId: 'mock-job' } });
+  });
+
+  await page.getByRole('button', { name: 'Translate document', exact: true }).click();
+  await expect(page.locator('.translation-progress')).toBeVisible();
+  // A single 503 poll blip retries without failing or cancelling.
+  await expect.poll(() => pollCalls).toBeGreaterThanOrEqual(2);
+  expect(cancelCalls).toBe(0);
+  // Switching to another document stops local polling without sending /cancel to the server.
+  await page.locator('.library-item', { hasText: 'source-export.md' }).first().locator('.library-open').click();
+  await expect(page.getByRole('heading', { name: 'source-export.md', level: 1 })).toBeVisible();
+  expect(cancelCalls).toBe(0);
+
+  // Mobile drawer closes on Escape.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await expect(page.locator('.sidebar.is-open')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sidebar.is-open')).toHaveCount(0);
+});

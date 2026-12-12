@@ -75,16 +75,22 @@ export function htmlToText(input: string): string {
 const PARSER_VERSION = 'parser-v8';
 export const sourceHash = (input: Buffer) => hash(input);
 
+function basicFormat(extension: string): string {
+  if (extension === '.htm') return 'html';
+  if (extension === '.markdown') return 'md';
+  return extension.slice(1) || 'txt';
+}
+
 /**
  * The parser and settings a file would be read with. Two uploads of the same file
  * with the same key produce the same blocks, so the second can reuse the first.
  */
 export function parserKey(name: string, env: NodeJS.ProcessEnv = process.env): string {
   const extension = extname(name).toLowerCase();
-  if (extension !== '.pdf') return `basic:${PARSER_VERSION}`;
+  if (extension !== '.pdf') return `basic:${basicFormat(extension)}:${PARSER_VERSION}`;
   if (env.PARSER === 'mineru') return `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}`;
-  if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}`;
-  return `basic:${PARSER_VERSION}`;
+  if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'images'}:${PARSER_VERSION}`;
+  return `basic:pdf:${PARSER_VERSION}`;
 }
 
 export interface ParseOptions {
@@ -275,7 +281,7 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
   if (raw.length > 5000) throw new ClientError('Document exceeds 5000-block limit', 422);
   // Reusable only when the configured parser did the whole job; a fallback is not cached.
   const used = parser === 'mineru' ? `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}`
-    : parser === 'docling' ? `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}` : `basic:${PARSER_VERSION}`;
+    : parser === 'docling' ? `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'images'}:${PARSER_VERSION}` : `basic:${basicFormat(extension)}:${PARSER_VERSION}`;
   const complete = used === parserKey(name, env) && !warnings.some(warning => warning.startsWith('MinerU stopped'));
   return { ...assemble(raw, parser), ...(complete ? { parserKey: used } : {}) };
 }
@@ -289,7 +295,7 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
     const root = fileURLToPath(new URL('../../../', import.meta.url));
     const worker = fileURLToPath(new URL('../../../workers/docling/parse.py', import.meta.url));
     const output = await new Promise<string>((resolveOutput, reject) => {
-      const formulas = env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent';
+      const formulas = env.DOCLING_FORMULAS === 'local' ? 'local' : 'images';
       const child = spawn(resolve(root, env.DOCLING_PYTHON || 'python3'), [worker, path, assetDirectory, formulas], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
       let stdout = '', stderr = '', finished = false;
       const timeout = setTimeout(() => { finished = true; child.kill('SIGTERM'); reject(new Error('Docling recognition timed out after 10 minutes')); }, 600_000);

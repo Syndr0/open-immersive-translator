@@ -43,7 +43,7 @@ export class Store implements TranslationCache {
   private writes = new Set<Promise<unknown>>();
   constructor(readonly directory: string) {}
 
-  async initialize() {
+  async initialize(options: { recoverInterrupted?: boolean } = {}) {
     await mkdir(join(this.directory, 'assets'), { recursive: true });
     await mkdir(join(this.directory, 'sources'), { recursive: true });
     this.db = new DatabaseSync(join(this.directory, 'library.sqlite'));
@@ -71,7 +71,7 @@ export class Store implements TranslationCache {
     if (!columns.has('parser_key')) this.db.exec('ALTER TABLE documents ADD COLUMN parser_key TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS documents_source ON documents (source_hash, parser_key)');
     this.statements = this.prepare();
-    this.finishInterrupted();
+    if (options.recoverInterrupted !== false) this.finishInterrupted();
     await this.importJsonFiles();
   }
 
@@ -94,6 +94,20 @@ export class Store implements TranslationCache {
       unit: db.prepare('INSERT OR REPLACE INTO units (document_id, language, block_id, text) VALUES (?, ?, ?, ?)'),
       clearUnits: db.prepare('DELETE FROM units WHERE document_id = ?'),
       list: db.prepare('SELECT id, name, format, page_count, block_count, created_at FROM documents ORDER BY created_at DESC'),
+      search: db.prepare(`
+        SELECT d.id, d.name, d.format, d.page_count, d.block_count, d.created_at
+        FROM documents d
+        WHERE lower(d.name) LIKE ? ESCAPE '\\'
+           OR EXISTS (
+             SELECT 1 FROM json_each(d.body, '$.blocks') b
+             WHERE lower(json_extract(b.value, '$.text')) LIKE ? ESCAPE '\\'
+           )
+           OR EXISTS (
+             SELECT 1 FROM units u
+             WHERE u.document_id = d.id AND lower(u.text) LIKE ? ESCAPE '\\'
+           )
+        ORDER BY d.created_at DESC
+      `),
       remove: db.prepare('DELETE FROM documents WHERE id = ?'),
     } satisfies Record<string, StatementSync>;
   }
@@ -155,7 +169,7 @@ export class Store implements TranslationCache {
   }
 
   /** A restart stops any PDF still being read; what was read stays, with a note. */
-  private finishInterrupted() {
+  finishInterrupted() {
     for (const { id } of this.statements.interrupted.all() as Array<{ id: string }>) {
       const row = this.statements.document.get(id) as { body: string };
       const { parsing, ...document } = JSON.parse(row.body) as SourceDocument;
@@ -175,8 +189,15 @@ export class Store implements TranslationCache {
     return { document: JSON.parse(row.body) as SourceDocument, translations, ...(row.latest_language ? { latestLanguage: row.latest_language } : {}) };
   }
 
-  async list(): Promise<DocumentSummary[]> {
-    return (this.statements.list.all() as Array<{ id: string; name: string; format: string; page_count: number | null; block_count: number; created_at: string }>)
+  async list(query?: string): Promise<DocumentSummary[]> {
+    const trimmed = query?.trim().slice(0, 200);
+    const rows = trimmed
+      ? (() => {
+          const pattern = `%${trimmed.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`;
+          return this.statements.search.all(pattern, pattern, pattern);
+        })()
+      : this.statements.list.all();
+    return (rows as Array<{ id: string; name: string; format: string; page_count: number | null; block_count: number; created_at: string }>)
       .map(row => ({ id: row.id, name: row.name, format: row.format, ...(row.page_count === null ? {} : { pageCount: row.page_count }), blockCount: row.block_count, createdAt: row.created_at }));
   }
 
