@@ -438,6 +438,24 @@ test('sidebar switches cleanly between document library with search and article 
   await sidebarSwitch.getByRole('button', { name: 'Library', exact: true }).click();
   await expect(page.locator('.library-item')).toHaveCount(initialCount + 2);
   await expect(page.getByRole('button', { name: 'Documents', exact: true })).toHaveCount(0);
+
+  // Dragging a document reorders the library smoothly without opening it and persists across reload.
+  const firstRow = page.locator('.library-item').nth(0);
+  const secondRow = page.locator('.library-item').nth(1);
+  const firstBefore = await firstRow.locator('.library-open strong').textContent();
+  const secondBefore = await secondRow.locator('.library-open strong').textContent();
+  const box1 = (await firstRow.boundingBox())!;
+  const box2 = (await secondRow.boundingBox())!;
+  await page.mouse.move(box1.x + box1.width / 2, box1.y + box1.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height * 0.85, { steps: 6 });
+  await expect(page.locator('.library-item.drag-over-before, .library-item.drag-over-after')).toHaveCount(1);
+  await page.mouse.up();
+  await expect(page.locator('.library-item').nth(0).locator('.library-open strong')).toHaveText(secondBefore!);
+  await expect(page.locator('.library-item').nth(1).locator('.library-open strong')).toHaveText(firstBefore!);
+  await page.reload();
+  await expect(page.locator('.library-item').nth(0).locator('.library-open strong')).toHaveText(secondBefore!);
+  await expect(page.locator('.library-item').nth(1).locator('.library-open strong')).toHaveText(firstBefore!);
 });
 
 test('outline groups numbered paper headings with flat parser levels into collapsible major chapters', async ({ page }) => {
