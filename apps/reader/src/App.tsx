@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, Columns2, FileText, LoaderCircle, Maximize, Minimize,
+  AlertCircle, ArrowDownToLine, ChevronsDownUp, ChevronsUpDown, Columns2, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import {
@@ -12,13 +12,14 @@ import { BrandMark } from './brand-mark';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
 import { Menu } from './menu';
+import { OutlineTree, collectCollapsibleIds, collectOutlineIds, type OutlineEntry } from './outline-tree';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
 import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { exportFilename, frontMatterRoles, isTranslatable } from '@oit/core/document';
+import { documentOutline, exportFilename, frontMatterRoles, isTranslatable, plainHeadingText, type OutlineNode } from '@oit/core/document';
 
 interface DesktopReaderBridge {
   exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
@@ -45,17 +46,6 @@ const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) ===
 /** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
 const NARROW = '(max-width: 1000px)';
 
-function plainHeadingText(text: string): string {
-  return text
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\\([\\*_`[\]])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function ReaderApp() {
   const { t } = useI18n();
   const [initialLink] = useState(initialReaderLink);
@@ -78,12 +68,16 @@ function ReaderApp() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchMounted, setSearchMounted] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<DocumentSummary[] | null>(null);
+  const [searchActiveId, setSearchActiveId] = useState<string | null>(null);
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
   const searchInput = useRef<HTMLInputElement>(null);
   const searchBox = useRef<HTMLDivElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
+  const libraryList = useRef<HTMLUListElement>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const sidebarToggled = useRef(false);
@@ -217,6 +211,7 @@ function ReaderApp() {
 
   useEffect(() => {
     setLightbox(null);
+    setCollapsedSections(new Set());
   }, [document?.id]);
 
   useEffect(() => {
@@ -340,16 +335,6 @@ function ReaderApp() {
     const url = new URL(window.location.href);
     url.searchParams.delete('document'); url.searchParams.delete('targetLanguage');
     window.history.replaceState(window.history.state, '', url);
-  }
-
-  /** Documents opens the import screen; the library stays in the sidebar. */
-  function showImport() {
-    beginAction();
-    activeJob.current = null;
-    setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
-    setSidebarTab('library');
-    setError(''); setMobileSidebar(false);
-    clearLocation();
   }
 
   async function removeDocument(item: DocumentSummary) {
@@ -530,20 +515,19 @@ function ReaderApp() {
   }
 
   const frontMatter = useMemo(() => document ? frontMatterRoles(document.blocks) : new Map(), [document]);
-  const outline = useMemo(() => {
+  const outline = useMemo<OutlineEntry[]>(() => {
     if (!document) return [];
-    const headings = document.blocks.filter((block) => block.type === 'heading' && block.text.trim().length > 0);
-    if (!headings.length) return [];
-    const minLevel = Math.min(...headings.map((block) => block.level ?? 2));
-    return headings.map((block) => {
-      const source = plainHeadingText(block.text);
-      const translated = typeof units[block.id] === 'string' && units[block.id]!.trim() ? plainHeadingText(units[block.id]!) : undefined;
-      const label = mode === 'source' ? source : (translated || source);
-      const title = mode === 'bilingual' && translated && translated !== source ? `${translated}\n${source}` : label;
-      const depth = Math.min(3, Math.max(0, (block.level ?? 2) - minLevel));
-      return { id: block.id, label, title, depth };
+    const decorate = (nodes: readonly OutlineNode[]): OutlineEntry[] => nodes.map((node) => {
+      const translated = typeof units[node.id] === 'string' && units[node.id]!.trim() ? plainHeadingText(units[node.id]!) : undefined;
+      const label = mode === 'source' ? node.text : (translated || node.text);
+      const title = mode === 'bilingual' && translated && translated !== node.text ? `${translated}\n${node.text}` : label;
+      return { id: node.id, label, title, depth: node.depth, children: decorate(node.children) };
     });
-  }, [document, units, mode]);
+    return decorate(documentOutline(document.blocks, frontMatter));
+  }, [document, frontMatter, units, mode]);
+  const outlineIds = useMemo(() => collectOutlineIds(outline), [outline]);
+  const collapsibleOutlineIds = useMemo(() => collectCollapsibleIds(outline), [outline]);
+  const allOutlineCollapsed = collapsibleOutlineIds.length > 0 && collapsibleOutlineIds.every((id) => collapsedSections.has(id));
 
   useEffect(() => {
     if (!document) setSidebarTab('library');
@@ -553,11 +537,23 @@ function ReaderApp() {
     setSearchOpen(false);
     setSearchQuery('');
     setSearchResults(null);
+    setSearchActiveId(null);
   }, []);
 
   useEffect(() => {
-    if (searchOpen) searchInput.current?.focus();
-  }, [searchOpen]);
+    if (searchOpen) {
+      searchInput.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!searchMounted) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timer = window.setTimeout(() => setSearchMounted(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [searchOpen, searchMounted]);
+
+  useEffect(() => {
+    if (library.length === 0 && searchOpen) closeSearch();
+  }, [library.length, searchOpen, closeSearch]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -565,13 +561,13 @@ function ReaderApp() {
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (searchBox.current?.contains(target) || searchToggle.current?.contains(target)) return;
-      // Keep filtered rows stable until the click lands on the chosen document; selectDocument closes search.
-      if (searchQuery.trim() && target.closest('.library-item')) return;
+      // Keep rows stable until the click lands on the chosen document; selectDocument closes search.
+      if (target.closest('.library-item')) return;
       closeSearch();
     };
     globalThis.document.addEventListener('pointerdown', onPointerDown);
     return () => globalThis.document.removeEventListener('pointerdown', onPointerDown);
-  }, [searchOpen, searchQuery, closeSearch]);
+  }, [searchOpen, closeSearch]);
 
   useEffect(() => {
     if (!mobileSidebar || settingsOpen || lightbox) return;
@@ -596,14 +592,13 @@ function ReaderApp() {
   }, [searchQuery, library.length]);
 
   useEffect(() => {
-    if (!document || sidebarTab !== 'outline' || !outline.length) { setActiveHeading(null); return; }
-    const ids = outline.map((item) => item.id);
+    if (!document || sidebarTab !== 'outline' || !outlineIds.length) { setActiveHeading(null); return; }
     let frame = 0;
     const sync = () => {
       frame = 0;
       const threshold = fullscreen ? 84 : 132;
-      let current = ids[0] ?? null;
-      for (const id of ids) {
+      let current = outlineIds[0] ?? null;
+      for (const id of outlineIds) {
         const element = globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
         if (element && element.getBoundingClientRect().top <= threshold) current = id;
       }
@@ -619,7 +614,7 @@ function ReaderApp() {
       window.removeEventListener('scroll', onScroll);
       card?.removeEventListener('scroll', onScroll);
     };
-  }, [document, sidebarTab, outline, fullscreen]);
+  }, [document, sidebarTab, outlineIds, fullscreen]);
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const visibleLibrary = useMemo(() => {
@@ -628,17 +623,50 @@ function ReaderApp() {
     return library.filter((item) => item.name.toLowerCase().includes(trimmedQuery) || item.format.toLowerCase().includes(trimmedQuery));
   }, [library, trimmedQuery, searchResults]);
 
+  const activeSearchIndex = useMemo(() => {
+    if (!searchOpen || visibleLibrary.length === 0) return -1;
+    if (searchActiveId !== null) {
+      const index = visibleLibrary.findIndex((item) => item.id === searchActiveId);
+      if (index >= 0) return index;
+    }
+    return trimmedQuery ? 0 : -1;
+  }, [searchOpen, visibleLibrary, searchActiveId, trimmedQuery]);
+  const activeSearchItem = activeSearchIndex >= 0 ? visibleLibrary[activeSearchIndex] ?? null : null;
+
+  useEffect(() => {
+    if (!searchOpen || !activeSearchItem) return;
+    const element = libraryList.current?.querySelector<HTMLElement>(`[data-doc-id="${CSS.escape(activeSearchItem.id)}"]`);
+    element?.scrollIntoView({ block: 'nearest' });
+  }, [searchOpen, activeSearchItem]);
+
   function toggleSearch() {
     if (searchOpen) closeSearch();
     else {
       setSidebarTab('library');
+      setSearchMounted(true);
       setSearchOpen(true);
     }
   }
 
   function changeSidebarTab(next: 'library' | 'outline') {
     setSidebarTab(next);
-    if (next !== 'library') closeSearch();
+    if (next !== 'library') {
+      closeSearch();
+      setSearchMounted(false);
+    }
+  }
+
+  function toggleOutlineSection(id: string) {
+    setCollapsedSections((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAllOutlineSections() {
+    setCollapsedSections(allOutlineCollapsed ? new Set() : new Set(collapsibleOutlineIds));
   }
 
   function jumpToHeading(id: string) {
@@ -673,9 +701,6 @@ function ReaderApp() {
           <a className="brand" href="/" aria-label={t('home')}><BrandMark size={28} /></a>
           <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
         </div>
-        <nav className="nav">
-          <button className="nav-item active" aria-current={document || busy ? undefined : 'page'} onClick={showImport}><FileText size={22} /><span>{t('documents')}</span></button>
-        </nav>
         <div className="library-heading">
           {document ? (
             <Segmented
@@ -686,71 +711,119 @@ function ReaderApp() {
               options={[['library', t('library')], ['outline', t('outline')]]}
             />
           ) : <span>{t('library')}</span>}
-          {sidebarTab === 'library' && (
+          {sidebarTab === 'library' ? (
             <div className="sidebar-heading-actions">
               {library.length > 0 && (
                 <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
               )}
               <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
             </div>
+          ) : collapsibleOutlineIds.length > 0 && (
+            <div className="sidebar-heading-actions">
+              <button
+                type="button"
+                className="icon-button outline-collapse-all"
+                aria-label={t(allOutlineCollapsed ? 'expandAllSections' : 'collapseAllSections')}
+                title={t(allOutlineCollapsed ? 'expandAllSections' : 'collapseAllSections')}
+                onClick={toggleAllOutlineSections}
+              >
+                {allOutlineCollapsed ? <ChevronsUpDown size={16} /> : <ChevronsDownUp size={16} />}
+              </button>
+            </div>
           )}
         </div>
         {sidebarTab === 'library' ? <div className="sidebar-pane sidebar-pane-library">
-          {searchOpen && (
-            <div ref={searchBox} className="sidebar-search">
-              <Search size={14} aria-hidden="true" />
-              <input
-                ref={searchInput}
-                type="search"
-                value={searchQuery}
-                aria-label={t('searchDocuments')}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Escape') return;
-                  event.stopPropagation();
-                  if (searchQuery) { setSearchQuery(''); setSearchResults(null); }
-                  else closeSearch();
-                }}
-              />
-              {searchQuery && (
-                <button type="button" className="icon-button sidebar-search-clear" aria-label={t('clearSearch')} onClick={() => { setSearchQuery(''); setSearchResults(null); searchInput.current?.focus(); }}><X size={14} /></button>
+          <div className={`sidebar-search-slot${searchOpen ? ' is-open' : ''}`} aria-hidden={!searchOpen || undefined}>
+            <div className="sidebar-search-slot-inner">
+              {searchMounted && (
+                <div ref={searchBox} className="sidebar-search">
+                  <Search size={14} aria-hidden="true" />
+                  <input
+                    ref={searchInput}
+                    type="search"
+                    value={searchQuery}
+                    tabIndex={searchOpen ? 0 : -1}
+                    aria-label={t('searchDocuments')}
+                    aria-activedescendant={searchOpen && activeSearchItem ? `library-option-${activeSearchItem.id}` : undefined}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      setSearchActiveId(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                        if (!visibleLibrary.length) return;
+                        event.preventDefault();
+                        const step = event.key === 'ArrowDown' ? 1 : -1;
+                        const nextIndex = activeSearchIndex < 0
+                          ? (step > 0 ? 0 : visibleLibrary.length - 1)
+                          : (activeSearchIndex + step + visibleLibrary.length) % visibleLibrary.length;
+                        setSearchActiveId(visibleLibrary[nextIndex]!.id);
+                        return;
+                      }
+                      if (event.key === 'Enter') {
+                        if (!activeSearchItem || busy === 'upload') return;
+                        event.preventDefault();
+                        void selectDocument(activeSearchItem.id);
+                        return;
+                      }
+                      if (event.key !== 'Escape') return;
+                      event.stopPropagation();
+                      if (searchQuery) { setSearchQuery(''); setSearchResults(null); setSearchActiveId(null); }
+                      else closeSearch();
+                    }}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="icon-button sidebar-search-clear"
+                      tabIndex={searchOpen ? 0 : -1}
+                      aria-label={t('clearSearch')}
+                      onClick={() => { setSearchQuery(''); setSearchResults(null); setSearchActiveId(null); searchInput.current?.focus({ preventScroll: true }); }}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-          )}
-          <ul className="library-list">
+          </div>
+          <ul ref={libraryList} className="library-list">
             {visibleLibrary.length === 0 && trimmedQuery ? (
               <li className="sidebar-empty">{t('noMatchingDocuments')}</li>
-            ) : visibleLibrary.map((item) => (
-              <li key={item.id} className={`library-item ${document?.id === item.id ? 'selected' : ''}`}>
-                <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={document?.id === item.id ? 'true' : undefined}>
-                  <strong>{item.name}</strong>
-                  <small>{item.format.toUpperCase()}</small>
-                </button>
-                <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
-              </li>
-            ))}
+            ) : visibleLibrary.map((item) => {
+              const isSelected = document?.id === item.id;
+              const isSearchActive = searchOpen && activeSearchItem?.id === item.id;
+              return (
+                <li
+                  key={item.id}
+                  id={searchOpen ? `library-option-${item.id}` : undefined}
+                  data-doc-id={item.id}
+                  data-search-active={isSearchActive ? 'true' : undefined}
+                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}`}
+                  onPointerMove={() => { if (searchOpen && searchActiveId !== item.id) setSearchActiveId(item.id); }}
+                >
+                  <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={isSelected ? 'true' : undefined}>
+                    <strong>{item.name}</strong>
+                    <small>{item.format.toUpperCase()}</small>
+                  </button>
+                  <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
+                </li>
+              );
+            })}
           </ul>
         </div> : (
           <nav className="sidebar-pane sidebar-pane-outline outline-list" aria-label={t('outline')}>
             {outline.length === 0 ? (
               <p className="sidebar-empty">{t('noHeadings')}</p>
             ) : (
-              <ul>
-                {outline.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      className={`outline-item ${activeHeading === item.id ? 'active' : ''}`}
-                      style={{ '--depth': item.depth } as CSSProperties}
-                      title={item.title}
-                      aria-current={activeHeading === item.id ? 'location' : undefined}
-                      onClick={() => jumpToHeading(item.id)}
-                    >
-                      <span>{item.label}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <OutlineTree
+                nodes={outline}
+                activeHeading={activeHeading}
+                collapsed={collapsedSections}
+                onToggle={toggleOutlineSection}
+                onSelect={jumpToHeading}
+              />
             )}
           </nav>
         )}

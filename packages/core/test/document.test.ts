@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, exportFilename, exportLanguageTag, formatTable, frontMatterRoles, glossarySample, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatTable, frontMatterRoles, glossarySample, isTranslatable, parseTable, plainHeadingText, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -196,4 +196,122 @@ test('frontMatterRoles marks title, authors and Abstract heading only on paper-l
     { id: '1', type: 'paragraph', text: 'A short markdown note without an abstract.' },
   ];
   assert.equal(frontMatterRoles(plainNote).size, 0);
+});
+
+const shape = (nodes: OutlineNode[]): unknown[] =>
+  nodes.map((node) => ({ id: node.id, depth: node.depth, ...(node.children.length ? { children: shape(node.children) } : {}) }));
+
+test('documentOutline groups flat parser headings into major chapters and collapsible subsections', () => {
+  assert.equal(plainHeadingText('**2.4.** Choosing `CLIP` [model](https://example.com)'), '2.4. Choosing CLIP model');
+
+  // Academic paper where MinerU emits level 2 for every section and subsection.
+  const clipLike: DocumentBlock[] = [
+    { id: 'title', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models From Natural Language Supervision' },
+    { id: 'authors', type: 'paragraph', page: 1, text: 'Alec Radford, Jong Wook Kim' },
+    { id: 'abs', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+    { id: 'p0', type: 'paragraph', page: 1, text: 'State-of-the-art computer vision systems...' },
+    { id: 's1', type: 'heading', level: 2, text: '1. Introduction and Motivating Work' },
+    { id: 's2', type: 'heading', level: 2, text: '2. Approach' },
+    { id: 's2_1', type: 'heading', level: 2, text: '2.1. Natural Language Supervision' },
+    { id: 's2_4', type: 'heading', level: 2, text: '2.4. Choosing and Scaling a Model' },
+    { id: 's2_5', type: 'heading', level: 2, text: '2.5. Training' },
+    { id: 's3', type: 'heading', level: 2, text: '3. Experiments' },
+    { id: 's3_1', type: 'heading', level: 2, text: '3.1. Zero-Shot Transfer' },
+    { id: 's3_1_1', type: 'heading', level: 2, text: '3.1.1. Motivation' },
+    { id: 's3_2', type: 'heading', level: 2, text: '3.2. Representation Learning' },
+    { id: 'ref', type: 'heading', level: 2, text: 'References' },
+    { id: 'app_a', type: 'heading', level: 2, text: 'A. Linear-probe evaluation' },
+    { id: 'app_a1', type: 'heading', level: 2, text: 'A.1. Datasets' },
+  ];
+  assert.deepEqual(shape(documentOutline(clipLike)), [
+    { id: 'title', depth: 0 },
+    { id: 'abs', depth: 0 },
+    { id: 's1', depth: 0 },
+    {
+      id: 's2', depth: 0, children: [
+        { id: 's2_1', depth: 1 },
+        { id: 's2_4', depth: 1 },
+        { id: 's2_5', depth: 1 },
+      ],
+    },
+    {
+      id: 's3', depth: 0, children: [
+        { id: 's3_1', depth: 1, children: [{ id: 's3_1_1', depth: 2 }] },
+        { id: 's3_2', depth: 1 },
+      ],
+    },
+    { id: 'ref', depth: 0 },
+    { id: 'app_a', depth: 0, children: [{ id: 'app_a1', depth: 1 }] },
+  ]);
+
+  // Spaced numbering (LaTeX without dots), Markdown levels, IEEE Roman numerals and CJK chapters.
+  const spaced: DocumentBlock[] = [
+    { id: 'h1', type: 'heading', level: 2, text: '1 Introduction' },
+    { id: 'h2', type: 'heading', level: 2, text: '2 Model Architecture' },
+    { id: 'h2_1', type: 'heading', level: 2, text: '2.1 Attention' },
+    { id: 'h3', type: 'heading', level: 2, text: '3 Conclusion' },
+  ];
+  assert.deepEqual(shape(documentOutline(spaced)), [
+    { id: 'h1', depth: 0 },
+    { id: 'h2', depth: 0, children: [{ id: 'h2_1', depth: 1 }] },
+    { id: 'h3', depth: 0 },
+  ]);
+
+  const markdown: DocumentBlock[] = [
+    { id: 'm1', type: 'heading', level: 1, text: 'Introduction' },
+    { id: 'm2', type: 'heading', level: 2, text: 'Model Architecture' },
+    { id: 'm3', type: 'heading', level: 3, text: 'Multi-Head Attention' },
+  ];
+  assert.deepEqual(shape(documentOutline(markdown)), [
+    { id: 'm1', depth: 0, children: [{ id: 'm2', depth: 1, children: [{ id: 'm3', depth: 2 }] }] },
+  ]);
+
+  const ieee: DocumentBlock[] = [
+    { id: 'r1', type: 'heading', level: 2, text: 'I. INTRODUCTION' },
+    { id: 'r2', type: 'heading', level: 2, text: 'II. METHOD' },
+    { id: 'r2a', type: 'heading', level: 2, text: 'A. Backbone' },
+    { id: 'r2a1', type: 'heading', level: 2, text: '1) Encoder' },
+    { id: 'r3', type: 'heading', level: 2, text: 'III. EXPERIMENTS' },
+  ];
+  assert.deepEqual(shape(documentOutline(ieee)), [
+    { id: 'r1', depth: 0 },
+    { id: 'r2', depth: 0, children: [{ id: 'r2a', depth: 1, children: [{ id: 'r2a1', depth: 2 }] }] },
+    { id: 'r3', depth: 0 },
+  ]);
+
+  const chinese: DocumentBlock[] = [
+    { id: 'c1', type: 'heading', level: 2, text: '第一章 引言' },
+    { id: 'c1_1', type: 'heading', level: 2, text: '第一节 研究背景' },
+    { id: 'c1_2', type: 'heading', level: 2, text: '第二节 主要贡献' },
+    { id: 'c2', type: 'heading', level: 2, text: '第二章 实验结果' },
+  ];
+  assert.deepEqual(shape(documentOutline(chinese)), [
+    { id: 'c1', depth: 0, children: [{ id: 'c1_1', depth: 1 }, { id: 'c1_2', depth: 1 }] },
+    { id: 'c2', depth: 0 },
+  ]);
+
+  // Excerpt starting at 3.1 normalizes to root chapters and nests theorems underneath.
+  const excerpt: DocumentBlock[] = [
+    { id: 'doc', type: 'heading', level: 1, text: 'Fixed Horizon' },
+    { id: 's31', type: 'heading', level: 2, text: '3.1 Setting' },
+    { id: 'thm', type: 'heading', level: 4, text: 'Theorem 3.1: Adequacy of Markov policies' },
+    { id: 's32', type: 'heading', level: 2, text: '3.2 Evaluation' },
+  ];
+  assert.deepEqual(shape(documentOutline(excerpt)), [
+    { id: 'doc', depth: 0 },
+    { id: 's31', depth: 0, children: [{ id: 'thm', depth: 1 }] },
+    { id: 's32', depth: 0 },
+  ]);
+
+  // Numbers inside prose titles like "2.5x Speedup" or "A Survey" do not trigger false nesting.
+  const nonNumbered: DocumentBlock[] = [
+    { id: 'n1', type: 'heading', level: 2, text: 'A Survey of Vision Models' },
+    { id: 'n2', type: 'heading', level: 2, text: '2.5x Speedup with Quantization' },
+    { id: 'n3', type: 'heading', level: 2, text: '3.14159 Numerical Notes' },
+  ];
+  assert.deepEqual(shape(documentOutline(nonNumbered)), [
+    { id: 'n1', depth: 0 },
+    { id: 'n2', depth: 0 },
+    { id: 'n3', depth: 0 },
+  ]);
 });

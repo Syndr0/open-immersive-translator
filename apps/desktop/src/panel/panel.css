@@ -12,7 +12,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: rgba(255, 255, 255, .05); --hover: rgba(255, 255, 255, .08); --text: #e7e9ea; --muted: #9aa5b1;
+    --surface: rgba(255, 255, 255, .05); --hover: rgba(255, 255, 255, .08); --text: #e7e9ea; --muted: #b2bac3;
     --border: rgba(255, 255, 255, .1); --border-strong: rgba(255, 255, 255, .16); --dash: rgba(255, 255, 255, .26); --primary: #eff3f4; --primary-hover: #d7dbdc; --on-primary: #0f1419;
     --field: rgba(255, 255, 255, .08); --field-hover: rgba(255, 255, 255, .13); --track: rgba(255, 255, 255, .14);
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238b98a5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");

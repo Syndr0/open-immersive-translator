@@ -30,9 +30,9 @@
     --oit-surface: #16181c;
     --oit-hover: rgba(231, 233, 234, .1);
     --oit-text: #e7e9ea;
-    --oit-muted: #71767b;
+    --oit-muted: #b2bac3;
     --oit-border: #2f3336;
-    --oit-border-strong: #3e4144;
+    --oit-border-strong: #464a4f;
     --oit-primary: #eff3f4;
     --oit-primary-hover: #d7dbdc;
     --oit-on-primary: #0f1419;
@@ -40,8 +40,8 @@
     --oit-field-hover: #24272c;
     --oit-switch: #000;
     --oit-switch-hover: #16181c;
-    --oit-switch-border: #3e4144;
-    --oit-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238b98a5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+    --oit-switch-border: #464a4f;
+    --oit-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23b2bac3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
   }
 }
 * { box-sizing: border-box; }

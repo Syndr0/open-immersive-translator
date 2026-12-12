@@ -59,12 +59,11 @@ test('import, translate, persist and export a bilingual document', async ({ page
   await expect(page.locator('.sidebar')).toBeHidden();
   await expect(page.locator('.paper')).toBeVisible();
 
-  // The library shows only the format, and Documents returns to the import screen.
+  // The library shows only the format; the redundant Documents nav button is gone because + adds documents.
   await page.emulateMedia({ media: 'screen' });
   await expect(page.locator('.library-item.selected small')).toHaveText('MD');
-  await page.getByRole('button', { name: 'Documents', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Drop a document here' })).toBeVisible();
-  await expect(page).not.toHaveURL(/document=/);
+  await expect(page.getByRole('button', { name: 'Documents', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'New document', exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -301,21 +300,54 @@ test('sidebar switches cleanly between document library with search and article 
   await upload(floraName, `# Coastal Flora\n\nMangrove ecosystems thrive in tidal estuaries-${tag}.\n\n## Soil Salinity\n\nSalt tolerance varies across species.\n`);
   await upload(guideName, '# Introduction\n\nSequence transduction models.\n\n## Model Architecture\n\nEncoder and decoder stacks.\n\n### Multi-Head Attention\n\nScaled dot-product attention in parallel.\n');
 
-  // Search button toggles the minimalist placeholder-free search pill and filters by filename and full text.
+  // Search button toggles the smooth monochrome search pill, supports Up/Down + Enter selection, and filters full text.
   await page.getByRole('button', { name: 'Search documents', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Search documents', exact: true });
   await expect(search).toBeFocused();
   await expect(search).not.toHaveAttribute('placeholder', /.+/);
+  // Focused search frame uses dark gray/charcoal, never blue.
+  const searchBorder = await page.locator('.sidebar-search').evaluate(el => getComputedStyle(el).borderColor);
+  expect(searchBorder).not.toBe('rgb(29, 155, 240)');
   await search.fill(`coastal-flora-${tag}`);
   await expect(page.locator('.library-item')).toHaveCount(1);
   await expect(page.locator('.library-item').first()).toContainText(floraName);
+  await expect(page.locator('.library-item').first()).toHaveClass(/search-active/);
 
   // Full-text search matches body prose even when the filename does not contain the term.
   await search.fill(`estuaries-${tag}`);
   await expect(page.locator('.library-item')).toHaveCount(1);
   await expect(page.locator('.library-item').first()).toContainText(floraName);
 
-  // Clicking outside collapses the search box and restores the full library.
+  // ArrowDown/ArrowUp move through matching results and Enter opens the active document.
+  await search.fill(tag);
+  await expect(page.locator('.library-item')).toHaveCount(2);
+  const firstResult = page.locator('.library-item').nth(0);
+  const secondResult = page.locator('.library-item').nth(1);
+  await expect(firstResult).toHaveAttribute('data-search-active', 'true');
+  // Adjacent library item bounding boxes stay separated without overlap.
+  const libraryGap = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('.library-item')];
+    const first = items[0]!.getBoundingClientRect();
+    const second = items[1]!.getBoundingClientRect();
+    return second.top - first.bottom;
+  });
+  expect(libraryGap).toBeGreaterThanOrEqual(3);
+  await search.press('ArrowDown');
+  await expect(secondResult).toHaveAttribute('data-search-active', 'true');
+  await search.press('ArrowUp');
+  await expect(firstResult).toHaveAttribute('data-search-active', 'true');
+  await search.press('ArrowDown');
+  await expect(secondResult).toHaveAttribute('data-search-active', 'true');
+  const expectedTarget = await secondResult.locator('.library-open strong').textContent();
+  await search.press('Enter');
+  await expect(page.getByRole('heading', { name: expectedTarget!, level: 1 })).toBeVisible();
+  await expect(search).toHaveCount(0);
+
+  // Reopen search, verify clicking outside collapses it and restores the full library.
+  await page.getByRole('button', { name: 'Search documents', exact: true }).click();
+  await expect(search).toBeFocused();
+  await search.fill(`coastal-flora-${tag}`);
+  await expect(page.locator('.library-item')).toHaveCount(1);
   await page.locator('.paper').click();
   await expect(search).toHaveCount(0);
   await expect(page.locator('.library-item')).toHaveCount(initialCount + 2);
@@ -329,14 +361,54 @@ test('sidebar switches cleanly between document library with search and article 
   await search.press('Escape');
   await expect(search).toHaveCount(0);
 
-  // Switch sidebar to Contents (outline) using the shared Segmented control and verify heading hierarchy & click-to-jump.
+  // Re-select guideName so outline assertions test its nested hierarchy.
+  await page.locator('.library-item', { hasText: guideName }).first().locator('.library-open').click();
+  await expect(page.getByRole('heading', { name: guideName, level: 1 })).toBeVisible();
+
+  // Switch sidebar to Contents (outline) using the shared Segmented control and verify hierarchy, spacing, collapse & jump.
   const sidebarSwitch = page.getByRole('group', { name: 'Sidebar view', exact: true });
   await expect(sidebarSwitch.locator('.segment-indicator')).toHaveCount(1);
   await sidebarSwitch.getByRole('button', { name: 'Contents', exact: true }).click();
   const outlineItems = page.locator('.outline-item');
   await expect(outlineItems).toHaveText(['Introduction', 'Model Architecture', 'Multi-Head Attention']);
+
+  // Major chapter is visually stronger than subsections, and adjacent outline rows never overlap.
+  const outlineMetrics = await page.evaluate(() => {
+    const items = [...document.querySelectorAll<HTMLElement>('.outline-item')];
+    const rows = [...document.querySelectorAll<HTMLElement>('.outline-row')];
+    const chapterStyle = getComputedStyle(items[0]!);
+    const subStyle = getComputedStyle(items[1]!);
+    const gaps = rows.slice(1).map((row, index) => row.getBoundingClientRect().top - rows[index]!.getBoundingClientRect().bottom);
+    return {
+      chapterWeight: Number(chapterStyle.fontWeight),
+      subWeight: Number(subStyle.fontWeight),
+      chapterSize: parseFloat(chapterStyle.fontSize),
+      subSize: parseFloat(subStyle.fontSize),
+      minGap: Math.min(...gaps),
+    };
+  });
+  expect(outlineMetrics.chapterWeight).toBeGreaterThan(outlineMetrics.subWeight);
+  expect(outlineMetrics.chapterSize).toBeGreaterThan(outlineMetrics.subSize);
+  expect(outlineMetrics.minGap).toBeGreaterThanOrEqual(3);
+
+  // Collapsing a chapter hides its subsections; expanding brings them back.
+  const chapterToggle = page.getByRole('button', { name: 'Collapse Introduction', exact: true });
+  await expect(chapterToggle).toHaveAttribute('aria-expanded', 'true');
+  await chapterToggle.click();
+  await expect(page.getByRole('button', { name: 'Expand Introduction', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect(outlineItems.nth(1)).toBeHidden();
+  await expect(outlineItems.nth(2)).toBeHidden();
+  await page.getByRole('button', { name: 'Expand Introduction', exact: true }).click();
+  await expect(outlineItems.nth(2)).toBeVisible();
+
   await outlineItems.nth(2).click();
   await expect(outlineItems.nth(2)).toHaveClass(/active/);
+
+  // Collapse all / Expand all button toggles every collapsible chapter in one click.
+  await page.getByRole('button', { name: 'Collapse all sections', exact: true }).click();
+  await expect(outlineItems.nth(1)).toBeHidden();
+  await page.getByRole('button', { name: 'Expand all sections', exact: true }).click();
+  await expect(outlineItems.nth(2)).toBeVisible();
 
   // Translating updates outline labels in bilingual mode; switching to Source shows original headings.
   await page.getByRole('button', { name: 'Translate document', exact: true }).click();
@@ -345,11 +417,88 @@ test('sidebar switches cleanly between document library with search and article 
   await page.getByRole('button', { name: 'Source', exact: true }).click();
   await expect(outlineItems).toHaveText(['Introduction', 'Model Architecture', 'Multi-Head Attention']);
 
-  // Switching back to Library restores the document list; Documents returns to import screen and hides the switcher.
+  // Dark mode secondary gray text maintains clear contrast (> 8:1 on black).
+  await openSettings(page);
+  await page.getByRole('switch', { name: 'Dark mode', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const sample = document.querySelector<HTMLElement>('.outline-depth-1 .outline-item')!;
+    const rgb = getComputedStyle(sample).color.match(/\d+/g)!.map(Number);
+    const channel = (value: number) => {
+      const s = value / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    const lum = 0.2126 * channel(rgb[0]!) + 0.7152 * channel(rgb[1]!) + 0.0722 * channel(rgb[2]!);
+    return (lum + 0.05) / 0.05;
+  })).toBeGreaterThan(8);
+  await page.getByRole('switch', { name: 'Dark mode', exact: true }).click();
+  await page.keyboard.press('Escape');
+
+  // Switching back to Library restores the document list and there is no Documents nav button.
   await sidebarSwitch.getByRole('button', { name: 'Library', exact: true }).click();
   await expect(page.locator('.library-item')).toHaveCount(initialCount + 2);
-  await page.getByRole('button', { name: 'Documents', exact: true }).click();
-  await expect(sidebarSwitch).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Documents', exact: true })).toHaveCount(0);
+});
+
+test('outline groups numbered paper headings with flat parser levels into collapsible major chapters', async ({ page }) => {
+  const docId = '22222222-2222-4222-8222-222222222222';
+  await page.route(`**/api/documents/${docId}**`, async route => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({
+      document: {
+        id: docId,
+        name: 'CLIP-outline.pdf',
+        format: 'pdf',
+        sourceHash: 'fixture-outline',
+        pageCount: 4,
+        warnings: [],
+        createdAt: '2026-12-10T00:00:00.000Z',
+        blocks: [
+          { id: 't0', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models From Natural Language Supervision' },
+          { id: 'a0', type: 'paragraph', page: 1, text: 'Alec Radford, Jong Wook Kim' },
+          { id: 'h0', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+          { id: 'p0', type: 'paragraph', page: 1, text: 'State-of-the-art computer vision systems...' },
+          { id: 'h1', type: 'heading', level: 2, page: 1, text: '1. Introduction' },
+          { id: 'h2', type: 'heading', level: 2, page: 2, text: '2. Approach' },
+          { id: 'h2_4', type: 'heading', level: 2, page: 2, text: '2.4. Choosing and Scaling a Model' },
+          { id: 'h2_5', type: 'heading', level: 2, page: 2, text: '2.5. Training' },
+          { id: 'h3', type: 'heading', level: 2, page: 3, text: '3. Experiments' },
+          { id: 'h3_1', type: 'heading', level: 2, page: 3, text: '3.1. Zero-Shot Transfer' },
+        ],
+      },
+      translations: {
+        targetLanguage: 'zh-Hans',
+        units: {
+          h2: '2. 方法',
+          h2_4: '2.4. 选择与扩展模型',
+          h2_5: '2.5. 训练',
+          h3: '3. 实验',
+          h3_1: '3.1. 零样本迁移',
+        },
+      },
+    }),
+  }));
+
+  await page.goto(`/?document=${docId}&targetLanguage=zh-Hans`);
+  await expect(page.getByRole('heading', { name: 'CLIP-outline.pdf', level: 1 })).toBeVisible();
+  await page.getByRole('group', { name: 'Sidebar view', exact: true }).getByRole('button', { name: 'Contents', exact: true }).click();
+
+  // Top-level chapters include Abstract, 1. Introduction, 2. Approach, and 3. Experiments (not nested under the title).
+  await expect(page.locator('.outline-chapter > .outline-row .outline-item')).toHaveText([
+    'Learning Transferable Visual Models From Natural Language Supervision',
+    'Abstract',
+    '1. Introduction',
+    '2. 方法',
+    '3. 实验',
+  ]);
+  await expect(page.getByRole('button', { name: '2.4. 选择与扩展模型', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '2.5. 训练', exact: true })).toBeVisible();
+
+  // Collapsing chapter 2 hides 2.4 and 2.5 while keeping chapter 3 and 3.1 visible.
+  await page.getByRole('button', { name: 'Collapse 2. 方法', exact: true }).click();
+  await expect(page.getByRole('button', { name: '2.4. 选择与扩展模型', exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: '2.5. 训练', exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: '3. 实验', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '3.1. 零样本迁移', exact: true })).toBeVisible();
 });
 
 test('source mode exports original-only files before translation, navigation preserves running jobs, and Escape closes mobile drawer', async ({ page }) => {
