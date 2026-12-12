@@ -136,7 +136,14 @@ function ReaderApp() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
-  const [libraryDrag, setLibraryDrag] = useState<{ id: string; fromIndex: number; insertIndex: number } | null>(null);
+  const [libraryDrag, setLibraryDrag] = useState<{
+    item: DocumentSummary;
+    fromIndex: number;
+    insertIndex: number;
+    x: number;
+    y: number;
+    width: number;
+  } | null>(null);
   const suppressLibraryClick = useRef(false);
   const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -791,10 +798,14 @@ function ReaderApp() {
     });
   }
 
-  function startLibraryDrag(event: React.PointerEvent<HTMLLIElement>, id: string, fromIndex: number) {
+  function startLibraryDrag(event: React.PointerEvent<HTMLLIElement>, item: DocumentSummary, fromIndex: number) {
     if (event.button !== 0 || trimmedQuery) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.library-delete')) return;
+    const rowRect = event.currentTarget.getBoundingClientRect();
+    const offsetX = event.clientX - rowRect.left;
+    const offsetY = event.clientY - rowRect.top;
+    const rowWidth = rowRect.width;
     const startX = event.clientX;
     const startY = event.clientY;
     let active = false;
@@ -808,8 +819,8 @@ function ReaderApp() {
       else if (clientY > rect.bottom - 32) list.scrollTop += 10;
       const rows = [...list.querySelectorAll<HTMLElement>('.library-item')];
       for (let i = 0; i < rows.length; i++) {
-        const rowRect = rows[i]!.getBoundingClientRect();
-        if (clientY < rowRect.top + rowRect.height / 2) return i;
+        const currentRect = rows[i]!.getBoundingClientRect();
+        if (clientY < currentRect.top + currentRect.height / 2) return i;
       }
       return rows.length;
     };
@@ -828,7 +839,14 @@ function ReaderApp() {
       }
       moveEvent.preventDefault();
       latestInsert = computeInsertIndex(moveEvent.clientY);
-      setLibraryDrag({ id, fromIndex, insertIndex: latestInsert });
+      setLibraryDrag({
+        item,
+        fromIndex,
+        insertIndex: latestInsert,
+        x: moveEvent.clientX - offsetX,
+        y: moveEvent.clientY - offsetY,
+        width: rowWidth,
+      });
     };
 
     const onUp = () => {
@@ -995,7 +1013,7 @@ function ReaderApp() {
             ) : visibleLibrary.map((item, index) => {
               const isSelected = document?.id === item.id;
               const isSearchActive = searchOpen && activeSearchItem?.id === item.id;
-              const isDragging = libraryDrag?.id === item.id;
+              const isDragging = libraryDrag?.item.id === item.id;
               const showDropLine = libraryDrag !== null && libraryDrag.insertIndex !== libraryDrag.fromIndex && libraryDrag.insertIndex !== libraryDrag.fromIndex + 1;
               const dropBefore = showDropLine && libraryDrag.insertIndex === index;
               const dropAfter = showDropLine && libraryDrag.insertIndex === visibleLibrary.length && index === visibleLibrary.length - 1;
@@ -1007,7 +1025,7 @@ function ReaderApp() {
                   data-search-active={isSearchActive ? 'true' : undefined}
                   className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${dropBefore ? ' drag-over-before' : ''}${dropAfter ? ' drag-over-after' : ''}`}
                   onPointerMove={() => { if (searchOpen && searchActiveId !== item.id) setSearchActiveId(item.id); }}
-                  onPointerDown={(event) => startLibraryDrag(event, item.id, index)}
+                  onPointerDown={(event) => startLibraryDrag(event, item, index)}
                 >
                   <button
                     className="library-open"
@@ -1130,6 +1148,16 @@ function ReaderApp() {
       </main>
 
       {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth(true)} />}
+      {libraryDrag && (
+        <div
+          className="library-drag-ghost"
+          aria-hidden="true"
+          style={{ width: `${libraryDrag.width}px`, transform: `translate3d(${libraryDrag.x}px, ${libraryDrag.y}px, 0)` }}
+        >
+          <strong>{libraryDrag.item.name}</strong>
+          <small>{libraryDrag.item.format.toUpperCase()}</small>
+        </div>
+      )}
     </div>
   );
 }

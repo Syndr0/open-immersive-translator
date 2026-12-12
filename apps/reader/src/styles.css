@@ -166,22 +166,38 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .outline-list .outline-children { overflow: hidden; min-height: 0; padding-left: 14px; }
 .outline-depth-3 .outline-children { padding-left: 0; }
 .library-item { position: relative; display: flex; flex-shrink: 0; align-items: center; border-radius: 12px; transition: background-color .15s, box-shadow .15s, opacity .15s; }
-.library-item.is-dragging { opacity: .42; }
+.library-item.is-dragging { opacity: .35; }
 .library-item.drag-over-before::before,
 .library-item.drag-over-after::after {
-  --drop-line: light-dark(rgba(15, 20, 25, .28), rgba(231, 233, 234, .34));
   content: "";
   position: absolute;
-  right: 12px;
-  left: 12px;
+  right: 10px;
+  left: 10px;
   z-index: 2;
-  height: 2px;
+  height: 2.5px;
   border-radius: 9999px;
-  background: linear-gradient(90deg, transparent 0%, var(--drop-line) 10%, var(--drop-line) 90%, transparent 100%);
+  background: light-dark(rgba(0, 0, 0, .35), rgba(255, 255, 255, .38));
   pointer-events: none;
 }
 .library-item.drag-over-before::before { top: -3px; }
 .library-item.drag-over-after::after { bottom: -3px; }
+.library-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 200;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .14), 0 2px 6px rgba(0, 0, 0, .08);
+  opacity: .88;
+  pointer-events: none;
+  will-change: transform;
+}
+.library-drag-ghost strong, .library-drag-ghost small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.library-drag-ghost strong { font-size: 15px; font-weight: 600; }
+.library-drag-ghost small { margin-top: 2px; color: var(--text-secondary); font-size: 13px; }
 .library-item:hover, .library-item.selected { background: var(--bg-hover); }
 .library-item.search-active { background: var(--bg-active); box-shadow: inset 0 0 0 1px light-dark(rgba(15, 20, 25, .24), rgba(231, 233, 234, .3)); }
 .library-open { flex: 1; min-width: 0; padding: 10px 4px 10px 12px; border: 0; border-radius: 12px; background: transparent; text-align: left; }
