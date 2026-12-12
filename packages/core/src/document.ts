@@ -9,11 +9,11 @@ export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) =>
 
 export type ExportMode = 'bilingual' | 'translated' | 'source';
 export type ExportFormat = 'pdf' | 'html' | 'md';
-export type FrontMatterRole = 'title' | 'authors' | 'abstract' | 'abstract-body' | 'keywords';
+export type FrontMatterRole = 'title' | 'authors' | 'abstract' | 'abstract-body' | 'keywords' | 'ignored';
 
-/** Authors and affiliations are kept in the original language and never sent for translation. */
+/** Authors, affiliations, and ignored front-page header/footer notes are never sent for translation. */
 export const isBlockTranslatable = (block: Pick<DocumentBlock, 'type'>, role?: FrontMatterRole) =>
-  isTranslatable(block) && role !== 'authors';
+  isTranslatable(block) && role !== 'authors' && role !== 'ignored';
 
 /** Returns the blocks of a document that should be translated (excluding non-prose blocks and paper authors/affiliations). */
 export function translatableBlocks<T extends Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>(blocks: ReadonlyArray<T>): T[] {
@@ -64,14 +64,49 @@ export function exportFilename(name: string, targetLanguage: string, mode: Expor
   return `${stem}-${lang}-${suffix}.${format}`;
 }
 
+const FRONT_MATTER_NOTE = /^(?:\\?[*∗†‡⋆§✉]\s*\S|.*(?:equal contribution|contributed equally|corresponding authors?|correspondence to|work (?:done|performed) (?:during|while)|this work was supported by|preprint\.?\s*under review|published as a conference paper|under review as a conference paper|provided proper attribution is provided|permission is granted|copyright\s*©|©\s*\d{4}|creative commons))/i;
+const INLINE_ABSTRACT_SOURCE = /^(?:\*\*)?(abstract)(?:\*\*)?[\s.:：。．—–-]+([\s\S]+)$/i;
+const INLINE_ABSTRACT_TRANSLATION = /^(?:\*\*)?(摘要|Abstract|Resumen|Résumé|Zusammenfassung|概要|초록|Аннотация|الملخص)(?:\*\*)?[\s.:：。．—–-]+([\s\S]+)$/i;
+const KEYWORDS_PREFIX = /^(\*\*)?(keywords?|index\s+terms|关键词|關鍵詞)(\*\*)?([\s.:：。．—–-]+)([\s\S]+)$/i;
+
+/** Splits an inline "Abstract. <body>" block (and its translation) into a unified Abstract heading + body. */
+export function splitInlineAbstract(source: string, translation?: string): {
+  heading: string;
+  body: string;
+  translatedHeading?: string;
+  translatedBody?: string;
+} {
+  const sourceMatch = INLINE_ABSTRACT_SOURCE.exec(source.trim());
+  const heading = sourceMatch ? 'Abstract' : 'Abstract';
+  const body = sourceMatch ? sourceMatch[2]!.trim() : source.trim();
+  if (translation === undefined) return { heading, body };
+  const trMatch = INLINE_ABSTRACT_TRANSLATION.exec(translation.trim());
+  if (trMatch) {
+    return { heading, body, translatedHeading: trMatch[1]!.trim(), translatedBody: trMatch[2]!.trim() };
+  }
+  return { heading, body, translatedBody: translation.trim() };
+}
+
+/** Ensures a leading "Keywords:" / "关键词：" label is rendered in bold Markdown emphasis. */
+export function formatKeywordsText(text: string): string {
+  const match = KEYWORDS_PREFIX.exec(text.trim());
+  if (!match) return text;
+  const label = match[2]!;
+  const sep = match[4]!;
+  const rest = match[5]!;
+  const trimmedSep = sep.trimEnd();
+  const trailingSpace = sep.slice(trimmedSep.length);
+  return `**${label}${trimmedSep}**${trailingSpace}${rest}`;
+}
+
 /**
  * Identifies academic paper front-matter blocks (centered title, author/affiliation lines,
- * and Abstract heading) so the reader and HTML/PDF export can format the opening like a paper.
- * Only activates when an Abstract marker appears shortly after the opening title heading.
+ * Abstract heading/inline abstract, Keywords, and ignored front-page header/footer notes)
+ * so the reader and HTML/PDF export can format the opening cleanly and skip translating metadata.
  */
 export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>): Map<number, FrontMatterRole> {
   const roles = new Map<number, FrontMatterRole>();
-  const titleIndex = blocks.findIndex((block, index) => index <= 2 && block.type === 'heading' && (block.page === undefined || block.page === 1) && block.text.trim().length > 0);
+  const titleIndex = blocks.findIndex((block, index) => index <= 3 && block.type === 'heading' && (block.page === undefined || block.page === 1) && block.text.trim().length > 0);
   if (titleIndex < 0) return roles;
   const titlePage = blocks[titleIndex]!.page;
   const limit = Math.min(blocks.length - 1, titleIndex + 20);
@@ -86,7 +121,7 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
       abstractIsHeading = true;
       break;
     }
-    if (block.type === 'paragraph' && /^(?:\*\*)?abstract(?:\*\*)?[\s.:—–-]+/i.test(trimmed)) {
+    if (block.type === 'paragraph' && INLINE_ABSTRACT_SOURCE.test(trimmed)) {
       abstractIndex = i;
       break;
     }
@@ -94,6 +129,13 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
     if (block.type === 'heading' && /^\d+[.\s]/.test(trimmed)) break;
   }
   if (abstractIndex < 0) return roles;
+  // Page-top header/permission/preprint notes before the title are ignored.
+  for (let i = 0; i < titleIndex; i++) {
+    const block = blocks[i]!;
+    if ((block.type === 'paragraph' || block.type === 'footnote') && (titlePage === undefined || block.page === undefined || block.page === titlePage)) {
+      roles.set(i, 'ignored');
+    }
+  }
   roles.set(titleIndex, 'title');
   for (let i = titleIndex + 1; i < abstractIndex; i++) {
     const block = blocks[i]!;
@@ -106,9 +148,23 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
     const block = blocks[i]!;
     if (titlePage !== undefined && block.page !== undefined && block.page !== titlePage) break;
     if (block.type === 'heading') break;
-    if (block.type === 'paragraph' && /^(?:\*\*)?(?:keywords?|index\s+terms|关键词)(?:\*\*)?[\s.:：—–-]+/i.test(block.text.trim())) {
+    if (block.type === 'paragraph' && KEYWORDS_PREFIX.test(block.text.trim())) {
       roles.set(i, 'keywords');
       break;
+    }
+  }
+  // Ignore front-page bottom footnotes (equal contribution, corresponding authors, copyright, etc.)
+  // and administrative author/correspondence footnotes on any page.
+  for (let i = abstractIndex + 1; i < blocks.length; i++) {
+    if (roles.has(i)) continue;
+    const block = blocks[i]!;
+    const trimmed = block.text.trim();
+    if (!trimmed) continue;
+    const onTitlePage = titlePage !== undefined ? block.page === titlePage : i <= abstractIndex + 6;
+    if (block.type === 'footnote' && (onTitlePage || FRONT_MATTER_NOTE.test(trimmed))) {
+      roles.set(i, 'ignored');
+    } else if (block.type === 'paragraph' && onTitlePage && trimmed.length <= 420 && FRONT_MATTER_NOTE.test(trimmed)) {
+      roles.set(i, 'ignored');
     }
   }
   return roles;
@@ -159,6 +215,11 @@ export function documentOutline(
   frontMatter: ReadonlyMap<number, FrontMatterRole> = frontMatterRoles(blocks),
 ): OutlineNode[] {
   const headings = blocks.flatMap((block, blockIndex) => {
+    const role = frontMatter.get(blockIndex);
+    if (role === 'ignored') return [];
+    if (role === 'abstract-body') {
+      return [{ id: block.id, text: 'Abstract', rawLevel: 2, isTitle: false, isAbstract: true }];
+    }
     if (block.type !== 'heading') return [];
     const text = plainHeadingText(block.text);
     if (!text) return [];
@@ -166,8 +227,8 @@ export function documentOutline(
       id: block.id,
       text,
       rawLevel: block.level ?? 2,
-      isTitle: frontMatter.get(blockIndex) === 'title',
-      isAbstract: frontMatter.get(blockIndex) === 'abstract',
+      isTitle: role === 'title',
+      isAbstract: role === 'abstract',
     }];
   });
   if (!headings.length) return [];
@@ -328,19 +389,19 @@ export function splitMath(text: string): InlinePart[] {
 }
 
 export type RichPart = InlinePart & { strong?: boolean; em?: boolean; href?: string };
-type Delimiter = { kind: 'delimiter'; value: '*' | '**'; open: boolean; close: boolean; matched?: 'open' | 'close' };
+type Delimiter = { kind: 'delimiter'; value: '*' | '**' | '_' | '__'; open: boolean; close: boolean; matched?: 'open' | 'close' };
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
-const WORD = /[\p{L}\p{N}]/u;
+const ASCII_WORD = /[A-Za-z0-9]/;
 /** `[text](url)`, for web and mail addresses only. */
 const LINK = /^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/i;
 const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 
 /**
- * Splits prose for display. Parsers write the PDF's bold as Markdown `**…**`, italic as
- * `*…*` and links as `[text](url)`, and escape punctuation (`\*`, `\_`, `\~`); these become
- * formatting, links and plain characters. A formula counts as one character, so bold text
- * may hold math. A `*` without a partner stays as written, and a single `*` inside a word
- * (`5*3*2`) is not italic.
+ * Splits prose for display. Parsers write the PDF's bold as Markdown `**…**` (or `__…__`),
+ * italic as `*…*` (or `_…_`) and links as `[text](url)`, and escape punctuation (`\*`, `\_`,
+ * `\~`); these become formatting, links and plain characters. A formula counts as one character,
+ * so bold text may hold math. A `*` without a partner stays as written, and a single `*` or `_`
+ * inside an ASCII word (`5*3*2`, `foo_bar_baz`) is not italic, while CJK emphasis works inline.
  */
 export function splitRich(text: string): RichPart[] {
   const parts = splitMath(text);
@@ -356,15 +417,28 @@ export function splitRich(text: string): RichPart[] {
       if (value[i] === '\\' && ESCAPABLE.test(value[i + 1] ?? '')) { plain += value[i + 1]; i += 2; continue; }
       const link = value[i] === '[' ? LINK.exec(value.slice(i)) : null;
       if (link) { flush(); tokens.push({ kind: 'text', value: unescape(link[1]!), href: link[2]! } as RichPart); i += link[0].length; continue; }
-      if (value[i] !== '*') { plain += value[i]; i++; continue; }
+      const ch = value[i];
+      if (ch !== '*' && ch !== '_') { plain += ch; i++; continue; }
       let end = i;
-      while (value[end] === '*') end++;
+      while (value[end] === ch) end++;
       const run = end - i, before = charAt(i - 1), after = charAt(end);
       if (run > 3) { plain += value.slice(i, end); i = end; continue; }
+      // Underscore runs inside ASCII identifiers (e.g. `foo_bar_baz` or `__init__` inside words) stay literal.
+      if (ch === '_' && ASCII_WORD.test(before) && ASCII_WORD.test(after)) { plain += value.slice(i, end); i = end; continue; }
       const open = !/\s/.test(after), close = !/\s/.test(before);
       flush();
-      const pieces: Array<'*' | '**'> = run === 3 ? (open && !close ? ['**', '*'] : ['*', '**']) : [run === 2 ? '**' : '*'];
-      for (const piece of pieces) tokens.push({ kind: 'delimiter', value: piece, open: open && (piece === '**' || !WORD.test(before)), close: close && (piece === '**' || !WORD.test(after)) });
+      const single = ch === '*' ? '*' : '_';
+      const dbl = ch === '*' ? '**' : '__';
+      const pieces: Array<'*' | '**' | '_' | '__'> = run === 3 ? (open && !close ? [dbl, single] : [single, dbl]) : [run === 2 ? dbl : single];
+      for (const piece of pieces) {
+        const isSingle = piece.length === 1;
+        tokens.push({
+          kind: 'delimiter',
+          value: piece,
+          open: open && (!isSingle || !ASCII_WORD.test(before)),
+          close: close && (!isSingle || !ASCII_WORD.test(after)),
+        });
+      }
       i = end;
     }
     flush();
@@ -385,7 +459,7 @@ export function splitRich(text: string): RichPart[] {
   for (const token of tokens) {
     if (token.kind === 'delimiter' && token.matched) {
       const step = token.matched === 'open' ? 1 : -1;
-      if (token.value === '**') strong += step; else em += step;
+      if (token.value === '**' || token.value === '__') strong += step; else em += step;
       continue;
     }
     const part: RichPart = token.kind === 'delimiter' ? { kind: 'text', value: token.value } : { ...token };

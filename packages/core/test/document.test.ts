@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatTable, frontMatterRoles, glossarySample, isTranslatable, parseTable, plainHeadingText, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
+import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatKeywordsText, formatTable, frontMatterRoles, glossarySample, isBlockTranslatable, isTranslatable, parseTable, plainHeadingText, protect, repairLatex, restore, splitInlineAbstract, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -71,6 +71,16 @@ test('Markdown bold, italic and escapes from a parser become formatting and plai
   // Escapes show their character; Chinese text right after the closing marks still closes them.
   assert.deepEqual(splitRich('search\\_method\\_in\\_class, (EditCode)\\*, \\~15% and \\$5'), [{ kind: 'text', value: 'search_method_in_class, (EditCode)*, ~15% and $5' }]);
   assert.deepEqual(splitRich('**RQ1：效能。**最先进的'), [{ kind: 'text', value: 'RQ1：效能。', strong: true }, { kind: 'text', value: '最先进的' }]);
+  assert.deepEqual(splitRich('我们提出*上下文验证*与__加粗__及 _italic_ 方法'), [
+    { kind: 'text', value: '我们提出' },
+    { kind: 'text', value: '上下文验证', em: true },
+    { kind: 'text', value: '与' },
+    { kind: 'text', value: '加粗', strong: true },
+    { kind: 'text', value: '及 ' },
+    { kind: 'text', value: 'italic', em: true },
+    { kind: 'text', value: ' 方法' },
+  ]);
+  assert.deepEqual(splitRich('keep foo_bar_baz untouched'), [{ kind: 'text', value: 'keep foo_bar_baz untouched' }]);
   // Web and mail links become links; other brackets, and brackets inside math, stay as written.
   assert.deepEqual(splitRich('[Leonhard Applis](https://orcid.org/0000-0002-4341-8840) and [Nan\\_J](mailto:n@x.org)'), [
     { kind: 'text', value: 'Leonhard Applis', href: 'https://orcid.org/0000-0002-4341-8840' }, { kind: 'text', value: ' and ' },
@@ -176,10 +186,22 @@ test('frontMatterRoles marks title, authors and Abstract heading only on paper-l
   const inlineAbstract: DocumentBlock[] = [
     { id: '0', type: 'heading', level: 1, page: 1, text: 'Paper Title' },
     { id: '1', type: 'paragraph', page: 1, text: 'Alice Smith, Bob Jones' },
-    { id: '2', type: 'paragraph', page: 1, text: '**Abstract** — We study vision models.' },
+    { id: '2', type: 'paragraph', page: 1, text: 'Abstract. We study vision models.' },
     { id: '3', type: 'paragraph', page: 1, text: 'Keywords: Medical image segmentation · In-context learning.' },
+    { id: '4', type: 'paragraph', page: 1, text: '⋆ A. Smith and B. Jones contributed equally. Corresponding authors: A. Smith.' },
   ];
-  assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors'], [2, 'abstract-body'], [3, 'keywords']]);
+  assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors'], [2, 'abstract-body'], [3, 'keywords'], [4, 'ignored']]);
+  assert.deepEqual(translatableBlocks(inlineAbstract).map(b => b.id), ['0', '2', '3']);
+  assert.equal(isBlockTranslatable(inlineAbstract[1]!, 'authors'), false);
+  assert.equal(isBlockTranslatable(inlineAbstract[4]!, 'ignored'), false);
+  assert.deepEqual(splitInlineAbstract('Abstract. We study vision models.', '摘要。我们研究视觉模型。'), {
+    heading: 'Abstract',
+    body: 'We study vision models.',
+    translatedHeading: '摘要',
+    translatedBody: '我们研究视觉模型。',
+  });
+  assert.equal(formatKeywordsText('Keywords: Medical image segmentation.'), '**Keywords:** Medical image segmentation.');
+  assert.equal(formatKeywordsText('关键词：医学图像分割。'), '**关键词：**医学图像分割。');
 
   const multiAuthor: DocumentBlock[] = [
     { id: 'n', type: 'paragraph', page: 1, text: 'Provided proper attribution is provided, permission is granted.' },
@@ -187,10 +209,13 @@ test('frontMatterRoles marks title, authors and Abstract heading only on paper-l
     ...Array.from({ length: 8 }, (_, index) => ({ id: `a${index}`, type: 'paragraph' as const, page: 1, text: `Author ${index + 1}` })),
     { id: 'abs', type: 'heading', level: 2, page: 1, text: 'Abstract' },
     { id: 'body', type: 'paragraph', page: 1, text: 'The dominant sequence transduction models...' },
+    { id: 'fn', type: 'footnote', page: 1, text: '\\*Equal contribution. Correspondence to: author@example.com' },
   ];
+  assert.equal(frontMatterRoles(multiAuthor).get(0), 'ignored');
   assert.equal(frontMatterRoles(multiAuthor).get(1), 'title');
   assert.equal(frontMatterRoles(multiAuthor).get(9), 'authors');
   assert.equal(frontMatterRoles(multiAuthor).get(10), 'abstract');
+  assert.equal(frontMatterRoles(multiAuthor).get(12), 'ignored');
 
   const plainNote: DocumentBlock[] = [
     { id: '0', type: 'heading', level: 1, text: 'Reading across languages' },
