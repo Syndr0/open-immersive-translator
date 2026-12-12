@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { LoaderCircle, Pencil } from 'lucide-react';
 import type { DocumentBlock } from './api';
-import { type UiMessage, showMessage, uiError, useI18n } from './i18n';
+import { useI18n } from './i18n';
 import type { LightboxImage } from './image-lightbox';
 import { RichText, MathBlock } from './math';
 import { type FrontMatterRole, isTranslatable, parseTable } from '@oit/core/document';
@@ -9,45 +8,32 @@ import { type FrontMatterRole, isTranslatable, parseTable } from '@oit/core/docu
 export type Mode = 'bilingual' | 'translated' | 'source';
 
 /**
- * One paragraph, heading, table or formula. Memoized with a stable `onSave`, so a
- * job poll or an edit elsewhere re-renders only the blocks whose props changed.
+ * One paragraph, heading, table or formula. Memoized, so a job poll re-renders
+ * only the blocks whose props changed.
  */
-export const ReadingBlock = memo(function ReadingBlock({ block, documentId, translation, mode, language, index, editable, frontMatter, onSave, onZoom }: {
-  block: DocumentBlock; documentId: string; translation?: string; mode: Mode; language: string; index: number;
-  editable: boolean; frontMatter?: FrontMatterRole; onSave: (blockId: string, text: string) => Promise<void>;
+export const ReadingBlock = memo(function ReadingBlock({ block, documentId, translation, mode, language, frontMatter, onZoom }: {
+  block: DocumentBlock; documentId: string; translation?: string; mode: Mode; language: string;
+  frontMatter?: FrontMatterRole;
   onZoom?: (image: LightboxImage) => void;
 }) {
   const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(translation ?? '');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<UiMessage>('');
-  useEffect(() => { setDraft(translation ?? ''); setEditing(false); setError(''); }, [translation, language]);
   const translatable = isTranslatable(block);
   const translated = translatable && typeof translation === 'string';
-  const canEdit = editable && translated;
   // A bilingual table carries both languages in each cell instead of two tables.
-  const merged = block.type === 'table' && mode === 'bilingual' && translated && !editing;
+  const merged = block.type === 'table' && mode === 'bilingual' && translated;
   // URLs, names and numbers come back unchanged; repeating them adds nothing.
-  const unchanged = translated && !editing && translation!.trim() === block.text.trim();
+  const unchanged = translated && translation!.trim() === block.text.trim();
   const showSource = !merged && (mode !== 'translated' || !translated);
   const content = (text: string, other?: string) => <BlockContent block={block} text={text} documentId={documentId} translation={other} onZoom={onZoom} />;
-
-  async function save() {
-    setSaving(true); setError('');
-    try { await onSave(block.id, draft); setEditing(false); }
-    catch (caught) { setError(uiError(caught)); }
-    finally { setSaving(false); }
-  }
 
   const body = <>
     {showSource && <div className="source-content">{content(block.text)}{mode === 'translated' && translatable && !translated && <span className="untranslated-note">{t('sourceUntranslated')}</span>}</div>}
     {mode !== 'source' && translated && !(unchanged && mode === 'bilingual') ? <div className="translated-content" lang={language} dir={['ar', 'he', 'fa', 'ur'].includes(language) ? 'rtl' : 'auto'}>
-      {editing ? <><div className="edit-area"><textarea aria-label={t('editBlock', { number: index + 1 })} value={draft} onChange={(event) => setDraft(event.target.value)} rows={Math.min(14, Math.max(3, Math.ceil(draft.length / 75)))} autoFocus /><div className="edit-actions"><button className="button ghost" onClick={() => { setEditing(false); setDraft(translation!); setError(''); }} disabled={saving}>{t('cancel')}</button><button className="button primary" onClick={() => void save()} disabled={saving || !draft.trim()}>{saving && <LoaderCircle size={14} className="spin" />}{t('saveEdit')}</button></div>{error && <p className="edit-error" role="alert">{showMessage(error, t)}</p>}</div><div className="saved-print">{content(translation!)}</div></> : <>{merged ? content(block.text, translation) : content(translation!)}{canEdit && <button className="edit-block-button" aria-label={t('editBlock', { number: index + 1 })} onClick={() => { setDraft(translation!); setEditing(true); }}><Pencil size={14} /></button>}</>}
+      {merged ? content(block.text, translation) : content(translation!)}
     </div> : null}
   </>;
 
-  return <section className={`reading-block block-${block.type}${translated ? ' has-translation' : ''}${frontMatter ? ` front-${frontMatter}` : ''}${editing ? ' is-editing' : ''}`} data-block-id={block.id}>
+  return <section className={`reading-block block-${block.type}${translated ? ' has-translation' : ''}${frontMatter ? ` front-${frontMatter}` : ''}`} data-block-id={block.id}>
     {block.type === 'list' ? <><span className="list-marker" aria-hidden="true">{block.marker ?? '•'}</span><div className="list-body">{body}</div></> : body}
   </section>;
 });

@@ -8,7 +8,7 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 
 - **Websites:** use a small edge button that toggles translation and the original page, can be dragged or hidden, show completed paragraphs progressively in the page's typography, retain the original page, and handle newly inserted content.
 - **Interface:** switch between Chinese and English with the **中 / EN** control. Your choice is saved separately from the document translation language.
-- **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
+- **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; export bilingual HTML/Markdown or print to PDF.
 - **Providers:** free Microsoft Translator without a key, an installed Codex or Antigravity CLI, or DeepSeek and multiple OpenAI-compatible chat-completion endpoints. Provider credentials stay in the backend environment.
 - **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
 - **Papers:** with the [MinerU parser](../workers/mineru/README.md), PDFs keep inline and display math as LaTeX (rendered with KaTeX), tables (each cell translated beside its source), figures, captions, footnotes and references. Docling is a lighter alternative and the fallback. The built-in parser needs no Python: it recovers headings, lists, captions and references from the text layer, but not math, figures or table grids.

@@ -353,19 +353,9 @@ function ReaderApp() {
     }
   }
 
-  // Stable across renders so memoized blocks skip unrelated updates; reads the
-  // current document and language through a ref.
+  // Read by the desktop print shortcut, which is registered once.
   const latest = useRef({ document, target });
   latest.current = { document, target };
-  const saveUnit = useCallback(async (blockId: string, text: string) => {
-    const { document: current, target: language } = latest.current;
-    if (!current) return;
-    const generation = epoch.current;
-    await request(`/api/documents/${encodeURIComponent(current.id)}/blocks/${encodeURIComponent(blockId)}`, {
-      ...jsonOptions({ text, targetLanguage: language }), method: 'PATCH',
-    });
-    if (generation === epoch.current) setUnits((previous) => ({ ...previous, [blockId]: text }));
-  }, []);
 
   async function prepareForPrint() {
     setLightbox(null);
@@ -555,7 +545,7 @@ function ReaderApp() {
                 {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
                 <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{document.name}</h1><p>{languageName(target)}</p></div>
-                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} frontMatter={frontMatter.get(index)} onSave={saveUnit} onZoom={openLightbox} />)}
+                  {document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} frontMatter={frontMatter.get(index)} onZoom={openLightbox} />)}
                 </article>
               </div>
               {lightbox && <ImageLightbox image={lightbox} onClose={closeLightbox} />}

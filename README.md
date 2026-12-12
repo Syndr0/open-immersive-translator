@@ -36,7 +36,7 @@ Click the button at the edge of the page and every paragraph gets its translatio
 
 ### Read documents side by side
 
-Open a PDF, Word document, Markdown, HTML or text file and read it as a clean bilingual page. Keep the original PDF next to the translation, switch between bilingual, translation-only and original views, click figures or tables to zoom, edit any translation, and export as PDF, Markdown or HTML.
+Open a PDF, Word document, Markdown, HTML or text file and read it as a clean bilingual page. Keep the original PDF next to the translation, switch between bilingual, translation-only and original views, click figures or tables to zoom, and export as PDF, Markdown or HTML.
 
 With paper layout set up, papers keep their figures, tables, formulas, footnotes and references.
 

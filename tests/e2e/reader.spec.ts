@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openSettings } from './settings';
 
-test('import, translate, edit, persist and export a bilingual document', async ({ page }) => {
+test('import, translate, persist and export a bilingual document', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
@@ -25,13 +25,12 @@ test('import, translate, edit, persist and export a bilingual document', async (
   await expect(page.locator('.block-code')).toContainText('const untouched = 42;');
   await expect(page.locator('.block-code .translated-content')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Edit translation for block 2', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Edit translation for block 2', exact: true }).fill('人工编辑：开放工具促进可复现研究。');
-  await page.getByRole('button', { name: 'Save edit', exact: true }).click();
-  await expect(page.locator('.translated-content')).toContainText(['[Demo', '人工编辑：开放工具促进可复现研究。']);
+  // Translations are read-only: there is no way to edit them by hand.
+  await expect(page.getByRole('button', { name: /^Edit translation/ })).toHaveCount(0);
+  await expect(page.locator('.edit-block-button, .edit-area')).toHaveCount(0);
 
   await page.reload();
-  await expect(page.getByText('人工编辑：开放工具促进可复现研究。', { exact: true })).toBeVisible();
+  await expect(page.locator('.translated-content').first()).toContainText('[Demo');
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download', exact: true }).click();
   await expect(page.getByRole('menuitem')).toHaveText(['Markdown', 'HTML']);
@@ -42,7 +41,7 @@ test('import, translate, edit, persist and export a bilingual document', async (
   expect(path).toBeTruthy();
   const { readFile } = await import('node:fs/promises');
   const html = await readFile(path!, 'utf8');
-  expect(html).toContain('人工编辑');
+  expect(html).toContain('[Demo');
   expect(html).toContain('E=mc^2');
   expect(html).not.toContain('<script');
 

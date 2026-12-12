@@ -48,10 +48,11 @@ test('API imports, translates, edits, exports escaped HTML and survives reload',
     assert.equal(Object.keys(translated.translations.units).length, 2);
     const html = await fetch(`${base}/api/documents/${document.id}/export?format=html`).then(r => r.text());
     assert.ok(html.includes('&lt;script&gt;')); assert.ok(!html.includes('<script>'));
-    await fetch(`${base}/api/documents/${document.id}/blocks/${document.blocks[1].id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Manual translation', targetLanguage: 'fr' }) });
+    const edit = await fetch(`${base}/api/documents/${document.id}/blocks/${document.blocks[1].id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Manual translation', targetLanguage: 'fr' }) });
+    assert.equal(edit.status, 404);
     const reloaded = await createApp({ dataDir, provider: fixture });
     const record = await reloaded.store.load(document.id);
-    assert.equal(record?.translations.fr?.units[document.blocks[1].id], 'Manual translation');
+    assert.equal(record?.translations.fr?.units[document.blocks[1].id], translated.translations.units[document.blocks[1].id]);
     assert.equal(record?.document.blocks[1].text, document.blocks[1].text);
     const denied = await fetch(`${base}/api/health`, { headers: { Origin: 'https://untrusted.example' } });
     assert.equal(denied.status, 403);

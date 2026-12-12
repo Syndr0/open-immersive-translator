@@ -199,9 +199,8 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 /* Offscreen blocks skip layout and paint until they near the viewport, so a
    5,000-block paper scrolls like a short one. Unlike windowing, every block stays
    in the DOM for find-in-page, screen readers and print. `auto` remembers each
-   block's real height once it has rendered. The right padding (cancelled by the
-   margin) keeps the edit button inside the block, since skipped content clips. */
-.reading-block { position: relative; margin-bottom: 24px; margin-right: -44px; padding-right: 44px; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
+   block's real height once it has rendered. */
+.reading-block { position: relative; margin-bottom: 24px; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
 .paper.printing .reading-block { content-visibility: visible; }
 .reading-block .source-content { font-family: var(--font-serif); }
 .reading-block p { margin: 0; font-size: 17.5px; line-height: 1.72; white-space: pre-line; }
@@ -218,13 +217,11 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 /* Short section headings place the translated pill inline beside the English heading; long ones wrap cleanly. */
 .mode-bilingual .block-heading:not(.front-title) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .mode-bilingual .block-heading:not(.front-title) .translated-content { display: inline-block; margin-top: 0; padding: 3px 11px; border-radius: 8px; }
-.mode-bilingual .block-heading:not(.front-title).is-editing .translated-content { flex: 1 0 100%; padding: 10px 12px; }
 .mode-bilingual .block-heading .translated-content :is(h2, h3, h4) { font-size: 16.5px; font-weight: 600; }
 /* Academic paper front-matter: centered title, compact centered author block, and centered Abstract pill. */
 .reading-block.front-title { margin-top: 6px; margin-bottom: 18px; text-align: center; }
 .reading-block.front-title .source-content :is(h2, h3, h4) { font-size: 26px; font-weight: 600; line-height: 1.32; letter-spacing: -.012em; }
 .mode-bilingual .block-heading.front-title .translated-content { display: inline-block; margin-top: 12px; padding: 8px 18px; border-radius: 10px; }
-.mode-bilingual .block-heading.front-title.is-editing .translated-content { display: block; text-align: left; }
 .mode-bilingual .block-heading.front-title .translated-content :is(h2, h3, h4) { font-size: 18px; font-weight: 600; }
 .reading-block.front-authors { max-width: 680px; margin: 0 auto 22px; padding-right: 0; text-align: center; }
 .reading-block.front-authors:has(+ .front-authors) { margin-bottom: 6px; }
@@ -259,13 +256,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .cell-translation { display: block; margin-top: 4px; padding: 2px 6px; border-radius: 6px; background: var(--bg-subtle); color: var(--text); font-size: 13px; }
 .reading-block pre { margin: 0; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-subtle); font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
 .untranslated-note { display: inline-block; margin-top: 6px; color: var(--text-secondary); font-size: 13px; }
-.edit-block-button { position: absolute; top: 0; right: -42px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); opacity: 0; transition: opacity .15s, background-color .15s; }
-.reading-block:hover .edit-block-button, .edit-block-button:focus-visible { opacity: 1; }
-.edit-block-button:hover { background: var(--bg-hover); color: var(--text); }
-.edit-area textarea { display: block; width: 100%; padding: 12px; resize: vertical; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg); font-size: 16px; line-height: 1.6; }
-.edit-area textarea:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
-.edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.edit-error { margin: 8px 0 0 !important; color: var(--danger); font-size: 14px !important; }
 .table-scroll { width: 100%; overflow-x: auto; }
 .reading-block table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
 .reading-block td, .reading-block th { padding: 8px 10px; border: 1px solid var(--border); text-align: start; }
@@ -273,7 +263,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .no-text { padding: 48px 0; text-align: center; color: var(--text-secondary); }
 .no-text h3 { margin: 0 0 8px; color: var(--text); font-size: 20px; font-weight: 800; }
 .no-text p { margin: 0; font-size: 15px; }
-.print-title, .saved-print { display: none; }
+.print-title { display: none; }
 
 /* Dialog */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 5vh 16px; background: var(--overlay); animation: fade-in .18s ease; }
@@ -360,7 +350,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .paper, .with-original .paper { padding: 24px 16px 64px; }
   .reading-block { margin-right: 0; padding-right: 0; }
   .reading-block p { font-size: 16px; }
-  .edit-block-button { position: static; margin-top: 4px; opacity: 1; }
   .settings-modal { padding: 0 20px 24px; }
   .modal-heading { margin: 0 -20px 8px; padding-left: 20px; }
   .modal-backdrop { padding: 0; }
@@ -372,7 +361,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 @media print {
   @page { size: A4; margin: 16mm 17mm; }
   :root, body, .app-shell, .main-workspace, .workspace-content, .reader-card, .reading-layout, .paper { display: block !important; width: 100% !important; max-width: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; background: white !important; color: #111 !important; }
-  .sidebar, .sidebar-scrim, .topbar, .message, .translation-toolbar, .translation-progress, .original-preview, .modal-backdrop, .lightbox-backdrop, .edit-block-button, .edit-actions { display: none !important; }
+  .sidebar, .sidebar-scrim, .topbar, .message, .translation-toolbar, .translation-progress, .original-preview, .modal-backdrop, .lightbox-backdrop { display: none !important; }
   .paper { --asset-scale: 1; }
   .print-title { display: block; margin-bottom: 8mm; padding-bottom: 6mm; border-bottom: 1px solid #d0d7de; }
   .paper.has-front-matter .print-title { display: none !important; }
@@ -421,6 +410,4 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .reading-block td, .reading-block th { padding: 1.5mm; border-color: #ccc; overflow-wrap: anywhere; }
   .reading-block thead { display: table-header-group; }
   .table-scroll { overflow: visible; }
-  .edit-area { display: none; }
-  .saved-print { display: block; }
 }

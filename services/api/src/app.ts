@@ -365,13 +365,13 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     activeTranslations.set(translationKey, controller);
     response.status(202).json({ jobId: job.id });
     const jobBroker = broker, jobProvider = provider;
-    const changed = () => { if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer edits were preserved'); };
+    const changed = () => { if (generations.get(translationKey) !== generation) throw new Error('Translation changed while this job was running; newer translations were preserved'); };
     void (async () => {
       job.status = 'running';
       const failures: string[] = [];
       // Saves blocks whose every segment has arrived, as each provider request
       // finishes, so progress moves steadily and a stop keeps what was done. A newer
-      // job, an edit or agent translations for this language take precedence.
+      // job or agent translations for this language take precedence.
       const commit = async (units: Record<string, string>) => {
         if (!Object.keys(units).length || generations.get(translationKey) !== generation) return;
         if (!(await store.saveUnits(record.document.id, input.targetLanguage, units))) throw new Error('Document was deleted');
@@ -603,7 +603,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     }
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
     generations.set(translationKey, (generations.get(translationKey) || 0) + 1);
-    activeTranslations.get(translationKey)?.abort(new Error('Agent translations saved; pending job cancelled to preserve edits'));
+    activeTranslations.get(translationKey)?.abort(new Error('Agent translations saved; pending job cancelled'));
     // Only these blocks are written; other blocks and languages stay as they are.
     if (!(await store.saveUnits(record.document.id, input.targetLanguage, validated))) { response.status(404).json({ error: 'Document not found' }); return; }
     const current = (await store.load(record.document.id))!;
@@ -639,22 +639,12 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       } catch (error) { problems.push(`${id}: ${error instanceof Error ? error.message.replace(/^KaTeX parse error: /, '').slice(0, 300) : 'invalid LaTeX'}`); }
     }
     if (problems.length) { response.status(400).json({ error: `No formulas were saved. Fix these and resubmit the batch: ${problems.join('; ')}` }); return; }
-    // Changed in one transaction, so a concurrent translation or edit of other blocks is kept.
+    // Changed in one transaction, so a concurrent translation of other blocks is kept.
     const latexById = new Map(input.formulas.map(({ id, latex }) => [id, latex]));
     const updated = await store.updateDocument(record.document.id, document => ({ ...document, blocks: document.blocks.map(block => latexById.has(block.id) ? { ...block, text: latexById.get(block.id)! } : block) }));
     if (!updated) { response.status(404).json({ error: 'Document not found' }); return; }
     const formulas = updated.blocks.filter(block => block.type === 'formula');
     response.json({ documentId: updated.id, saved: latexById.size, pending: formulas.filter(isPendingFormula).length, total: formulas.length });
-  });
-  app.patch('/api/documents/:id/blocks/:blockId', async (request, response) => {
-    const input = z.object({ text: z.string().max(100_000), targetLanguage: language }).parse(request.body);
-    const record = await store.load(request.params.id);
-    if (!record || !record.document.blocks.some(block => block.id === request.params.blockId)) { response.status(404).json({ error: 'Document block not found' }); return; }
-    const translationKey = `${record.document.id}:${input.targetLanguage}`;
-    generations.set(translationKey, (generations.get(translationKey) || 0) + 1);
-    activeTranslations.get(translationKey)?.abort(new Error('Translation edited; pending job cancelled to preserve your edit'));
-    if (!(await store.saveUnits(record.document.id, input.targetLanguage, { [request.params.blockId]: input.text }))) { response.status(404).json({ error: 'Document block not found' }); return; }
-    response.json({ ok: true, translations: (await store.load(record.document.id))!.translations[input.targetLanguage] });
   });
   app.get('/api/documents/:id/export', async (request, response) => {
     const record = await store.load(request.params.id);
