@@ -15,7 +15,6 @@ import { Menu } from './menu';
 import { OutlineTree, collectCollapsibleIds, type OutlineEntry } from './outline-tree';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
-import { ImportModal } from './import-modal';
 import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
@@ -39,6 +38,24 @@ const DOCUMENT_TARGETS_KEY = 'oit.document-targets.v1';
 const DEFAULT_SIDEBAR_WIDTH = 275;
 const MIN_SIDEBAR_WIDTH = 260;
 const MAX_SIDEBAR_WIDTH = 440;
+const SUPPORTED_DOCUMENT_RE = /\.(pdf|txt|md|markdown|html?|docx)$/i;
+
+interface PendingUpload {
+  id: string;
+  file: File;
+  name: string;
+  format: string;
+}
+
+const hasDraggedFiles = (dataTransfer: DataTransfer | null) =>
+  Boolean(dataTransfer && Array.from(dataTransfer.types).includes('Files'));
+
+const fileFormatLabel = (name: string) => {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'markdown') return 'MD';
+  if (ext === 'htm') return 'HTML';
+  return ext.toUpperCase();
+};
 
 const clampSidebarWidth = (width: number) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
 const readSidebarWidth = () => {
@@ -129,8 +146,9 @@ function ReaderApp() {
   const [job, setJob] = useState<TranslationJob | null>(null);
   const [error, setError] = useState<UiMessage>(initialLink.invalid ? { key: 'invalidDocumentLink' } : '');
   const [dragging, setDragging] = useState(false);
+  const [sidebarFileDrag, setSidebarFileDrag] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
   const [original, setOriginal] = useState(false);
   // The side-by-side original shrinks away before it unmounts.
   const [originalClosing, setOriginalClosing] = useState(false);
@@ -170,6 +188,10 @@ function ReaderApp() {
   const closeLightbox = useCallback(() => setLightbox(null), []);
   const readerCard = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const uploadQueue = useRef<PendingUpload[]>([]);
+  const uploadWorkerRunning = useRef(false);
+  const openDocumentRef = useRef<ReadingDocument | null>(null);
+  openDocumentRef.current = document;
   const epoch = useRef(0);
   const actionController = useRef<AbortController | null>(null);
   const activeJob = useRef<string | null>(null);
@@ -446,8 +468,7 @@ function ReaderApp() {
 
   async function upload(file?: File) {
     if (!file) return;
-    setImportOpen(false);
-    if (!/\.(pdf|txt|md|markdown|html?|docx)$/i.test(file.name)) { setError({ key: 'invalidDocument' }); return; }
+    if (!SUPPORTED_DOCUMENT_RE.test(file.name)) { setError({ key: 'invalidDocument' }); return; }
     if (file.size > MAX_UPLOAD_BYTES) { setError({ key: 'fileTooLarge' }); return; }
     const { generation, signal } = beginAction();
     activeJob.current = null;
@@ -466,6 +487,79 @@ function ReaderApp() {
       if (generation === epoch.current) setBusy(null);
       if (fileInput.current) fileInput.current.value = '';
     }
+  }
+
+  async function processUploadQueue() {
+    if (uploadWorkerRunning.current) return;
+    uploadWorkerRunning.current = true;
+    try {
+      while (uploadQueue.current.length > 0) {
+        const entry = uploadQueue.current.shift()!;
+        try {
+          const response = await request<DocumentResponse>('/api/documents', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(entry.file.name) },
+            body: entry.file,
+          });
+          remember(response.document);
+          if (!openDocumentRef.current) {
+            openDocumentRef.current = response.document;
+            setDocument(response.document);
+            setUnits({});
+            setJob(null);
+            setOriginal(false);
+            setOriginalClosing(false);
+            setMode('bilingual');
+          }
+          void refreshHealth(true);
+        } catch (caught) {
+          setError(uiError(caught));
+        } finally {
+          setPendingUploads((previous) => previous.filter((item) => item.id !== entry.id));
+        }
+      }
+    } finally {
+      uploadWorkerRunning.current = false;
+    }
+  }
+
+  function enqueueBatchUpload(files: File[]) {
+    const valid: PendingUpload[] = [];
+    let rejected: UiMessage = '';
+    const stamp = Date.now();
+    files.forEach((file, index) => {
+      if (!SUPPORTED_DOCUMENT_RE.test(file.name)) {
+        if (!rejected) rejected = { key: 'invalidDocument' };
+        return;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        if (!rejected) rejected = { key: 'fileTooLarge' };
+        return;
+      }
+      valid.push({
+        id: `${stamp}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        name: file.name,
+        format: fileFormatLabel(file.name),
+      });
+    });
+    setError(rejected);
+    if (!valid.length) return;
+    setSidebarTab('library');
+    closeSearch();
+    uploadQueue.current.push(...valid);
+    setPendingUploads((previous) => [...previous, ...valid]);
+    void processUploadQueue();
+  }
+
+  function importFiles(fileList: FileList | File[] | null | undefined, { openSingle }: { openSingle: boolean }) {
+    const files = Array.from(fileList ?? []);
+    if (!files.length) return;
+    if (openSingle && files.length === 1) {
+      void upload(files[0]);
+      return;
+    }
+    enqueueBatchUpload(files);
   }
 
   async function translate() {
@@ -665,13 +759,13 @@ function ReaderApp() {
   }, [searchOpen, closeSearch]);
 
   useEffect(() => {
-    if (!mobileSidebar || settingsOpen || importOpen || lightbox) return;
+    if (!mobileSidebar || settingsOpen || lightbox) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMobileSidebar(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileSidebar, settingsOpen, importOpen, lightbox]);
+  }, [mobileSidebar, settingsOpen, lightbox]);
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
@@ -816,7 +910,7 @@ function ReaderApp() {
       const rect = list.getBoundingClientRect();
       if (clientY < rect.top + 32) list.scrollTop = Math.max(0, list.scrollTop - 10);
       else if (clientY > rect.bottom - 32) list.scrollTop += 10;
-      const rows = [...list.querySelectorAll<HTMLElement>('.library-item')];
+      const rows = [...list.querySelectorAll<HTMLElement>('.library-item[data-doc-id]')];
       for (let i = 0; i < rows.length; i++) {
         const currentRect = rows[i]!.getBoundingClientRect();
         if (clientY < currentRect.top + currentRect.height / 2) return i;
@@ -896,7 +990,6 @@ function ReaderApp() {
   const hasDesktopPdf = Boolean(desktopReader());
 
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
-  const openImport = () => { setImportOpen(true); setMobileSidebar(false); };
   const translatedCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index)) && Object.hasOwn(units, block.id)).length ?? 0;
   const totalCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index))).length ?? 0;
   const running = isRunning(job);
@@ -913,9 +1006,44 @@ function ReaderApp() {
       className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}${libraryDrag ? ' library-dragging' : ''}`}
       style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
     >
-      <input ref={fileInput} className="visually-hidden" tabIndex={-1} type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
+      <input
+        ref={fileInput}
+        className="visually-hidden"
+        tabIndex={-1}
+        type="file"
+        multiple
+        accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx"
+        aria-label={t('importDocument')}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = '';
+          importFiles(files, { openSingle: true });
+        }}
+      />
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
-      <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
+      <aside
+        className={`sidebar ${mobileSidebar ? 'is-open' : ''}${sidebarFileDrag ? ' file-dragging' : ''}`}
+        onDragEnter={(event) => {
+          if (!hasDraggedFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          setSidebarFileDrag(true);
+        }}
+        onDragOver={(event) => {
+          if (!hasDraggedFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          if (!sidebarFileDrag) setSidebarFileDrag(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node)) setSidebarFileDrag(false);
+        }}
+        onDrop={(event) => {
+          if (!hasDraggedFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          setSidebarFileDrag(false);
+          importFiles(event.dataTransfer.files, { openSingle: false });
+        }}
+      >
         <div className="sidebar-head">
           <span className="brand" aria-hidden="true"><BrandMark size={28} /></span>
           <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
@@ -931,7 +1059,7 @@ function ReaderApp() {
           {sidebarTab === 'library' ? (
             <div className="sidebar-heading-actions">
               <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
-              <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={openImport} disabled={busy === 'upload'}><Plus size={18} /></button>
+              <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
             </div>
           ) : collapsibleOutlineIds.length > 0 && (
             <div className="sidebar-heading-actions">
@@ -1004,6 +1132,17 @@ function ReaderApp() {
             </div>
           </div>
           <ul ref={libraryList} className="library-list">
+            {!trimmedQuery && pendingUploads.map((item) => (
+              <li key={item.id} className="library-item library-item-uploading" aria-busy="true">
+                <div className="library-open">
+                  <strong>{item.name}</strong>
+                  <small>{item.format}</small>
+                </div>
+                <span className="library-upload-spinner" aria-hidden="true">
+                  <LoaderCircle className="spin" size={15} />
+                </span>
+              </li>
+            ))}
             {visibleLibrary.length === 0 && trimmedQuery ? (
               <li className="sidebar-empty">{t('noMatchingDocuments')}</li>
             ) : visibleLibrary.map((item, index) => {
@@ -1055,6 +1194,12 @@ function ReaderApp() {
           <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth(true)} onSettings={openSettings} />
           <SettingsMenu onServiceSettings={openSettings} />
         </div>
+        {sidebarFileDrag && (
+          <div className="sidebar-drop-overlay" aria-hidden="true">
+            <Upload size={22} strokeWidth={1.7} />
+            <strong>{t('dropHere')}</strong>
+          </div>
+        )}
         <div
           className="sidebar-resizer"
           role="separator"
@@ -1082,7 +1227,7 @@ function ReaderApp() {
           {error && <div className="message error" role="alert"><AlertCircle size={18} /><span>{showMessage(error, t)}</span><button className="icon-button" aria-label={t('dismissError')} onClick={() => setError('')}><X size={16} /></button></div>}
 
           {!document && !busy ? (
-            <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); void upload(event.dataTransfer.files[0]); }}>
+            <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); importFiles(event.dataTransfer.files, { openSingle: true }); }}>
               <Upload size={28} strokeWidth={1.6} aria-hidden="true" />
               <h2>{dragging ? t('dropHere') : t('dropDocument')}</h2>
               <button className="button primary" onClick={() => fileInput.current?.click()}>{t('chooseDocument')}</button>
@@ -1144,7 +1289,6 @@ function ReaderApp() {
       </main>
 
       {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth(true)} />}
-      {importOpen && <ImportModal busy={busy === 'upload'} onChoose={() => fileInput.current?.click()} onDropFile={(file) => void upload(file)} onClose={() => setImportOpen(false)} />}
       {libraryDrag && (
         <div
           className="library-drag-ghost"

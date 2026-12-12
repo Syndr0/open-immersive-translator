@@ -208,6 +208,29 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .library-delete { margin-right: 6px; color: var(--text-secondary); opacity: 0; }
 .library-item:hover .library-delete, .library-item.selected .library-delete, .library-item.search-active .library-delete, .library-delete:focus-visible { opacity: 1; }
 .library-delete:hover { color: var(--danger); }
+.library-item-uploading { opacity: .72; pointer-events: none; }
+.library-upload-spinner { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 34px; height: 34px; margin-right: 6px; color: var(--text-secondary); }
+.sidebar-drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 14px;
+  background: light-dark(rgba(255, 255, 255, .88), rgba(0, 0, 0, .86));
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: var(--text);
+  text-align: center;
+  pointer-events: none;
+  animation: fade-in .14s ease;
+}
+.sidebar-drop-overlay strong { font-size: 14px; font-weight: 700; }
 .sidebar-footer { display: flex; align-items: center; gap: 4px; margin-top: 12px; }
 .provider-switch { flex: 1; min-width: 0; }
 .provider-switch .menu { top: auto; right: 0; bottom: calc(100% + 6px); left: 0; animation-name: menu-up; transform-origin: bottom left; }
@@ -381,21 +404,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 
 /* Dialog */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 5vh 16px; background: var(--overlay); animation: fade-in .18s ease; }
-.modal-backdrop.import-modal-backdrop { align-items: center; padding: 24px 16px; }
-.import-modal {
-  position: relative;
-  width: 480px;
-  max-width: 100%;
-  padding: 16px;
-  border-radius: 20px;
-  background: var(--bg);
-  box-shadow: 0 0 15px rgba(101, 119, 134, .2), 0 0 3px 1px rgba(101, 119, 134, .15);
-  animation: rise-in .22s ease;
-}
-.import-modal:focus { outline: none; }
-.import-modal-close { position: absolute; top: 24px; right: 24px; z-index: 1; color: var(--text-secondary); }
-.import-modal-close:hover { color: var(--text); }
-.import-modal-dropzone { margin: 0; min-height: 290px; padding: 56px 24px; border-radius: 14px; }
 .settings-modal { animation: rise-in .22s ease; }
 .settings-modal { width: 600px; max-width: 100%; max-height: 90vh; overflow-y: auto; padding: 0 32px 32px; border-radius: 16px; background: var(--bg); box-shadow: 0 0 15px rgba(101, 119, 134, .2), 0 0 3px 1px rgba(101, 119, 134, .15); }
 .settings-modal:focus { outline: none; }
@@ -482,8 +490,6 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .settings-modal { padding: 0 20px 24px; }
   .modal-heading { margin: 0 -20px 8px; padding-left: 20px; }
   .modal-backdrop { padding: 0; }
-  .modal-backdrop.import-modal-backdrop { padding: 16px; }
-  .import-modal-dropzone { min-height: 240px; padding: 48px 16px; }
   .settings-modal { width: 100%; max-height: 100vh; min-height: 100vh; border-radius: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
