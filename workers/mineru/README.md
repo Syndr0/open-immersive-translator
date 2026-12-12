@@ -55,7 +55,7 @@ Formula recognition itself (MinerU's formula model, its batching and image crops
 | `MINERU_CONCURRENCY` | `2` | Worker concurrency passed to a managed `mineru-kit api-server` |
 | `MINERU_PYTHON` | `python` beside `MINERU_COMMAND` | MinerU's Python, used to classify each PDF once |
 
-If MinerU is missing or fails on a file, the import falls back to Docling (when `DOCLING_PYTHON` is set), then to the built-in parser, and the document carries a note saying so. Each display formula keeps a cropped image next to its LaTeX, so an AI agent can check or repair it with the `get_formulas` / `save_formulas` MCP tools.
+If MinerU is missing or fails on a file, the import falls back to Docling (when `DOCLING_PYTHON` is set), then to the built-in parser, and the document carries a note saying so. Each display formula keeps a cropped image next to its LaTeX.
 
 ## Licence
 

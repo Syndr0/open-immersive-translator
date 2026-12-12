@@ -69,10 +69,6 @@ On a Mac, the menu-bar panel takes documents dropped on it or on its icon, shows
 
 Switch services and models right from the reader, the extension or the menu bar, and the choice applies everywhere.
 
-### Works with your AI agent
-
-Ask Claude Code, Codex, Antigravity, WorkBuddy, DeepSeek Harness or another MCP-capable agent to translate a document or a whole folder, and get bilingual files back.
-
 ### Comfortable to read
 
 Light and dark themes, a Chinese or English interface, full-screen reading and a library that keeps every document you have translated.
@@ -86,7 +82,6 @@ Light and dark themes, a Chinese or English interface, full-screen reading and a
 | Mac app | Electron |
 | Local service | Node.js, Express, PDF.js, Mammoth |
 | Paper layout | MinerU, Docling |
-| Agent integration | Model Context Protocol |
 | Language and tests | TypeScript, Playwright |
 
 ## Get started
@@ -99,7 +94,7 @@ Paste this into Claude Code, Codex, Antigravity, WorkBuddy, DeepSeek Harness, Cu
 Clone and set up https://github.com/Syndr0/open-immersive-translator by following its docs/agent-setup.md.
 ```
 
-Your agent will install the local reader with free Microsoft Translator, build the Chrome extension, set up MinerU (`basic` tier) for paper formulas and figures, package the Mac menu-bar app into `/Applications` (on macOS), install the MCP server and `immersive-translate` skill, and verify the installation with `npm run doctor`. Every step is auditable in [docs/agent-setup.md](docs/agent-setup.md).
+Your agent will install the local reader with free Microsoft Translator, build the Chrome extension, set up MinerU (`basic` tier) for paper formulas and figures, package the Mac menu-bar app into `/Applications` (on macOS), and verify the installation with `npm run doctor`. Every step is auditable in [docs/agent-setup.md](docs/agent-setup.md).
 
 **Use DeepSeek or multiple custom APIs:** open **http://127.0.0.1:8787** → click the service name at the bottom-left → **Translation settings** → select **OpenAI-compatible API** (or **Add API** to save more) → click **DeepSeek** or enter your server URL → paste your API key → click **Test** and **Save**. Keys stay on your local server only—no need to edit `.env` or paste keys into agent chats.
 
@@ -123,7 +118,6 @@ Open **http://127.0.0.1:8787** to translate documents. For websites, open `chrom
 
 - [Agent one-click setup](docs/agent-setup.md): full automated setup runbook for coding agents
 - [Setup](docs/setup.md): translation services, the Chrome extension and paper layout
-- [Agent service](docs/agent-service.md): translating with Claude Code, Codex, Antigravity, WorkBuddy, DeepSeek Harness and other agents
 - [Mac app](apps/desktop/README.md): the menu-bar app and how to build it
 - [Contributing](CONTRIBUTING.md)
 

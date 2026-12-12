@@ -6,7 +6,6 @@ This runbook lets an AI coding agent (Claude Code, Codex, Antigravity, WorkBuddy
 - Built Chrome extension (`apps/extension/dist`)
 - Local **MinerU** paper layout parser (`basic` tier: inline & display LaTeX formulas, figures, captions, footnotes, references, cropped tables)
 - macOS menu-bar app packaged and installed into `/Applications` (on macOS)
-- `immersive-translate` skill and local MCP server registration
 
 ## Safety and scope rules
 
@@ -14,9 +13,8 @@ Follow these rules strictly:
 
 1. **Isolated environments only:** never install Python packages globally (`pip install` outside a venv is forbidden). Always put MinerU inside `<repo>/.venv-mineru`.
 2. **Preserve user state and never solicit API keys:** never overwrite or delete existing `.data/` documents, `settings.json`, or API keys in `.env`. Never print existing secrets from `.env` or `settings.json`, and never ask the user to paste their API keys into chat—direct them to enter keys in the local reader's **Translation settings** UI instead.
-3. **Scoped MCP file access:** never set `OIT_INPUT_ROOTS` to the entire home directory (`$HOME` / `%USERPROFILE%`). Restrict it to existing user document folders (`Downloads`, `Desktop`, `Documents`).
-4. **Non-blocking launch:** never leave `npm start` or `npm run dev` hanging in the foreground.
-5. **Run to completion:** execute all steps below end-to-end without stopping for routine confirmations, unless a required runtime (such as Node.js >= 22.13.0) is missing and cannot be activated from an existing version manager.
+3. **Non-blocking launch:** never leave `npm start` or `npm run dev` hanging in the foreground.
+4. **Run to completion:** execute all steps below end-to-end without stopping for routine confirmations, unless a required runtime (such as Node.js >= 22.13.0) is missing and cannot be activated from an existing version manager.
 
 ---
 
@@ -87,70 +85,7 @@ Let `MINERU_BIN` be `.venv-mineru/bin/mineru-kit` (`.venv-mineru\Scripts\mineru-
    - Update only the `PARSER=` line in `<repo>/.env` to `PARSER=mineru` (append `PARSER=mineru` if absent). Keep `MINERU_TIER=basic` (or commented default) and preserve every other line in `.env`.
 5. **Graceful fallback:** if MinerU cannot be installed (for example due to low disk space, missing Python/uv, or blocked downloads), do **not** abort the rest of setup. Leave `PARSER=basic` in `.env`, record the exact reason, and continue to Step 4 so the user still gets a working setup.
 
-## Step 4: Install agent skills and register the local MCP server
-
-1. Install the `immersive-translate` skill for Codex, Claude Code, Antigravity, `~/.agents/skills`, and (when installed) WorkBuddy, CodeBuddy and DeepSeek Harness (`dsh`):
-   ```sh
-   npm run install-skills
-   ```
-2. Build `OIT_INPUT_ROOTS` from the user's existing document folders (never use `$HOME` itself):
-   - On macOS/Linux: join existing directories among `~/Downloads`, `~/Desktop`, `~/Documents` with `:` (using absolute paths).
-   - On Windows: join existing directories among `%USERPROFILE%\Downloads`, `%USERPROFILE%\Desktop`, `%USERPROFILE%\Documents` with `;`.
-3. Register the MCP server `open-immersive-translator` pointing to `<repo>/scripts/agent-service.mjs` for the agent running this setup (and any other detected local CLI agents below), **without** removing or overwriting other MCP servers:
-   - **Codex** (if `codex` is installed; check `codex mcp list` first):
-     ```sh
-     codex mcp add open-immersive-translator \
-       --env OIT_INPUT_ROOTS="<roots>" \
-       -- node "<repo>/scripts/agent-service.mjs"
-     ```
-   - **Claude Code** (if `claude` is installed; check `claude mcp list` first):
-     ```sh
-     claude mcp add -s user open-immersive-translator \
-       -e OIT_INPUT_ROOTS="<roots>" \
-       -- node "<repo>/scripts/agent-service.mjs"
-     ```
-   - **WorkBuddy / CodeBuddy** (if `~/.workbuddy` or `~/.codebuddy` exists): merge the `open-immersive-translator` entry into `mcpServers` inside `~/.workbuddy/mcp.json` (and/or `~/.codebuddy/mcp.json`), keeping all other servers untouched:
-     ```json
-     {
-       "mcpServers": {
-         "open-immersive-translator": {
-           "command": "node",
-           "args": ["<repo>/scripts/agent-service.mjs"],
-           "env": {
-             "OIT_INPUT_ROOTS": "<roots>"
-           }
-         }
-       }
-     }
-     ```
-   - **DeepSeek Harness (`dsh`)** (if `~/.dsh` exists): merge an `@deepseek-ai/dsh-mcp-client` entry into the active profile's `~/.dsh/profiles/<profile>/cordis.patch.yml` (such as `web` or `desktop`) without overwriting existing entries:
-     ```yaml
-     - insert:
-         - id: mcp-open-immersive-translator
-           name: '@deepseek-ai/dsh-mcp-client'
-           config:
-             serverName: open-immersive-translator
-             transport: stdio
-             command: node
-             args:
-               - '<repo>/scripts/agent-service.mjs'
-             env:
-               OIT_INPUT_ROOTS: '<roots>'
-     ```
-   - **Antigravity / Cursor / other JSON-configured MCP hosts:** merge an `open-immersive-translator` entry into the host's MCP config JSON, keeping all other servers untouched:
-     ```json
-     {
-       "open-immersive-translator": {
-         "command": "node",
-         "args": ["<repo>/scripts/agent-service.mjs"],
-         "env": {
-           "OIT_INPUT_ROOTS": "<roots>"
-         }
-       }
-     }
-     ```
-
-## Step 5: Package and launch the app (non-blocking)
+## Step 4: Package and launch the app (non-blocking)
 
 ### On macOS
 
@@ -194,7 +129,7 @@ The menu-bar desktop app is macOS-only. Start the local API detached (never in t
 
 Wait up to 15 seconds for `http://127.0.0.1:8787/api/health` to return HTTP 200.
 
-## Step 6: Verify with `npm run doctor`
+## Step 5: Verify with `npm run doctor`
 
 Run:
 
@@ -205,7 +140,7 @@ npm run doctor
 - Every required check (`node`, `dependencies`, `reader-build`, `extension-build`, `api`, and `parser` when `PARSER=mineru`) must pass (`OK`) before finishing.
 - If any check reports `FAIL`, diagnose and fix it, then re-run `npm run doctor`. (If MinerU fell back to `PARSER=basic` in Step 3, confirm `npm run doctor` exits 0 and explain the MinerU fallback clearly.)
 
-## Step 7: Final handoff to the user
+## Step 6: Final handoff to the user
 
 On macOS, optionally reveal the Chrome extension directory in Finder so the user can pick it right away:
 
@@ -221,4 +156,3 @@ Then give the user a concise summary with:
    - Turn on **Developer mode**
    - Click **Load unpacked** and select `<repo>/apps/extension/dist`
 3. **Active configuration & adding your own APIs:** report the active translation service (Microsoft Translator free works out of the box) and PDF parser status (`mineru` `basic` tier, or fallback note). Explain that to add **DeepSeek** or multiple custom OpenAI-compatible APIs (or use Codex CLI / Antigravity CLI), open `http://127.0.0.1:8787` → bottom-left service name → **Translation settings** → select **OpenAI-compatible API** (or click **Add API** to add more) → click the **DeepSeek** preset or enter a name and server URL → paste the API key → click **Test** and **Save** (every saved API then appears by name in the reader, extension and menu bar without editing `.env`).
-4. **AI Agent workflow:** confirm the `immersive-translate` skill and MCP server are registered with the allowed folders (`OIT_INPUT_ROOTS`), note if a new chat/window is needed for MCP tools to appear, and show the one-line trigger: `immersive translate <file or folder>` / `沉浸式翻译 <file or folder>`.

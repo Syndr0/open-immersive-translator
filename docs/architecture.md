@@ -22,10 +22,6 @@ The background worker brokers short start/status requests to asynchronous API jo
 
 The initial renderer prioritizes safe bilingual prose translation. It does not traverse shadow roots, claim universal interactive-widget fidelity, or OCR canvas/images. Automatic dynamic handling applies after translation is invoked in the current page context.
 
-## Agent flow
-
-The local stdio MCP service wraps the same HTTP API and document store. Uploaded files can be imported from configured local roots or explicit attachment bytes. Bounded document pages expose protected translation inputs. An agent can supply its own translated blocks through the batch-save endpoint, or invoke asynchronous provider jobs. The batch-save route validates every block ID and protected token before committing, keeps source unchanged, merges the translation overlay and cancels pending provider work for that language so late responses cannot overwrite the agent's result. Export paths are unique within a configured directory. See [agent setup and tool contract](agent-service.md).
-
 ## Document parsing
 
 OpenAI-compatible APIs receive many paragraphs per request and run several requests in parallel, configurable with `TRANSLATION_BATCH_SEGMENTS`, `TRANSLATION_BATCH_CHARACTERS` and `TRANSLATION_CONCURRENCY`. Moderate parallel batches finish sooner than one large reply, which is capped in length and written token by token; a batch whose reply is cut off or misses a paragraph is split in half and retried, so one difficult paragraph does not fail the rest. On Lecture 3 (110 paragraphs) against a stand-in writing 100 tokens per second, this took 17 s, against 61 s one paragraph at a time and 41 s in a single request.
@@ -36,7 +32,7 @@ Basic parsing supports text-layer PDF, TXT, Markdown, HTML and DOCX. For PDFs, a
 
 The recommended PDF parser is MinerU, run as its own local service that the API starts with the models preloaded (`services/api/src/mineru.ts`). Its structured output becomes the same blocks: inline math as `$…$` in prose, display formulas as LaTeX with a cropped image kept for agent review, HTML tables with merged cells as grids, and boxed theorems that layout analysis labels as code or one-column tables turned back into prose. If it fails, the import falls back to Docling, then to the built-in parser, with a note on the document.
 
-The optional Python worker runs Docling with table structure and figure extraction, and emits the same typed blocks plus PNG images. Display formulas are kept as images by default (a formula block with empty LaTeX, an image asset and the PDF text as a hint) because Docling's formula model is too slow on typical CPUs; an AI agent reads them through the MCP service and the API validates its LaTeX with KaTeX. `DOCLING_FORMULAS=local` runs Docling's model instead. Pages without a text layer are recognized with OCR. Install `workers` requirements in a Python environment and configure:
+The optional Python worker runs Docling with table structure and figure extraction, and emits the same typed blocks plus PNG images. Display formulas are kept as images by default (a formula block with empty LaTeX, an image asset and the PDF text as a hint) because Docling's formula model is too slow on typical CPUs. `DOCLING_FORMULAS=local` runs Docling's model instead. Pages without a text layer are recognized with OCR. Install `workers` requirements in a Python environment and configure:
 
 ```dotenv
 PARSER=docling

@@ -165,25 +165,6 @@ if (isMac) {
   }
 }
 
-// 7. Agent skills
-const home = homedir();
-const codebuddyRoot = process.env.CODEBUDDY_CONFIG_DIR || join(home, '.codebuddy');
-const skillTargets = [
-  ['Codex', join(process.env.CODEX_HOME || join(home, '.codex'), 'skills', 'immersive-translate', 'SKILL.md')],
-  ['Claude Code', join(home, '.claude', 'skills', 'immersive-translate', 'SKILL.md')],
-  ['Antigravity', join(home, '.gemini', 'config', 'skills', 'immersive-translate', 'SKILL.md')],
-  ['WorkBuddy', join(home, '.workbuddy', 'skills', 'immersive-translate', 'SKILL.md')],
-  ['CodeBuddy', join(codebuddyRoot, 'skills', 'immersive-translate', 'SKILL.md')],
-  ['DeepSeek Harness', join(home, '.dsh', 'skills', 'immersive-translate', 'SKILL.md')],
-  ['Shared', join(home, '.agents', 'skills', 'immersive-translate', 'SKILL.md')],
-];
-const installedSkills = skillTargets.filter(([, file]) => existsSync(file)).map(([agent]) => agent);
-add(
-  'agent-skills',
-  installedSkills.length ? 'ok' : 'warn',
-  installedSkills.length ? `installed for ${installedSkills.join(', ')}` : 'not installed (run npm run install-skills)',
-);
-
 const failed = checks.some(item => item.status === 'fail');
 const report = {
   ok: !failed,

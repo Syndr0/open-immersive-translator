@@ -69,10 +69,6 @@
 
 在阅读器、浏览器扩展和菜单栏里都能直接切换服务和模型，切换后全局生效。
 
-### 与 AI 智能体协作
-
-让 Claude Code、Codex、Antigravity、WorkBuddy、DeepSeek Harness 或其他支持 MCP 的智能体翻译一份文档或整个文件夹，即可拿到双语文件。
-
 ### 舒适阅读
 
 支持浅色和深色模式、中英文界面和全屏阅读，文档库会保存你翻译过的每一份文档。
@@ -86,7 +82,6 @@
 | Mac 应用 | Electron |
 | 本地服务 | Node.js、Express、PDF.js、Mammoth |
 | 论文版面解析 | MinerU、Docling |
-| AI 智能体集成 | Model Context Protocol |
 | 语言与测试 | TypeScript、Playwright |
 
 ## 快速开始
@@ -99,7 +94,7 @@
 请按照 https://github.com/Syndr0/open-immersive-translator 中的 docs/agent-setup.md，帮我在这台电脑上完整安装并配置好 Open Immersive Translator。
 ```
 
-AI 助手会自动完成全套配置：本地阅读器与免 Key 微软翻译、Chrome 扩展构建、MinerU 论文公式与图表解析（`basic` 档位）、Mac 菜单栏应用打包并安装到 `/Applications`（macOS）、当前 AI 助手的 MCP 与 `immersive-translate` 技能，最后运行 `npm run doctor` 自检。所有步骤透明可查：[docs/agent-setup.md](docs/agent-setup.md)。
+AI 助手会自动完成全套配置：本地阅读器与免 Key 微软翻译、Chrome 扩展构建、MinerU 论文公式与图表解析（`basic` 档位）、Mac 菜单栏应用打包并安装到 `/Applications`（macOS），最后运行 `npm run doctor` 自检。所有步骤透明可查：[docs/agent-setup.md](docs/agent-setup.md)。
 
 **使用 DeepSeek 或添加多个自己的 API**：打开 **http://127.0.0.1:8787** → 点击左下角服务名 → **翻译设置** → 选 **OpenAI 兼容接口**（可点 **添加 API** 保存多条）→ 点 **DeepSeek** 预设或填写名称与服务地址 → 粘贴 API 密钥 → 点 **测试** 并 **保存**。每条已保存的 API 都会按名称出现在阅读器、扩展和菜单栏里，密钥只保存在本机服务端，无需改 `.env` 或把密钥发给 AI 助手。
 
@@ -123,7 +118,6 @@ npm start
 
 - [AI 助手一键安装手册](docs/agent-setup.md)（英文）：全量自动化安装与校验流程
 - [安装与设置](docs/setup.md)（英文）：翻译服务、Chrome 扩展和论文版面解析
-- [AI 智能体服务](docs/agent-service.md)（英文）：用 Claude Code、Codex、Antigravity、WorkBuddy、DeepSeek Harness 等智能体翻译
 - [Mac 应用](apps/desktop/README.md)（英文）：菜单栏应用及其构建方法
 - [参与贡献](CONTRIBUTING.md)（英文）
 

@@ -8,17 +8,12 @@ An independent, MIT-licensed implementation of paragraph-based website translati
 
 - **Websites:** use a small edge button that toggles translation and the original page, can be dragged or hidden, show completed paragraphs progressively in the page's typography, retain the original page, and handle newly inserted content.
 - **Interface:** switch between Chinese and English with the **中 / EN** control. Your choice is saved separately from the document translation language.
-- **Agent help:** attach a document to your agent and get bilingual files back through the local MCP service. The agent can supply translations using its own model without a separate translation API key.
 - **Documents:** import text PDFs, DOCX, HTML, Markdown and TXT; translate blocks; edit translations; export bilingual HTML/Markdown or print to PDF.
 - **Providers:** free Microsoft Translator without a key, an installed Codex or Antigravity CLI, or DeepSeek and multiple OpenAI-compatible chat-completion endpoints. Provider credentials stay in the backend environment.
 - **Shared core:** protected code/math/link tokens, identified results, bounded requests, caching and explicit per-segment failures.
 - **Papers:** with the [MinerU parser](../workers/mineru/README.md), PDFs keep inline and display math as LaTeX (rendered with KaTeX), tables (each cell translated beside its source), figures, captions, footnotes and references. Docling is a lighter alternative and the fallback. The built-in parser needs no Python: it recovers headings, lists, captions and references from the text layer, but not math, figures or table grids.
 
 Documents are reflowed into a bilingual reading view, not redrawn at the original PDF coordinates. Parser and translation quality depend on the chosen engines; for papers, an LLM provider (Codex or a 7B+ local model) handles terminology better than the free Microsoft service. See [architecture and limits](architecture.md).
-
-## Translate documents with your agent
-
-Attach your file to the agent and ask: **“Use Open Immersive Translator to translate this into Chinese and show me the bilingual output.”** See the [agent service setup and workflow](agent-service.md).
 
 ## Quick start
 
@@ -159,10 +154,8 @@ Tests use an explicitly selected deterministic demo/fake provider. Demo output i
 apps/reader       React document workspace
 apps/extension    Manifest V3 Chrome extension
 services/api      Local upload, parse, job, edit and export API
-services/agent    Local MCP document tools for coding agents
 packages/core     Shared broker, provider adapters and cache
 workers           Optional document recognition adapter
-skills            Agent skills, installed with npm run install-skills
 tests             Browser integration tests
 ```
 
