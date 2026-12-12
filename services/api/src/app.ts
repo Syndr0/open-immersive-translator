@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, isTranslatable, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, titleContext, translatableBlocks, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
@@ -39,7 +39,7 @@ const PAGE_WAIT_MS = 150;
 export function unreadEstimate(document: SourceDocument): number {
   if (!document.parsing) return 0;
   const { pages, total } = document.parsing;
-  return Math.round(document.blocks.filter(isTranslatable).length * Math.max(0, total - pages) / Math.max(1, pages));
+  return Math.round(translatableBlocks(document.blocks).length * Math.max(0, total - pages) / Math.max(1, pages));
 }
 /** Moves `progress` forward only, and keeps it short of 1 until the job completes. */
 function advance(job: TranslationJob): void {
@@ -378,7 +378,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     activeTranslations.get(translationKey)?.controller.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
     generations.set(translationKey, generation);
-    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length + unreadEstimate(record.document), progress: 0 };
+    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: translatableBlocks(record.document.blocks).length + unreadEstimate(record.document), progress: 0 };
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     activeTranslations.set(translationKey, { job, controller });
@@ -415,7 +415,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
           controller.signal.throwIfAborted();
           changed();
           if (waveError) throw waveError;
-          const translatable = document.blocks.filter(isTranslatable);
+          const translatable = translatableBlocks(document.blocks);
           // While pages are still coming, the last block may continue on the next page.
           const ready = document.parsing ? translatable.slice(0, -1) : translatable;
           const pending = ready.filter(block => sent.get(block.id) !== block.text);
@@ -622,7 +622,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       return;
     }
     const units = record.translations[selected]?.units || {};
-    const missing = mode === 'source' ? [] : record.document.blocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
+    const missing = mode === 'source' ? [] : translatableBlocks(record.document.blocks).filter(block => units[block.id] === undefined);
     if (missing.length && !allowPartial) {
       response.status(409).json({
         error: `${missing.length} blocks are untranslated. Complete translation or explicitly export with allowPartial=true.`,

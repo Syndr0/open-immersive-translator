@@ -3,7 +3,7 @@ import type { DocumentBlock } from './api';
 import { useI18n } from './i18n';
 import type { LightboxImage } from './image-lightbox';
 import { RichText, MathBlock } from './math';
-import { type FrontMatterRole, isTranslatable, parseTable } from '@oit/core/document';
+import { type FrontMatterRole, isBlockTranslatable, parseTable } from '@oit/core/document';
 
 export type Mode = 'bilingual' | 'translated' | 'source';
 
@@ -17,7 +17,7 @@ export const ReadingBlock = memo(function ReadingBlock({ block, documentId, tran
   onZoom?: (image: LightboxImage) => void;
 }) {
   const { t } = useI18n();
-  const translatable = isTranslatable(block);
+  const translatable = isBlockTranslatable(block, frontMatter);
   const translated = translatable && typeof translation === 'string';
   // A bilingual table carries both languages in each cell instead of two tables.
   const merged = block.type === 'table' && mode === 'bilingual' && translated;

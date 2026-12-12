@@ -177,8 +177,9 @@ test('frontMatterRoles marks title, authors and Abstract heading only on paper-l
     { id: '0', type: 'heading', level: 1, page: 1, text: 'Paper Title' },
     { id: '1', type: 'paragraph', page: 1, text: 'Alice Smith, Bob Jones' },
     { id: '2', type: 'paragraph', page: 1, text: '**Abstract** — We study vision models.' },
+    { id: '3', type: 'paragraph', page: 1, text: 'Keywords: Medical image segmentation · In-context learning.' },
   ];
-  assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors']]);
+  assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors'], [2, 'abstract-body'], [3, 'keywords']]);
 
   const multiAuthor: DocumentBlock[] = [
     { id: 'n', type: 'paragraph', page: 1, text: 'Provided proper attribution is provided, permission is granted.' },

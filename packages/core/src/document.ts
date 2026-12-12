@@ -9,7 +9,17 @@ export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) =>
 
 export type ExportMode = 'bilingual' | 'translated' | 'source';
 export type ExportFormat = 'pdf' | 'html' | 'md';
-export type FrontMatterRole = 'title' | 'authors' | 'abstract';
+export type FrontMatterRole = 'title' | 'authors' | 'abstract' | 'abstract-body' | 'keywords';
+
+/** Authors and affiliations are kept in the original language and never sent for translation. */
+export const isBlockTranslatable = (block: Pick<DocumentBlock, 'type'>, role?: FrontMatterRole) =>
+  isTranslatable(block) && role !== 'authors';
+
+/** Returns the blocks of a document that should be translated (excluding non-prose blocks and paper authors/affiliations). */
+export function translatableBlocks<T extends Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>(blocks: ReadonlyArray<T>): T[] {
+  const roles = frontMatterRoles(blocks);
+  return blocks.filter((block, index) => isBlockTranslatable(block, roles.get(index)));
+}
 export interface OutlineNode {
   id: string;
   text: string;
@@ -90,6 +100,17 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
     if (block.type === 'paragraph' && block.text.trim().length > 0 && block.text.length <= 900) roles.set(i, 'authors');
   }
   if (abstractIsHeading) roles.set(abstractIndex, 'abstract');
+  else roles.set(abstractIndex, 'abstract-body');
+  const keywordsLimit = Math.min(blocks.length - 1, abstractIndex + (abstractIsHeading ? 3 : 2));
+  for (let i = abstractIndex + 1; i <= keywordsLimit; i++) {
+    const block = blocks[i]!;
+    if (titlePage !== undefined && block.page !== undefined && block.page !== titlePage) break;
+    if (block.type === 'heading') break;
+    if (block.type === 'paragraph' && /^(?:\*\*)?(?:keywords?|index\s+terms|关键词)(?:\*\*)?[\s.:：—–-]+/i.test(block.text.trim())) {
+      roles.set(i, 'keywords');
+      break;
+    }
+  }
   return roles;
 }
 
