@@ -9,25 +9,6 @@ export interface OutlineEntry {
   children: OutlineEntry[];
 }
 
-function containsHeading(nodes: readonly OutlineEntry[], id: string): boolean {
-  for (const node of nodes) {
-    if (node.id === id || containsHeading(node.children, id)) return true;
-  }
-  return false;
-}
-
-export function collectOutlineIds(nodes: readonly OutlineEntry[]): string[] {
-  const ids: string[] = [];
-  const walk = (items: readonly OutlineEntry[]) => {
-    for (const item of items) {
-      ids.push(item.id);
-      if (item.children.length) walk(item.children);
-    }
-  };
-  walk(nodes);
-  return ids;
-}
-
 export function collectCollapsibleIds(nodes: readonly OutlineEntry[]): string[] {
   const ids: string[] = [];
   const walk = (items: readonly OutlineEntry[]) => {
@@ -44,27 +25,21 @@ export function collectCollapsibleIds(nodes: readonly OutlineEntry[]): string[] 
 
 export function OutlineTree({
   nodes,
-  activeHeading,
   collapsed,
   onToggle,
   onSelect,
 }: {
   nodes: readonly OutlineEntry[];
-  activeHeading: string | null;
   collapsed: ReadonlySet<string>;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const rootHasCollapsible = nodes.some((node) => node.children.length > 0);
 
-  const renderNodes = (items: readonly OutlineEntry[], showGutter: boolean, hiddenByAncestor: boolean) => (
+  const renderNodes = (items: readonly OutlineEntry[], hiddenByAncestor: boolean) => (
     items.map((node) => {
       const hasChildren = node.children.length > 0;
       const isCollapsed = hasChildren && collapsed.has(node.id);
-      const isActive = activeHeading === node.id;
-      const isActiveAncestor = !isActive && isCollapsed && activeHeading !== null && containsHeading(node.children, activeHeading);
-      const childGutter = node.children.some((child) => child.children.length > 0);
       const childHidden = hiddenByAncestor || isCollapsed;
 
       return (
@@ -72,7 +47,7 @@ export function OutlineTree({
           key={node.id}
           className={`outline-branch outline-depth-${node.depth}${node.depth === 0 ? ' outline-chapter' : ''}${hasChildren ? ' has-children' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
         >
-          <div className={`outline-row${isActive ? ' active' : ''}${isActiveAncestor ? ' active-ancestor' : ''}`}>
+          <div className="outline-row">
             {hasChildren ? (
               <button
                 type="button"
@@ -86,15 +61,14 @@ export function OutlineTree({
               >
                 <ChevronRight size={14} aria-hidden="true" />
               </button>
-            ) : showGutter ? (
+            ) : (
               <span className="outline-toggle-spacer" aria-hidden="true" />
-            ) : null}
+            )}
             <button
               type="button"
-              className={`outline-item${isActive ? ' active' : ''}`}
+              className="outline-item"
               tabIndex={hiddenByAncestor ? -1 : undefined}
               title={node.title}
-              aria-current={isActive ? 'location' : undefined}
               onClick={() => onSelect(node.id)}
             >
               <span>{node.label}</span>
@@ -107,7 +81,7 @@ export function OutlineTree({
               aria-hidden={childHidden || undefined}
             >
               <ul className="outline-children">
-                {renderNodes(node.children, childGutter, childHidden)}
+                {renderNodes(node.children, childHidden)}
               </ul>
             </div>
           )}
@@ -116,5 +90,5 @@ export function OutlineTree({
     })
   );
 
-  return <ul className="outline-root">{renderNodes(nodes, rootHasCollapsible, false)}</ul>;
+  return <ul className="outline-root">{renderNodes(nodes, false)}</ul>;
 }
