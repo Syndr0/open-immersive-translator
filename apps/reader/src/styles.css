@@ -32,7 +32,7 @@
   line-height: 1.4;
   color: var(--text);
   background: var(--bg);
-  font-synthesis: none;
+  font-synthesis: weight style;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 }
@@ -271,6 +271,8 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .reading-block { position: relative; margin-bottom: 24px; scroll-margin-top: 84px; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
 .paper.printing .reading-block { content-visibility: visible; }
 .reading-block .source-content { font-family: var(--font-serif); }
+.reading-block strong { font-weight: 700; }
+.reading-block em { font-style: italic; }
 .reading-block p { margin: 0; font-size: 17.5px; line-height: 1.72; white-space: pre-line; }
 .reading-block h2, .reading-block h3, .reading-block h4 { margin: 0; line-height: 1.35; }
 .reading-block h2 { font-size: 23px; font-weight: 700; letter-spacing: -.01em; }
@@ -299,13 +301,9 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .reading-block.front-abstract { margin-top: 24px; margin-bottom: 14px; justify-content: center; text-align: center; }
 .reading-block.front-abstract .source-content :is(h2, h3, h4) { font-size: 17px; font-weight: 700; }
 .mode-bilingual .block-heading.front-abstract .translated-content :is(h2, h3, h4) { font-size: 15.5px; }
-.reading-block.front-abstract-body { max-width: 720px; margin: 22px auto 14px; padding: 14px 18px; border-radius: 12px; background: var(--bg-subtle); }
-.reading-block.front-abstract-body .source-content p { font-size: 15.5px; line-height: 1.68; }
-.mode-bilingual .reading-block.front-abstract-body .translated-content { margin-top: 10px; padding: 10px 14px; background: var(--bg); }
-.reading-block.front-keywords { max-width: 720px; margin: 0 auto 24px; padding: 0 18px; }
-.reading-block.front-keywords .source-content p { font-size: 14px; line-height: 1.6; color: var(--text-secondary); }
-.mode-bilingual .reading-block.front-keywords .translated-content { margin-top: 6px; padding: 8px 12px; }
-.reading-block.front-keywords .translated-content p { font-size: 13.5px; line-height: 1.6; }
+.reading-block.front-keywords { margin-top: -6px; margin-bottom: 26px; }
+.reading-block.front-keywords .source-content p { font-size: 15px; line-height: 1.65; }
+.reading-block.front-keywords .translated-content p { font-size: 14.5px; line-height: 1.65; }
 .mode-bilingual .block-table .translated-content { padding: 0; background: none; }
 .block-list { display: flex; gap: 10px; padding-left: 8px; }
 .list-marker { flex: 0 0 auto; min-width: 1.4em; text-align: right; font-family: var(--font-serif); font-size: 17px; line-height: 1.72; font-variant-numeric: tabular-nums; }

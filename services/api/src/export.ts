@@ -1,5 +1,5 @@
 import katex from 'katex';
-import { displayTaggedMath, frontMatterRoles, isBlockTranslatable, repairLatex, parseTable, splitRich, type DocumentBlock } from '@oit/core';
+import { displayTaggedMath, formatKeywordsText, frontMatterRoles, isBlockTranslatable, repairLatex, parseTable, splitInlineAbstract, splitRich, type DocumentBlock } from '@oit/core';
 import type { DocumentRecord } from './store.ts';
 
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
@@ -77,6 +77,7 @@ export function exportDocument(record: DocumentRecord, language: string, format:
         : block.type === 'list' ? `${block.marker ?? '-'} ${text}` : text;
       };
       const role = frontMatter.get(index);
+      if (role === 'ignored') return '';
       if (sourceOnly || !isBlockTranslatable(block, role)) return render(block.text);
       const target = translation?.units[block.id];
       return bilingual ? `${render(block.text)}${target ? `\n\n${render(target)}` : '\n\n[Untranslated source]'}` : target !== undefined ? render(target) : `${render(block.text)}\n\n[Untranslated source]`;
@@ -87,14 +88,28 @@ export function exportDocument(record: DocumentRecord, language: string, format:
   return `<!doctype html><html lang="${htmlLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(record.document.name)}</title><style>${STYLE}</style></head><body>${frontMatter.size ? '' : `<p class="note">Open Immersive Translator${sourceOnly ? '' : ` · ${escapeHtml(language)}`} · ${modeLabel}</p>`}${record.document.blocks.map((block, index) => {
     const target = translation?.units[block.id];
     const role = frontMatter.get(index);
+    if (role === 'ignored') return '';
+    if (role === 'abstract-body') {
+      const parts = splitInlineAbstract(block.text, target);
+      const headingTr = parts.translatedHeading ?? (target !== undefined && language.toLowerCase().startsWith('zh') ? '摘要' : undefined);
+      const headingInner = sourceOnly
+        ? `<div class="source"><h2>${escapeHtml(parts.heading)}</h2></div>`
+        : `${bilingual || !headingTr ? `<div class="source"><h2>${escapeHtml(parts.heading)}</h2></div>` : ''}${headingTr ? `<div class="translation" dir="auto"><h2>${escapeHtml(headingTr)}</h2></div>` : ''}`;
+      const bodyInner = sourceOnly
+        ? `<div class="source"><p>${rich(parts.body)}</p></div>`
+        : `${bilingual || parts.translatedBody === undefined ? `<div class="source"><p>${rich(parts.body)}</p></div>` : ''}${parts.translatedBody !== undefined ? `<div class="translation" dir="auto"><p>${rich(parts.translatedBody)}</p></div>` : '<p class="note">Untranslated source</p>'}`;
+      return `<section class="heading front-abstract">${headingInner}</section>\n<section class="paragraph">${bodyInner}</section>`;
+    }
     const widthPt = block.widthPt ?? (block.asset ? assetWidthsPt.get(block.asset) : undefined);
+    const sourceText = role === 'keywords' ? formatKeywordsText(block.text) : block.text;
+    const translatedText = target !== undefined && role === 'keywords' ? formatKeywordsText(target) : target;
     let inner: string;
-    if (!isBlockTranslatable(block, role)) inner = blockHtml(block, block.text, block.asset ? images.get(block.asset) : undefined, widthPt);
-    else if (sourceOnly) inner = `<div class="source">${blockHtml(block, block.text)}</div>`;
-    else if (block.type === 'table' && target !== undefined) inner = bilingual ? tableHtml(block.text, target) : tableHtml(target);
-    else if (bilingual && target?.trim() === block.text.trim()) inner = `<div class="source">${blockHtml(block, block.text)}</div>`;
-    else inner = `${bilingual || target === undefined ? `<div class="source">${blockHtml(block, block.text)}</div>` : ''}${target !== undefined ? `<div class="translation" dir="auto">${blockHtml(block, target)}</div>` : '<p class="note">Untranslated source</p>'}`;
+    if (!isBlockTranslatable(block, role)) inner = blockHtml(block, sourceText, block.asset ? images.get(block.asset) : undefined, widthPt);
+    else if (sourceOnly) inner = `<div class="source">${blockHtml(block, sourceText)}</div>`;
+    else if (block.type === 'table' && translatedText !== undefined) inner = bilingual ? tableHtml(sourceText, translatedText) : tableHtml(translatedText);
+    else if (bilingual && translatedText?.trim() === sourceText.trim()) inner = `<div class="source">${blockHtml(block, sourceText)}</div>`;
+    else inner = `${bilingual || translatedText === undefined ? `<div class="source">${blockHtml(block, sourceText)}</div>` : ''}${translatedText !== undefined ? `<div class="translation" dir="auto">${blockHtml(block, translatedText)}</div>` : '<p class="note">Untranslated source</p>'}`;
     if (block.type === 'list') inner = `<span class="marker">${escapeHtml(block.marker ?? '•')}</span><div>${inner}</div>`;
     return `<section class="${block.type}${role ? ` front-${role}` : ''}">${inner}</section>`;
-  }).join('\n')}</body></html>`;
+  }).filter(Boolean).join('\n')}</body></html>`;
 }

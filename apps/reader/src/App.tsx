@@ -19,7 +19,7 @@ import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, plainHeadingText, translatableBlocks, type OutlineNode } from '@oit/core/document';
+import { documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, plainHeadingText, splitInlineAbstract, translatableBlocks, type OutlineNode } from '@oit/core/document';
 
 interface DesktopReaderBridge {
   exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
@@ -599,14 +599,22 @@ function ReaderApp() {
   const frontMatter = useMemo(() => document ? frontMatterRoles(document.blocks) : new Map(), [document]);
   const outline = useMemo<OutlineEntry[]>(() => {
     if (!document) return [];
+    const inlineAbstractIds = new Set(
+      document.blocks.flatMap((block, index) => frontMatter.get(index) === 'abstract-body' ? [block.id] : []),
+    );
     const decorate = (nodes: readonly OutlineNode[]): OutlineEntry[] => nodes.map((node) => {
-      const translated = typeof units[node.id] === 'string' && units[node.id]!.trim() ? plainHeadingText(units[node.id]!) : undefined;
+      const rawTranslated = typeof units[node.id] === 'string' && units[node.id]!.trim() ? units[node.id]! : undefined;
+      const translated = rawTranslated
+        ? inlineAbstractIds.has(node.id)
+          ? (splitInlineAbstract(node.text, rawTranslated).translatedHeading ?? (target.toLowerCase().startsWith('zh') ? '摘要' : undefined))
+          : plainHeadingText(rawTranslated)
+        : undefined;
       const label = mode === 'source' ? node.text : (translated || node.text);
       const title = mode === 'bilingual' && translated && translated !== node.text ? `${translated}\n${node.text}` : label;
       return { id: node.id, label, title, depth: node.depth, children: decorate(node.children) };
     });
     return decorate(documentOutline(document.blocks, frontMatter));
-  }, [document, frontMatter, units, mode]);
+  }, [document, frontMatter, units, mode, target]);
   const collapsibleOutlineIds = useMemo(() => collectCollapsibleIds(outline), [outline]);
   const allOutlineCollapsed = collapsibleOutlineIds.length > 0 && collapsibleOutlineIds.every((id) => collapsedSections.has(id));
 

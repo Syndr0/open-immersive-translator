@@ -3,7 +3,7 @@ import type { DocumentBlock } from './api';
 import { useI18n } from './i18n';
 import type { LightboxImage } from './image-lightbox';
 import { RichText, MathBlock } from './math';
-import { type FrontMatterRole, isBlockTranslatable, parseTable } from '@oit/core/document';
+import { type FrontMatterRole, formatKeywordsText, isBlockTranslatable, parseTable, splitInlineAbstract } from '@oit/core/document';
 
 export type Mode = 'bilingual' | 'translated' | 'source';
 
@@ -17,19 +17,47 @@ export const ReadingBlock = memo(function ReadingBlock({ block, documentId, tran
   onZoom?: (image: LightboxImage) => void;
 }) {
   const { t } = useI18n();
+  if (frontMatter === 'ignored') return null;
   const translatable = isBlockTranslatable(block, frontMatter);
   const translated = translatable && typeof translation === 'string';
+  const dir = ['ar', 'he', 'fa', 'ur'].includes(language) ? 'rtl' : 'auto';
+
+  // Inline "Abstract. <body>" paragraphs (e.g. Springer/MICCAI/IEEE) render with the exact same
+  // centered Abstract heading + full-width body layout as separate-heading papers.
+  if (frontMatter === 'abstract-body') {
+    const parts = splitInlineAbstract(block.text, translated ? translation : undefined);
+    const headingTranslation = parts.translatedHeading ?? (translated && language.toLowerCase().startsWith('zh') ? '摘要' : undefined);
+    const showHeadingSource = mode !== 'translated' || !headingTranslation;
+    const showBodySource = mode !== 'translated' || !translated;
+    return <>
+      <section className={`reading-block block-heading front-abstract${headingTranslation ? ' has-translation' : ''}`} data-block-id={block.id}>
+        {showHeadingSource && <div className="source-content"><h2>{parts.heading}</h2></div>}
+        {mode !== 'source' && headingTranslation && !(headingTranslation === parts.heading && mode === 'bilingual') && (
+          <div className="translated-content" lang={language} dir={dir}><h2>{headingTranslation}</h2></div>
+        )}
+      </section>
+      <section className={`reading-block block-paragraph${translated ? ' has-translation' : ''}`}>
+        {showBodySource && <div className="source-content"><p><RichText text={parts.body} /></p>{mode === 'translated' && !translated && <span className="untranslated-note">{t('sourceUntranslated')}</span>}</div>}
+        {mode !== 'source' && translated && parts.translatedBody && !(parts.translatedBody === parts.body && mode === 'bilingual') && (
+          <div className="translated-content" lang={language} dir={dir}><p><RichText text={parts.translatedBody} /></p></div>
+        )}
+      </section>
+    </>;
+  }
+
   // A bilingual table carries both languages in each cell instead of two tables.
   const merged = block.type === 'table' && mode === 'bilingual' && translated;
   // URLs, names and numbers come back unchanged; repeating them adds nothing.
   const unchanged = translated && translation!.trim() === block.text.trim();
   const showSource = !merged && (mode !== 'translated' || !translated);
+  const sourceText = frontMatter === 'keywords' ? formatKeywordsText(block.text) : block.text;
+  const translatedText = translated && frontMatter === 'keywords' ? formatKeywordsText(translation!) : translation;
   const content = (text: string, other?: string) => <BlockContent block={block} text={text} documentId={documentId} translation={other} onZoom={onZoom} />;
 
   const body = <>
-    {showSource && <div className="source-content">{content(block.text)}{mode === 'translated' && translatable && !translated && <span className="untranslated-note">{t('sourceUntranslated')}</span>}</div>}
-    {mode !== 'source' && translated && !(unchanged && mode === 'bilingual') ? <div className="translated-content" lang={language} dir={['ar', 'he', 'fa', 'ur'].includes(language) ? 'rtl' : 'auto'}>
-      {merged ? content(block.text, translation) : content(translation!)}
+    {showSource && <div className="source-content">{content(sourceText)}{mode === 'translated' && translatable && !translated && <span className="untranslated-note">{t('sourceUntranslated')}</span>}</div>}
+    {mode !== 'source' && translated && !(unchanged && mode === 'bilingual') ? <div className="translated-content" lang={language} dir={dir}>
+      {merged ? content(sourceText, translatedText) : content(translatedText!)}
     </div> : null}
   </>;
 
