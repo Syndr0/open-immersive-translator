@@ -592,3 +592,36 @@ test('source mode exports original-only files before translation, navigation pre
   await page.keyboard.press('Escape');
   await expect(page.locator('.sidebar.is-open')).toHaveCount(0);
 });
+
+test('new document button opens a medium-sized dropzone modal for importing documents', async ({ page }) => {
+  await page.goto('/');
+  const addButton = page.getByRole('button', { name: 'New document', exact: true });
+  await addButton.click();
+
+  const dialog = page.getByRole('dialog', { name: 'Drop a document here', exact: true });
+  await expect(dialog).toBeVisible();
+  const box = (await dialog.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(420);
+  expect(box.width).toBeLessThanOrEqual(520);
+  expect(box.height).toBeGreaterThanOrEqual(260);
+  expect(box.height).toBeLessThanOrEqual(380);
+
+  // Escape closes the modal and returns focus to the + button.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(addButton).toBeFocused();
+
+  // Choosing a file through the modal button imports it and closes the modal.
+  await addButton.click();
+  await expect(dialog).toBeVisible();
+  const chooserPromise = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: 'Choose a document', exact: true }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: 'modal-import.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Imported from modal\n\nBody text.\n'),
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'modal-import.md', level: 1 })).toBeVisible();
+});
