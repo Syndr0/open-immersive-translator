@@ -312,3 +312,29 @@ test('a saved or configured free Google service comes back as free Microsoft', a
     } finally { await closeAll(server); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('corrupted settings.json does not silently fall back to microsoft-free and recovers once re-saved', async () => {
+  const dir = await mkdtemp(`${tmpdir()}/oit-corrupt-settings-`);
+  try {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(`${dir}/settings.json`, '{', 'utf8');
+    const api = await createApp({ dataDir: dir, env: {} });
+    const { server, base } = await listen(api.app);
+    try {
+      const health = await fetch(`${base}/api/health`).then(r => r.json());
+      assert.equal(health.provider.kind, 'unconfigured');
+      assert.equal(health.provider.configured, false);
+      assert.equal(health.website.kind, 'unconfigured');
+      assert.equal(health.website.configured, false);
+      const translated = await fetch(`${base}/api/translate`, json('POST', { segments: [{ id: '1', text: 'Hello' }], targetLanguage: 'zh-Hans' })).then(r => r.json());
+      assert.equal(translated.results.length, 0);
+      assert.equal(translated.errors.length, 1);
+      assert.match(translated.errors[0].message, /settings\.json/i);
+
+      // Re-saving a valid service clears the corrupted state.
+      const saved = await fetch(`${base}/api/settings/provider`, json('PUT', { kind: 'microsoft-free' })).then(r => r.json());
+      assert.equal(saved.active.kind, 'microsoft-free');
+      assert.equal(saved.active.configured, true);
+    } finally { api.close(); await closeAll(server); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

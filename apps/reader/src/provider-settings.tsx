@@ -17,6 +17,7 @@ const isCompatibleKind = (value: string) => value === 'compatible' || value.star
 const apiIdOf = (kind: string) => kind === 'compatible' ? 'default' : kind.slice('compatible:'.length);
 const kindForApi = (id: string) => id === 'default' ? 'compatible' : `compatible:${id}`;
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return ''; } };
+const originOf = (url: string) => { try { return new URL(url.trim()).origin; } catch { return ''; } };
 
 interface ApiSummary {
   id: string;
@@ -81,12 +82,15 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; message: UiMessage } | null>(null);
   const apiKeyInput = useRef<HTMLInputElement>(null);
   const presetAutoName = useRef(false);
+  /** Origin for which the unsaved API key in the form was entered, so changing hosts never leaks it. */
+  const unsavedKeyOrigin = useRef('');
 
   const savedApis = settings ? apisFrom(settings) : [];
 
   function loadCompatibleFields(targetKind: string, apis: readonly ApiSummary[]) {
     const entry = apis.find((item) => item.kind === targetKind);
     presetAutoName.current = false;
+    unsavedKeyOrigin.current = '';
     setCompatible({
       name: entry?.name ?? '',
       baseUrl: entry?.baseUrl ?? '',
@@ -127,6 +131,7 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
     setDraftApiId(newId);
     setKind(newKind);
     presetAutoName.current = false;
+    unsavedKeyOrigin.current = '';
     setCompatible({ name: '', baseUrl: '', model: '', apiKey: '' });
     setModels([]);
     setStatus(null);
@@ -158,6 +163,7 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
     if (!server || !kind || !isCompatibleKind(kind)) { setLoadingModels(false); return; }
     const controller = new AbortController();
     const timer = setTimeout(() => {
+      if (compatible.apiKey.trim() && !unsavedKeyOrigin.current) unsavedKeyOrigin.current = originOf(server);
       setLoadingModels(true);
       request<{ models: string[] }>('/api/settings/provider/models', jsonOptions(input(kind), controller.signal))
         .then((result) => setModels(result.models))
@@ -171,15 +177,20 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
   function applyDeepSeekPreset() {
     const keepModel = isDeepSeekUrl(compatible.baseUrl) && compatible.model.trim();
     const shouldFillName = !compatible.name.trim();
+    const nextOrigin = originOf(DEEPSEEK_PRESET.baseUrl);
+    const clearKey = Boolean(compatible.apiKey && unsavedKeyOrigin.current && unsavedKeyOrigin.current !== nextOrigin);
+    if (clearKey) unsavedKeyOrigin.current = '';
+    else if (compatible.apiKey && !unsavedKeyOrigin.current) unsavedKeyOrigin.current = nextOrigin;
     if (shouldFillName) presetAutoName.current = true;
     setCompatible((current) => ({
       ...current,
       name: current.name.trim() ? current.name : DEEPSEEK_PRESET.name,
       baseUrl: DEEPSEEK_PRESET.baseUrl,
       model: keepModel ? current.model : DEEPSEEK_PRESET.model,
+      ...(clearKey ? { apiKey: '' } : {}),
     }));
     setStatus(null);
-    if (!compatible.apiKey && !(selectedSavedApi?.hasApiKey && isDeepSeekUrl(selectedSavedApi.baseUrl))) {
+    if ((clearKey || !compatible.apiKey) && !(selectedSavedApi?.hasApiKey && isDeepSeekUrl(selectedSavedApi.baseUrl))) {
       queueMicrotask(() => apiKeyInput.current?.focus());
     }
   }
@@ -188,7 +199,11 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
     setCompatible((current) => {
       const clearAutoName = presetAutoName.current && current.name === DEEPSEEK_PRESET.name && !isDeepSeekUrl(value);
       if (clearAutoName) presetAutoName.current = false;
-      return { ...current, baseUrl: value, ...(clearAutoName ? { name: '' } : {}) };
+      const nextOrigin = originOf(value);
+      const boundOrigin = unsavedKeyOrigin.current;
+      const clearKey = Boolean(current.apiKey && boundOrigin && nextOrigin !== boundOrigin);
+      if (clearKey) unsavedKeyOrigin.current = '';
+      return { ...current, baseUrl: value, ...(clearAutoName ? { name: '' } : {}), ...(clearKey ? { apiKey: '' } : {}) };
     });
   }
 
@@ -283,7 +298,10 @@ export function ProviderSettings({ language, onChanged }: { language: string; on
         </div>
         <label className="field"><span>{t('fieldApiName')}</span><input value={compatible.name} placeholder={DEEPSEEK_PRESET.name} autoComplete="off" spellCheck={false} onChange={(event) => { presetAutoName.current = false; setCompatible({ ...compatible, name: event.target.value }); }} /></label>
         <label className="field"><span>{t('fieldServer')}</span><input type="url" value={compatible.baseUrl} placeholder={DEEPSEEK_PRESET.baseUrl} autoComplete="off" spellCheck={false} onChange={(event) => changeServerUrl(event.target.value)} /></label>
-        {keyField(compatible.apiKey, (apiKey) => setCompatible({ ...compatible, apiKey }), () => { if (compatible.apiKey.trim() && server) setModelsRefresh((count) => count + 1); })}
+        {keyField(compatible.apiKey, (apiKey) => {
+          unsavedKeyOrigin.current = apiKey.trim() ? originOf(compatible.baseUrl) : '';
+          setCompatible((current) => ({ ...current, apiKey }));
+        }, () => { if (compatible.apiKey.trim() && server) setModelsRefresh((count) => count + 1); })}
         {modelField(compatible.model, (model) => setCompatible({ ...compatible, model }), { placeholder: DEEPSEEK_PRESET.model, canFetch: true })}
       </>}
       {kind === 'codex' && modelField(codexModel, setCodexModel)}

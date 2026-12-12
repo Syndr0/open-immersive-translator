@@ -4,4 +4,5 @@ import type { TranslationKey } from './i18n';
 export const SERVICE_NAMES: Record<string, TranslationKey> = {
   'microsoft-free': 'microsoftFreeTranslation',
   compatible: 'compatibleTranslation', codex: 'codexCli', antigravity: 'antigravityCli', demo: 'demoProvider',
+  unconfigured: 'settingsCorrupted',
 };

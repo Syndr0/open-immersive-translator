@@ -252,32 +252,51 @@ export function publicProviderSettings(settings: ProviderSettings) {
 export class SettingsFile {
   private readonly path: string;
   constructor(directory: string) { this.path = join(directory, 'settings.json'); }
-  async load(): Promise<ProviderSettings | undefined> {
+  async loadWithStatus(): Promise<{ settings?: ProviderSettings; error?: string }> {
+    let raw: string;
     try {
-      const parsed = stored.safeParse((JSON.parse(await readFile(this.path, 'utf8')) as { provider?: unknown }).provider);
-      if (!parsed.success) return undefined;
-      const kind = currentKind(parsed.data.kind)!;
-      if (!isValidServiceKind(kind)) return undefined;
-      const apis: CompatibleApi[] = parsed.data.apis
-        ? parsed.data.apis
-        : (parsed.data.compatible.baseUrl || parsed.data.compatible.model || parsed.data.compatible.apiKey
-            ? [{ id: DEFAULT_COMPATIBLE_ID, name: '', ...parsed.data.compatible }]
-            : []);
-      const seen = new Set<string>();
-      const uniqueApis = apis.filter(api => { if (seen.has(api.id)) return false; seen.add(api.id); return true; });
-      const websiteCandidate = currentKind(parsed.data.websiteKind);
-      const validWebsite = websiteCandidate && isValidServiceKind(websiteCandidate) ? websiteCandidate : undefined;
-      const result: ProviderSettings = {
-        kind,
-        websiteKind: websiteKindFor(kind, validWebsite),
-        compatible: parsed.data.compatible,
-        apis: uniqueApis,
-        codex: parsed.data.codex,
-        antigravity: parsed.data.antigravity,
-      };
-      syncLegacyCompatible(result);
-      return result;
-    } catch { return undefined; }
+      raw = await readFile(this.path, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      return { error: `Saved translation settings could not be read: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw);
+    } catch {
+      return { error: 'Saved translation settings in settings.json contain invalid JSON.' };
+    }
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+      return { error: 'Saved translation settings in settings.json have an invalid format.' };
+    }
+    const providerField = (decoded as { provider?: unknown }).provider;
+    if (providerField === undefined) return {};
+    const parsed = stored.safeParse(providerField);
+    if (!parsed.success) return { error: 'Saved translation settings in settings.json failed validation.' };
+    const kind = currentKind(parsed.data.kind)!;
+    if (!isValidServiceKind(kind)) return { error: `Saved translation service "${kind}" is not recognized.` };
+    const apis: CompatibleApi[] = parsed.data.apis
+      ? parsed.data.apis
+      : (parsed.data.compatible.baseUrl || parsed.data.compatible.model || parsed.data.compatible.apiKey
+          ? [{ id: DEFAULT_COMPATIBLE_ID, name: '', ...parsed.data.compatible }]
+          : []);
+    const seen = new Set<string>();
+    const uniqueApis = apis.filter(api => { if (seen.has(api.id)) return false; seen.add(api.id); return true; });
+    const websiteCandidate = currentKind(parsed.data.websiteKind);
+    const validWebsite = websiteCandidate && isValidServiceKind(websiteCandidate) ? websiteCandidate : undefined;
+    const result: ProviderSettings = {
+      kind,
+      websiteKind: websiteKindFor(kind, validWebsite),
+      compatible: parsed.data.compatible,
+      apis: uniqueApis,
+      codex: parsed.data.codex,
+      antigravity: parsed.data.antigravity,
+    };
+    syncLegacyCompatible(result);
+    return { settings: result };
+  }
+  async load(): Promise<ProviderSettings | undefined> {
+    return (await this.loadWithStatus()).settings;
   }
   async save(provider: ProviderSettings | undefined): Promise<void> {
     const temporary = `${this.path}.${randomUUID()}.tmp`;

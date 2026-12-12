@@ -138,7 +138,7 @@ export class TranslationBroker {
     const cacheKeyFor = (text: string, glossary?: string) => createHash('sha256').update(JSON.stringify([
       'v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model,
       request.sourceLanguage ?? 'auto', request.targetLanguage,
-      ...(glossary ? [glossary] : []),
+      ...(glossary ? [glossary] : request.context ? ['context', request.context] : []),
       text,
     ])).digest('hex');
     interface Alias { id: string; prefix: string; suffix: string }
@@ -156,28 +156,30 @@ export class TranslationBroker {
       for (const alias of work.aliases) errors.set(alias.id, { id: alias.id, message: error instanceof Error ? error.message : 'Translation failed' });
       emit();
     };
+    let immediateUpdates = 0;
     for (const segment of request.segments) {
       try {
         signal.throwIfAborted();
-        if (!segment.text.trim()) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
+        if (!segment.text.trim()) { results.set(segment.id, { ...segment, cached: true }); immediateUpdates++; continue; }
         const { prefix, core, suffix } = peelInlineWrappers(segment.text);
-        if (!core.trim()) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
+        if (!core.trim()) { results.set(segment.id, { ...segment, cached: true }); immediateUpdates++; continue; }
         const key = cacheKeyFor(core, request.glossary);
         const cached = this.cache.get(key);
-        if (cached !== undefined) { results.set(segment.id, { id: segment.id, text: `${prefix}${cached}${suffix}`, cached: true }); emit(); continue; }
+        if (cached !== undefined) { results.set(segment.id, { id: segment.id, text: `${prefix}${cached}${suffix}`, cached: true }); immediateUpdates++; continue; }
         const alias: Alias = { id: segment.id, prefix, suffix };
         const existing = workByKey.get(key);
         if (existing) { existing.aliases.push(alias); continue; }
         const encoded = protect(core);
-        if (isLiteralPassthrough(core, encoded.text)) { results.set(segment.id, { ...segment, cached: true }); emit(); continue; }
+        if (isLiteralPassthrough(core, encoded.text)) { results.set(segment.id, { ...segment, cached: true }); immediateUpdates++; continue; }
         const parts = splitText(encoded.text, Math.min(3500, maxCharacters));
         const work: Work = { key, sourceText: core, aliases: [alias], encoded, parts, translated: new Array(parts.length), remaining: parts.length, settled: false };
         workByKey.set(key, work);
         for (let index = 0; index < parts.length; index++) chunks.push({ id: `${segment.id}:${index}`, text: parts[index]!, index, work });
       } catch (error) {
-        errors.set(segment.id, { id: segment.id, message: error instanceof Error ? error.message : 'Translation failed' }); emit();
+        errors.set(segment.id, { id: segment.id, message: error instanceof Error ? error.message : 'Translation failed' }); immediateUpdates++;
       }
     }
+    if (immediateUpdates) emit();
     const batches: Chunk[][] = [];
     const jointFirst = Boolean(request.extractGlossary && this.provider.translateWithGlossary);
     // Batches are packed to the provider's soft target; one paragraph over it still travels whole.

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
-import { figureCropJobs, mineruBlocks, readMineruArchive, tableCropJobs, type MineruResult } from '../src/mineru.ts';
+import { MineruService, figureCropJobs, mineruBlocks, readMineruArchive, tableCropJobs, type MineruResult } from '../src/mineru.ts';
 import { createApp } from '../src/app.ts';
 import type { Provider } from '@oit/core';
 
@@ -388,4 +388,33 @@ test('mineruBlocks computes physical widthPt from cropped image headers and page
     ['table', 'table-1.jpg', 206.6],
     ['figure', 'figure-2.jpg', 1000],
   ]);
+});
+
+test('MinerU read enforces a total task timeout even when the caller passes an external AbortSignal', async () => {
+  let cancelled = false;
+  const server = createServer((request, response) => {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'POST' && request.url === '/v1/tasks') {
+      return response.end(JSON.stringify({ task_id: 'stuck_1', status: 'running', files: [{ status: 'running' }] }));
+    }
+    if (request.method === 'GET' && request.url === '/v1/tasks/stuck_1') {
+      return response.end(JSON.stringify({ task_id: 'stuck_1', status: 'running', files: [{ status: 'running' }] }));
+    }
+    if (request.method === 'POST' && request.url === '/v1/tasks/stuck_1/cancel') {
+      cancelled = true;
+      return response.end(JSON.stringify({ status: 'canceled' }));
+    }
+    response.statusCode = 404; response.end(JSON.stringify({ origin }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const external = new AbortController();
+  try {
+    const service = new MineruService({ MINERU_URL: url, MINERU_TASK_TIMEOUT_MS: '250' }, process.cwd(), tmpdir());
+    await assert.rejects(() => service.read('stuck.pdf', Buffer.from('%PDF-1.7'), '1-2', external.signal), /abort|timeout/i);
+    assert.equal(cancelled, true);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

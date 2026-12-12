@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDownToLine, Columns2, FileText, LoaderCircle, Maximize, Minimize,
-  Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Trash2, Upload, X,
+  Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import {
   type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
@@ -45,6 +45,17 @@ const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) ===
 /** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
 const NARROW = '(max-width: 1000px)';
 
+function plainHeadingText(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\\([\\*_`[\]])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function ReaderApp() {
   const { t } = useI18n();
   const [initialLink] = useState(initialReaderLink);
@@ -65,6 +76,14 @@ function ReaderApp() {
   const [originalClosing, setOriginalClosing] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<DocumentSummary[] | null>(null);
+  const [activeHeading, setActiveHeading] = useState<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchBox = useRef<HTMLDivElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const sidebarToggled = useRef(false);
@@ -79,6 +98,7 @@ function ReaderApp() {
   const epoch = useRef(0);
   const actionController = useRef<AbortController | null>(null);
   const activeJob = useRef<string | null>(null);
+  const stopRequested = useRef(false);
 
   const beginAction = useCallback(() => {
     actionController.current?.abort();
@@ -87,11 +107,72 @@ function ReaderApp() {
     return { generation: ++epoch.current, signal: controller.signal };
   }, []);
 
-  const refreshHealth = useCallback(async () => {
-    setHealthLoading(true);
+  const refreshHealth = useCallback(async (silent = false) => {
+    if (!silent) setHealthLoading(true);
     try { setHealth(await request<Health>('/api/health')); }
     catch { setHealth(null); }
-    finally { setHealthLoading(false); }
+    finally { if (!silent) setHealthLoading(false); }
+  }, []);
+
+  useEffect(() => {
+    const sync = () => { if (globalThis.document.visibilityState !== 'hidden') void refreshHealth(true); };
+    window.addEventListener('focus', sync);
+    globalThis.document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.removeEventListener('focus', sync);
+      globalThis.document.removeEventListener('visibilitychange', sync);
+    };
+  }, [refreshHealth]);
+
+  const monitorJob = useCallback(async (jobId: string, documentId: string, targetLanguage: string, generation: number, signal: AbortSignal) => {
+    activeJob.current = jobId;
+    let fetched = -1;
+    let consecutiveFailures = 0;
+    while (!signal.aborted && generation === epoch.current) {
+      try {
+        const next = await request<TranslationJob>(`/api/jobs/${encodeURIComponent(jobId)}`, { signal });
+        if (generation !== epoch.current) return;
+        consecutiveFailures = 0;
+        setJob(next);
+        const finished = !['queued', 'running'].includes(next.status);
+        // Partial results matter (a failed paragraph must not hide successful ones),
+        // but the document is only refetched when progress actually moved.
+        if (finished || next.completed !== fetched) {
+          fetched = next.completed;
+          const response = await request<DocumentResponse>(documentPath(documentId, targetLanguage), { signal });
+          if (generation !== epoch.current) return;
+          if (response.translations?.targetLanguage === targetLanguage) setUnits(response.translations.units);
+        }
+        if (finished) {
+          if (activeJob.current === jobId) activeJob.current = null;
+          if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
+          break;
+        }
+        await wait(300, signal);
+      } catch (caught) {
+        if (isAborted(caught) || generation !== epoch.current) return;
+        const status = (caught as { status?: number }).status;
+        if (status === 404) {
+          if (activeJob.current === jobId) activeJob.current = null;
+          setJob(null);
+          try {
+            const response = await request<DocumentResponse>(documentPath(documentId, targetLanguage), { signal });
+            if (generation === epoch.current && response.translations?.targetLanguage === targetLanguage) setUnits(response.translations.units);
+          } catch { /* Keep the last visible snapshot. */ }
+          break;
+        }
+        consecutiveFailures++;
+        if (consecutiveFailures < 3) {
+          try { await wait(400 * consecutiveFailures, signal); } catch { return; }
+          continue;
+        }
+        // A polling error does not mean the server job failed; report it without cancelling the job.
+        if (activeJob.current === jobId) activeJob.current = null;
+        setJob(null);
+        setError(uiError(caught));
+        break;
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -108,6 +189,7 @@ function ReaderApp() {
       setLibrary(documents);
       // A link that names a document never silently falls back to a different one.
       const id = initialLink.requestedDocument || initialLink.invalid ? requested : readRecentIds().find((recent) => documents.some((item) => item.id === recent));
+      let reattach: { job: TranslationJob; documentId: string; targetLanguage: string } | undefined;
       if (id) {
         try {
           const response = await request<DocumentResponse>(documentPath(id, initialLink.targetLanguage), { signal: controller.signal });
@@ -115,15 +197,23 @@ function ReaderApp() {
           setDocument(response.document);
           setUnits(response.translations?.targetLanguage === initialLink.targetLanguage ? response.translations.units : {});
           writeRecentIds([id, ...readRecentIds()]);
+          if (response.activeJob && isRunning(response.activeJob)) {
+            reattach = { job: response.activeJob, documentId: response.document.id, targetLanguage: initialLink.targetLanguage };
+          }
         } catch {
           if (controller.signal.aborted || generation !== epoch.current) return;
           if (requested) setError({ key: 'documentLinkUnavailable' });
         }
       }
       setBusy(null);
+      if (reattach && !controller.signal.aborted && generation === epoch.current) {
+        const poll = beginAction();
+        setJob(reattach.job);
+        void monitorJob(reattach.job.id, reattach.documentId, reattach.targetLanguage, poll.generation, poll.signal);
+      }
     })();
     return () => { controller.abort(); actionController.current?.abort(); };
-  }, [initialLink, refreshHealth]);
+  }, [initialLink, refreshHealth, beginAction, monitorJob]);
 
   useEffect(() => {
     setLightbox(null);
@@ -227,7 +317,8 @@ function ReaderApp() {
 
   async function selectDocument(id: string, language = target) {
     const { generation, signal } = beginAction();
-    void cancelPrevious();
+    activeJob.current = null;
+    closeSearch();
     setBusy('load'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>(documentPath(id, language), { signal });
@@ -235,6 +326,11 @@ function ReaderApp() {
       setDocument(response.document);
       setUnits(response.translations?.targetLanguage === language ? response.translations.units : {});
       remember(response.document);
+      setBusy(null);
+      if (response.activeJob && isRunning(response.activeJob)) {
+        setJob(response.activeJob);
+        void monitorJob(response.activeJob.id, response.document.id, language, generation, signal);
+      }
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) setError(uiError(caught));
     } finally { if (generation === epoch.current) setBusy(null); }
@@ -249,8 +345,9 @@ function ReaderApp() {
   /** Documents opens the import screen; the library stays in the sidebar. */
   function showImport() {
     beginAction();
-    void cancelPrevious();
+    activeJob.current = null;
     setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
+    setSidebarTab('library');
     setError(''); setMobileSidebar(false);
     clearLocation();
   }
@@ -258,7 +355,7 @@ function ReaderApp() {
   async function removeDocument(item: DocumentSummary) {
     if (!window.confirm(t('confirmDelete', { name: item.name }))) return;
     const current = document?.id === item.id;
-    if (current) { beginAction(); await cancelPrevious(); }
+    if (current) { stopRequested.current = true; beginAction(); await cancelPrevious(); }
     try {
       await request(`/api/documents/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
     } catch (caught) {
@@ -266,9 +363,11 @@ function ReaderApp() {
       if (!(caught instanceof Error && /not found/i.test(caught.message))) { setError(uiError(caught)); return; }
     }
     setLibrary((previous) => previous.filter((entry) => entry.id !== item.id));
+    setSearchResults((previous) => previous ? previous.filter((entry) => entry.id !== item.id) : null);
     writeRecentIds(readRecentIds().filter((id) => id !== item.id));
     if (current) {
       setDocument(null); setUnits({}); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
+      setSidebarTab('library');
       clearLocation();
     }
   }
@@ -278,7 +377,7 @@ function ReaderApp() {
     if (!/\.(pdf|txt|md|markdown|html?|docx)$/i.test(file.name)) { setError({ key: 'invalidDocument' }); return; }
     if (file.size > MAX_UPLOAD_BYTES) { setError({ key: 'fileTooLarge' }); return; }
     const { generation, signal } = beginAction();
-    void cancelPrevious();
+    activeJob.current = null;
     setBusy('upload'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>('/api/documents', {
@@ -287,7 +386,7 @@ function ReaderApp() {
       });
       if (generation !== epoch.current) return;
       setDocument(response.document); setUnits({}); remember(response.document); setMode('bilingual');
-      void refreshHealth();
+      void refreshHealth(true);
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) setError(uiError(caught));
     } finally {
@@ -300,47 +399,27 @@ function ReaderApp() {
     if (!document || busy || isRunning(job)) return;
     const currentDocument = document;
     const currentTarget = target;
+    stopRequested.current = false;
     const { generation, signal } = beginAction();
     setError('');
     setJob({ id: '', status: 'queued', completed: 0, total: currentDocument.blocks.filter(isTranslatable).length });
     try {
       const started = await request<{ jobId: string }>(`/api/documents/${encodeURIComponent(currentDocument.id)}/translate`, jsonOptions({ targetLanguage: currentTarget, sourceLanguage: 'auto' }, signal));
       if (generation !== epoch.current) {
-        void request(`/api/jobs/${encodeURIComponent(started.jobId)}/cancel`, jsonOptions({})).catch(() => {});
+        if (stopRequested.current) void request(`/api/jobs/${encodeURIComponent(started.jobId)}/cancel`, jsonOptions({})).catch(() => {});
         return;
       }
-      activeJob.current = started.jobId;
-      let fetched = -1;
-      while (!signal.aborted && generation === epoch.current) {
-        const next = await request<TranslationJob>(`/api/jobs/${encodeURIComponent(started.jobId)}`, { signal });
-        if (generation !== epoch.current) return;
-        setJob(next);
-        const finished = !['queued', 'running'].includes(next.status);
-        // Partial results matter (a failed paragraph must not hide successful ones),
-        // but the document is only refetched when progress actually moved.
-        if (finished || next.completed !== fetched) {
-          fetched = next.completed;
-          const response = await request<DocumentResponse>(documentPath(currentDocument.id, currentTarget), { signal });
-          if (generation !== epoch.current) return;
-          if (response.translations?.targetLanguage === currentTarget) setUnits(response.translations.units);
-        }
-        if (finished) {
-          activeJob.current = null;
-          if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
-          break;
-        }
-        await wait(300, signal);
-      }
+      await monitorJob(started.jobId, currentDocument.id, currentTarget, generation, signal);
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) {
         setError(uiError(caught));
-        setJob((previous) => previous ? { ...previous, status: 'failed' } : null);
-        void cancelPrevious();
+        setJob(null);
       }
     }
   }
 
   async function stop() {
+    stopRequested.current = true;
     const { generation, signal } = beginAction();
     await cancelPrevious();
     if (generation !== epoch.current) return;
@@ -426,10 +505,12 @@ function ReaderApp() {
     if (!document) return;
     setExporting(true); setError('');
     try {
-      const exportMode = mode === 'translated' ? 'translated' : 'bilingual';
+      const exportMode = mode;
       const response = await fetch(`/api/documents/${encodeURIComponent(document.id)}/export?format=${format}&mode=${exportMode}&targetLanguage=${encodeURIComponent(target)}`);
       if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
+        const body = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown; missing?: unknown };
+        if (body.code === 'parsing_incomplete') { setError({ key: 'exportParsingIncomplete' }); return; }
+        if (body.code === 'translation_incomplete') { setError({ key: 'exportTranslationIncomplete', parameters: { count: typeof body.missing === 'number' ? body.missing : Math.max(1, totalCount - translatedCount) } }); return; }
         throw typeof body.error === 'string' ? new Error(body.error) : new LocalizedError('exportError');
       }
       const blob = await response.blob();
@@ -449,6 +530,126 @@ function ReaderApp() {
   }
 
   const frontMatter = useMemo(() => document ? frontMatterRoles(document.blocks) : new Map(), [document]);
+  const outline = useMemo(() => {
+    if (!document) return [];
+    const headings = document.blocks.filter((block) => block.type === 'heading' && block.text.trim().length > 0);
+    if (!headings.length) return [];
+    const minLevel = Math.min(...headings.map((block) => block.level ?? 2));
+    return headings.map((block) => {
+      const source = plainHeadingText(block.text);
+      const translated = typeof units[block.id] === 'string' && units[block.id]!.trim() ? plainHeadingText(units[block.id]!) : undefined;
+      const label = mode === 'source' ? source : (translated || source);
+      const title = mode === 'bilingual' && translated && translated !== source ? `${translated}\n${source}` : label;
+      const depth = Math.min(3, Math.max(0, (block.level ?? 2) - minLevel));
+      return { id: block.id, label, title, depth };
+    });
+  }, [document, units, mode]);
+
+  useEffect(() => {
+    if (!document) setSidebarTab('library');
+  }, [document]);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchResults(null);
+  }, []);
+
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (searchBox.current?.contains(target) || searchToggle.current?.contains(target)) return;
+      // Keep filtered rows stable until the click lands on the chosen document; selectDocument closes search.
+      if (searchQuery.trim() && target.closest('.library-item')) return;
+      closeSearch();
+    };
+    globalThis.document.addEventListener('pointerdown', onPointerDown);
+    return () => globalThis.document.removeEventListener('pointerdown', onPointerDown);
+  }, [searchOpen, searchQuery, closeSearch]);
+
+  useEffect(() => {
+    if (!mobileSidebar || settingsOpen || lightbox) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileSidebar(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileSidebar, settingsOpen, lightbox]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) { setSearchResults(null); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await request<{ documents: DocumentSummary[] }>(`/api/documents?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal });
+        if (!controller.signal.aborted) setSearchResults(response.documents);
+      } catch { /* Keep local filename matches if the search request is aborted or offline. */ }
+    }, 160);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [searchQuery, library.length]);
+
+  useEffect(() => {
+    if (!document || sidebarTab !== 'outline' || !outline.length) { setActiveHeading(null); return; }
+    const ids = outline.map((item) => item.id);
+    let frame = 0;
+    const sync = () => {
+      frame = 0;
+      const threshold = fullscreen ? 84 : 132;
+      let current = ids[0] ?? null;
+      for (const id of ids) {
+        const element = globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
+        if (element && element.getBoundingClientRect().top <= threshold) current = id;
+      }
+      setActiveHeading(current);
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(sync); };
+    sync();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    const card = readerCard.current;
+    card?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', onScroll);
+      card?.removeEventListener('scroll', onScroll);
+    };
+  }, [document, sidebarTab, outline, fullscreen]);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const visibleLibrary = useMemo(() => {
+    if (!trimmedQuery) return library;
+    if (searchResults !== null) return searchResults;
+    return library.filter((item) => item.name.toLowerCase().includes(trimmedQuery) || item.format.toLowerCase().includes(trimmedQuery));
+  }, [library, trimmedQuery, searchResults]);
+
+  function toggleSearch() {
+    if (searchOpen) closeSearch();
+    else {
+      setSidebarTab('library');
+      setSearchOpen(true);
+    }
+  }
+
+  function changeSidebarTab(next: 'library' | 'outline') {
+    setSidebarTab(next);
+    if (next !== 'library') closeSearch();
+  }
+
+  function jumpToHeading(id: string) {
+    setActiveHeading(id);
+    if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
+    const element = globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
+    if (!element) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    element.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+  }
+
   const hasDesktopPdf = Boolean(desktopReader());
 
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
@@ -457,6 +658,7 @@ function ReaderApp() {
   const running = isRunning(job);
   // Once every block is translated there is nothing left for the button to do.
   const complete = !!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount;
+  const canDownload = !!document && !document.parsing && !exporting && !running && (mode === 'source' ? document.blocks.length > 0 : totalCount === 0 ? document.blocks.length > 0 : translatedCount >= totalCount);
   // The server's progress counts pages still being read, so it never runs ahead and falls back.
   const progress = Math.min(100, Math.round((job?.progress ?? (job?.total ? job.completed / job.total : 0)) * 100));
   const offline = !health && !healthLoading;
@@ -464,7 +666,7 @@ function ReaderApp() {
 
   return (
     <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
-      <input ref={fileInput} className="visually-hidden" type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
+      <input ref={fileInput} className="visually-hidden" tabIndex={-1} type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
       <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
         <div className="sidebar-head">
@@ -475,22 +677,85 @@ function ReaderApp() {
           <button className="nav-item active" aria-current={document || busy ? undefined : 'page'} onClick={showImport}><FileText size={22} /><span>{t('documents')}</span></button>
         </nav>
         <div className="library-heading">
-          <span>{t('library')}</span>
-          <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
+          {document ? (
+            <Segmented
+              className="sidebar-segmented"
+              label={t('sidebarView')}
+              value={sidebarTab}
+              onChange={changeSidebarTab}
+              options={[['library', t('library')], ['outline', t('outline')]]}
+            />
+          ) : <span>{t('library')}</span>}
+          {sidebarTab === 'library' && (
+            <div className="sidebar-heading-actions">
+              {library.length > 0 && (
+                <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
+              )}
+              <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
+            </div>
+          )}
         </div>
-        <ul className="library-list">
-          {library.map((item) => (
-            <li key={item.id} className={`library-item ${document?.id === item.id ? 'selected' : ''}`}>
-              <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={document?.id === item.id ? 'true' : undefined}>
-                <strong>{item.name}</strong>
-                <small>{item.format.toUpperCase()}</small>
-              </button>
-              <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
-            </li>
-          ))}
-        </ul>
+        {sidebarTab === 'library' ? <div className="sidebar-pane sidebar-pane-library">
+          {searchOpen && (
+            <div ref={searchBox} className="sidebar-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                ref={searchInput}
+                type="search"
+                value={searchQuery}
+                aria-label={t('searchDocuments')}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape') return;
+                  event.stopPropagation();
+                  if (searchQuery) { setSearchQuery(''); setSearchResults(null); }
+                  else closeSearch();
+                }}
+              />
+              {searchQuery && (
+                <button type="button" className="icon-button sidebar-search-clear" aria-label={t('clearSearch')} onClick={() => { setSearchQuery(''); setSearchResults(null); searchInput.current?.focus(); }}><X size={14} /></button>
+              )}
+            </div>
+          )}
+          <ul className="library-list">
+            {visibleLibrary.length === 0 && trimmedQuery ? (
+              <li className="sidebar-empty">{t('noMatchingDocuments')}</li>
+            ) : visibleLibrary.map((item) => (
+              <li key={item.id} className={`library-item ${document?.id === item.id ? 'selected' : ''}`}>
+                <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={document?.id === item.id ? 'true' : undefined}>
+                  <strong>{item.name}</strong>
+                  <small>{item.format.toUpperCase()}</small>
+                </button>
+                <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
+              </li>
+            ))}
+          </ul>
+        </div> : (
+          <nav className="sidebar-pane sidebar-pane-outline outline-list" aria-label={t('outline')}>
+            {outline.length === 0 ? (
+              <p className="sidebar-empty">{t('noHeadings')}</p>
+            ) : (
+              <ul>
+                {outline.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className={`outline-item ${activeHeading === item.id ? 'active' : ''}`}
+                      style={{ '--depth': item.depth } as CSSProperties}
+                      title={item.title}
+                      aria-current={activeHeading === item.id ? 'location' : undefined}
+                      onClick={() => jumpToHeading(item.id)}
+                    >
+                      <span>{item.label}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </nav>
+        )}
         <div className="sidebar-footer">
-          <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth()} onSettings={openSettings} />
+          <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth(true)} onSettings={openSettings} />
           <SettingsMenu target={target} targetLocked={!!busy || running} onTarget={changeTarget} onServiceSettings={openSettings} />
         </div>
       </aside>
@@ -527,7 +792,7 @@ function ReaderApp() {
                   </div>}
                 <div className="toolbar-actions">
                   {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original && !originalClosing ? 'selected' : ''}`} aria-pressed={original && !originalClosing} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={toggleOriginal}><Columns2 size={17} /></button>}
-                  <Menu className="download-menu" label={t('download')} title={t('download')} disabled={exporting || running || translatedCount === 0} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
+                  <Menu className="download-menu" label={t('download')} title={t('download')} disabled={!canDownload} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
                     {(close) => <>
                       {hasDesktopPdf && <button type="button" role="menuitem" className="menu-item" onClick={() => { close(); void exportPdf(); }}><span className="menu-label"><span>PDF</span></span></button>}
                       {(['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
@@ -554,7 +819,7 @@ function ReaderApp() {
         </div>
       </main>
 
-      {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth()} />}
+      {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth(true)} />}
     </div>
   );
 }

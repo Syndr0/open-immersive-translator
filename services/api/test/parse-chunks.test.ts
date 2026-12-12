@@ -261,3 +261,22 @@ test('a MinerU that does not know the reading-mode option still reads every page
     assert.deepEqual(mineru.modes, ['txt', 'none', 'txt', 'none']);
   } finally { mineru.release(); await stop(); await rm(folder, { recursive: true, force: true }); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
 });
+
+test('export refuses an in-progress PDF with 409 parsing_incomplete until all pages arrive', async () => {
+  const mineru = await fakeMineru(6);
+  const { base, stop } = await serve(mineru.url);
+  try {
+    const { document } = await (await upload(base, pagesPdf(['P1', 'P2', 'P3', 'P4', 'P5', 'P6']))).json();
+    assert.deepEqual(document.parsing, { pages: 2, total: 6 });
+    const early = await fetch(`${base}/api/documents/${document.id}/export?format=md&mode=source`);
+    assert.equal(early.status, 409);
+    assert.equal((await early.json()).code, 'parsing_incomplete');
+    const explicitPartial = await fetch(`${base}/api/documents/${document.id}/export?format=md&mode=source&allowPartial=true`);
+    assert.equal(explicitPartial.status, 200);
+    mineru.release();
+    await until(() => fetch(`${base}/api/documents/${document.id}`).then(r => r.json()), body => !body.document.parsing);
+    const complete = await fetch(`${base}/api/documents/${document.id}/export?format=md&mode=source`);
+    assert.equal(complete.status, 200);
+    assert.match(await complete.text(), /MinerU text of page 6\./);
+  } finally { mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});

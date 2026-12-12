@@ -116,3 +116,13 @@ test('HTML export writes physical --asset-width from block.widthPt or legacy fal
   assert.match(html, /<section class="table"><img src="data:image\/jpeg;base64,QUJD" alt="" style="--asset-width:206\.6pt"><\/section>/);
   assert.match(html, /<section class="formula"><img src="data:image\/png;base64,QUJD" alt="" style="--asset-width:180pt"><\/section>/);
 });
+
+test('source mode exports original blocks only without translations or untranslated placeholders', () => {
+  const md = exportDocument(record, 'zh-Hans', 'md', 'source');
+  assert.match(md, /We use \$\$a \\leq b \\tag\{5\.6\}\$\$ for any \$a\$\./);
+  assert.doesNotMatch(md, /我们使用|Untranslated source/);
+  const html = exportDocument(record, 'zh-Hans', 'html', 'source');
+  assert.match(html, /<html lang="und">/);
+  assert.match(html, /Open Immersive Translator · Source/);
+  assert.doesNotMatch(html, /class="translation"|我们使用|Untranslated source/);
+});

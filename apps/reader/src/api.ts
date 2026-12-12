@@ -29,6 +29,7 @@ export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export interface DocumentResponse {
   document: ReadingDocument;
   translations?: { targetLanguage: string; units: Record<string, string> };
+  activeJob?: TranslationJob;
 }
 
 export interface Health {
@@ -57,7 +58,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       const error = JSON.parse(body);
       message = typeof error.error === 'string' ? error.error : error.error?.message ?? error.message ?? message;
     } catch { /* Never render a server HTML error as markup. */ }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

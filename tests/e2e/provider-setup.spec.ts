@@ -251,3 +251,35 @@ test('multiple named APIs can be added, switched from the sidebar, and deleted',
     await new Promise<void>(resolve => second.server.close(() => resolve()));
   }
 });
+
+test('changing server host clears unsaved API key and window focus refreshes external service switches', async ({ page }) => {
+  const modelRequests: Array<{ baseUrl?: string; apiKey?: string }> = [];
+  let healthKind: Active = { kind: 'demo', model: 'fixture-only', configured: true };
+  await page.route('**/api/health', route => route.fulfill({ json: { ok: true, version: '0.1.0', provider: healthKind } }));
+  await page.route('**/api/settings/provider/models', async route => {
+    const body = route.request().postDataJSON() as { compatible?: { baseUrl?: string; apiKey?: string } };
+    modelRequests.push({ baseUrl: body.compatible?.baseUrl, apiKey: body.compatible?.apiKey });
+    await route.fulfill({ json: { models: [] } });
+  });
+
+  await page.goto('/');
+  await expect(page.locator('.provider-card')).toContainText('Demo provider');
+
+  // External client switches service -> focusing the reader refreshes the footer without reload.
+  healthKind = { kind: 'microsoft-free', model: '', configured: true };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('.provider-card')).toContainText('Microsoft Translator (free)');
+
+  // Entering an unsaved API key for one host, then switching hosts, clears the key before /models fires.
+  await page.locator('.provider-card').click();
+  await page.getByRole('menuitem', { name: 'Translation settings', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: /OpenAI-compatible API/ }).check();
+  await dialog.getByLabel('Server URL').fill('https://first.example.com/v1');
+  await dialog.getByLabel('API key').fill('sk-secret-first-host');
+  await dialog.getByLabel('Server URL').fill('https://second.example.com/v1');
+  await expect(dialog.getByLabel('API key')).toHaveValue('');
+  await expect.poll(() => modelRequests.some(req => req.baseUrl === 'https://second.example.com/v1')).toBe(true);
+  const secondRequests = modelRequests.filter(req => req.baseUrl === 'https://second.example.com/v1');
+  expect(secondRequests.every(req => !req.apiKey)).toBe(true);
+});
