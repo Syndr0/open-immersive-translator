@@ -1,5 +1,5 @@
 import katex from 'katex';
-import { displayTaggedMath, frontMatterRoles, isTranslatable, repairLatex, parseTable, splitRich, type DocumentBlock } from '@oit/core';
+import { displayTaggedMath, frontMatterRoles, isBlockTranslatable, repairLatex, parseTable, splitRich, type DocumentBlock } from '@oit/core';
 import type { DocumentRecord } from './store.ts';
 
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
@@ -64,8 +64,9 @@ export function exportDocument(record: DocumentRecord, language: string, format:
   const translation = record.translations[language];
   const sourceOnly = mode === 'source';
   const bilingual = mode !== 'translated' && !sourceOnly;
+  const frontMatter = frontMatterRoles(record.document.blocks);
   if (format === 'md') {
-    return `# ${record.document.name}\n\n` + record.document.blocks.map(block => {
+    return `# ${record.document.name}\n\n` + record.document.blocks.map((block, index) => {
       const image = block.asset ? images.get(block.asset) : undefined;
       const render = (source: string) => {
         const text = block.type === 'code' || block.type === 'formula' ? source : displayTaggedMath(source);
@@ -75,12 +76,12 @@ export function exportDocument(record: DocumentRecord, language: string, format:
         : block.type === 'table' ? (image ? `![](${image})` : text)
         : block.type === 'list' ? `${block.marker ?? '-'} ${text}` : text;
       };
-      if (sourceOnly || !isTranslatable(block)) return render(block.text);
+      const role = frontMatter.get(index);
+      if (sourceOnly || !isBlockTranslatable(block, role)) return render(block.text);
       const target = translation?.units[block.id];
       return bilingual ? `${render(block.text)}${target ? `\n\n${render(target)}` : '\n\n[Untranslated source]'}` : target !== undefined ? render(target) : `${render(block.text)}\n\n[Untranslated source]`;
     }).filter(Boolean).join('\n\n');
   }
-  const frontMatter = frontMatterRoles(record.document.blocks);
   const htmlLang = sourceOnly ? 'und' : escapeHtml(language);
   const modeLabel = sourceOnly ? 'Source' : bilingual ? 'Bilingual' : 'Translated';
   return `<!doctype html><html lang="${htmlLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(record.document.name)}</title><style>${STYLE}</style></head><body>${frontMatter.size ? '' : `<p class="note">Open Immersive Translator${sourceOnly ? '' : ` · ${escapeHtml(language)}`} · ${modeLabel}</p>`}${record.document.blocks.map((block, index) => {
@@ -88,7 +89,7 @@ export function exportDocument(record: DocumentRecord, language: string, format:
     const role = frontMatter.get(index);
     const widthPt = block.widthPt ?? (block.asset ? assetWidthsPt.get(block.asset) : undefined);
     let inner: string;
-    if (!isTranslatable(block)) inner = blockHtml(block, block.text, block.asset ? images.get(block.asset) : undefined, widthPt);
+    if (!isBlockTranslatable(block, role)) inner = blockHtml(block, block.text, block.asset ? images.get(block.asset) : undefined, widthPt);
     else if (sourceOnly) inner = `<div class="source">${blockHtml(block, block.text)}</div>`;
     else if (block.type === 'table' && target !== undefined) inner = bilingual ? tableHtml(block.text, target) : tableHtml(target);
     else if (bilingual && target?.trim() === block.text.trim()) inner = `<div class="source">${blockHtml(block, block.text)}</div>`;

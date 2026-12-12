@@ -19,7 +19,7 @@ import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { documentOutline, exportFilename, frontMatterRoles, isTranslatable, plainHeadingText, type OutlineNode } from '@oit/core/document';
+import { documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, plainHeadingText, translatableBlocks, type OutlineNode } from '@oit/core/document';
 
 interface DesktopReaderBridge {
   exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
@@ -36,7 +36,7 @@ const LIBRARY_ORDER_KEY = 'oit.library-order.v1';
 const TARGET_KEY = 'oit.target-language.v1';
 const DOCUMENT_TARGETS_KEY = 'oit.document-targets.v1';
 const DEFAULT_SIDEBAR_WIDTH = 275;
-const MIN_SIDEBAR_WIDTH = 220;
+const MIN_SIDEBAR_WIDTH = 260;
 const MAX_SIDEBAR_WIDTH = 440;
 
 const clampSidebarWidth = (width: number) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
@@ -137,7 +137,7 @@ function ReaderApp() {
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const [dragDocId, setDragDocId] = useState<string | null>(null);
-  const [dragOverDocId, setDragOverDocId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
@@ -465,7 +465,7 @@ function ReaderApp() {
     stopRequested.current = false;
     const { generation, signal } = beginAction();
     setError('');
-    setJob({ id: '', status: 'queued', completed: 0, total: currentDocument.blocks.filter(isTranslatable).length });
+    setJob({ id: '', status: 'queued', completed: 0, total: translatableBlocks(currentDocument.blocks).length });
     try {
       const started = await request<{ jobId: string }>(`/api/documents/${encodeURIComponent(currentDocument.id)}/translate`, jsonOptions({ targetLanguage: currentTarget, sourceLanguage: 'auto' }, signal));
       if (generation !== epoch.current) {
@@ -770,15 +770,17 @@ function ReaderApp() {
     jumpCleanup.current = cancel;
   }
 
-  function reorderLibrary(sourceId: string, targetId: string) {
+  function reorderLibrary(sourceId: string, targetId: string, position: 'before' | 'after') {
     if (sourceId === targetId) return;
     setLibrary((previous) => {
       const from = previous.findIndex((item) => item.id === sourceId);
-      const to = previous.findIndex((item) => item.id === targetId);
-      if (from < 0 || to < 0) return previous;
+      const targetIndex = previous.findIndex((item) => item.id === targetId);
+      if (from < 0 || targetIndex < 0) return previous;
       const next = [...previous];
       const [moved] = next.splice(from, 1);
-      next.splice(to, 0, moved!);
+      const adjustedTarget = from < targetIndex ? targetIndex - 1 : targetIndex;
+      const insertAt = position === 'after' ? adjustedTarget + 1 : adjustedTarget;
+      next.splice(insertAt, 0, moved!);
       writeLibraryOrder(next.map((item) => item.id));
       return next;
     });
@@ -808,8 +810,8 @@ function ReaderApp() {
   const hasDesktopPdf = Boolean(desktopReader());
 
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
-  const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
-  const totalCount = document?.blocks.filter(isTranslatable).length ?? 0;
+  const translatedCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index)) && Object.hasOwn(units, block.id)).length ?? 0;
+  const totalCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index))).length ?? 0;
   const running = isRunning(job);
   // Once every block is translated there is nothing left for the button to do.
   const complete = !!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount;
@@ -925,7 +927,7 @@ function ReaderApp() {
               const isSelected = document?.id === item.id;
               const isSearchActive = searchOpen && activeSearchItem?.id === item.id;
               const isDragging = dragDocId === item.id;
-              const isDragOver = dragOverDocId === item.id && dragDocId !== null && dragDocId !== item.id;
+              const dropPosition = dragOver?.id === item.id && dragDocId !== null && dragDocId !== item.id ? dragOver.position : null;
               return (
                 <li
                   key={item.id}
@@ -933,7 +935,7 @@ function ReaderApp() {
                   data-doc-id={item.id}
                   data-search-active={isSearchActive ? 'true' : undefined}
                   draggable={!trimmedQuery}
-                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${isDragOver ? ' drag-over' : ''}`}
+                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${dropPosition ? ` drag-over-${dropPosition}` : ''}`}
                   onPointerMove={() => { if (searchOpen && searchActiveId !== item.id) setSearchActiveId(item.id); }}
                   onDragStart={(event) => {
                     if (trimmedQuery) { event.preventDefault(); return; }
@@ -945,16 +947,20 @@ function ReaderApp() {
                     if (!dragDocId || dragDocId === item.id) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
-                    if (dragOverDocId !== item.id) setDragOverDocId(item.id);
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    if (dragOver?.id !== item.id || dragOver.position !== position) setDragOver({ id: item.id, position });
                   }}
                   onDrop={(event) => {
                     if (!dragDocId) return;
                     event.preventDefault();
-                    reorderLibrary(dragDocId, item.id);
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' = dragOver?.id === item.id ? dragOver.position : (event.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
+                    reorderLibrary(dragDocId, item.id, position);
                     setDragDocId(null);
-                    setDragOverDocId(null);
+                    setDragOver(null);
                   }}
-                  onDragEnd={() => { setDragDocId(null); setDragOverDocId(null); }}
+                  onDragEnd={() => { setDragDocId(null); setDragOver(null); }}
                 >
                   <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={isSelected ? 'true' : undefined}>
                     <strong>{item.name}</strong>
