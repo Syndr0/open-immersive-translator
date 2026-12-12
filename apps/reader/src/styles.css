@@ -169,14 +169,15 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .library-item.is-dragging { opacity: .35; }
 .library-item.drag-over-before::before,
 .library-item.drag-over-after::after {
+  --drop-line: light-dark(rgba(0, 0, 0, .35), rgba(255, 255, 255, .38));
   content: "";
   position: absolute;
-  right: 10px;
-  left: 10px;
+  right: 8px;
+  left: 8px;
   z-index: 2;
-  height: 2.5px;
+  height: 2px;
   border-radius: 9999px;
-  background: light-dark(rgba(0, 0, 0, .35), rgba(255, 255, 255, .38));
+  background: linear-gradient(90deg, transparent 0%, var(--drop-line) 14%, var(--drop-line) 86%, transparent 100%);
   pointer-events: none;
 }
 .library-item.drag-over-before::before { top: -3px; }
