@@ -10,6 +10,24 @@ export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) =>
 export type ExportMode = 'bilingual' | 'translated' | 'source';
 export type ExportFormat = 'pdf' | 'html' | 'md';
 export type FrontMatterRole = 'title' | 'authors' | 'abstract';
+export interface OutlineNode {
+  id: string;
+  text: string;
+  depth: number;
+  children: OutlineNode[];
+}
+
+/** Strips inline Markdown emphasis/code/links from a heading for clean TOC display and pattern checks. */
+export function plainHeadingText(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\\([\\*_`[\]])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const EXPORT_LANGUAGE_TAGS: Record<string, string> = {
   'zh-hans': 'zh-CN',
@@ -73,6 +91,158 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
   }
   if (abstractIsHeading) roles.set(abstractIndex, 'abstract');
   return roles;
+}
+
+const OUTLINE_MULTI_DECIMAL = /^(\d{1,2}(?:\.\d{1,2})+)(?:\.\s+\S|[)）、．]\s*\S|\s+\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
+const OUTLINE_MULTI_APPENDIX = /^(?:Appendix\s+)?([A-Z](?:\.\d{1,2})+)(?:\.\s+\S|[)）、．]\s*\S|\s+\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
+const OUTLINE_PUNCTUATED_DECIMAL = /^(\d{1,2})(?:\.\s+\S|[)）、．]\s*\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
+const OUTLINE_SPACED_DECIMAL = /^(\d{1,2})\s+[\p{L}\p{N}]/u;
+const OUTLINE_ROMAN = /^(?:XII|XI|IX|X|VIII|VII|VI|IV|V|III|II|I)\.\s+\S/;
+const OUTLINE_MULTI_CHAR_ROMAN = /^(?:XII|XI|IX|VIII|VII|VI|IV|III|II)\.\s+\S/;
+const OUTLINE_LETTER = /^([A-Z])(?:\.\s+\S|[、．]\s*\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
+const OUTLINE_APPENDIX = /^Appendix(?:\s+[A-Z0-9]+)?(?:\b|[.:\s]|$)/i;
+const OUTLINE_CHAPTER = /^(?:Chapter|Part)\s+(?:\d+|[IVX]+)\b/i;
+const OUTLINE_CJK_CHAPTER = /^(?:第[一二三四五六七八九十百零\d]+[章部篇]|[一二三四五六七八九十百]+[、．.]\s*\S)/;
+const OUTLINE_CJK_SECTION = /^(?:第[一二三四五六七八九十百零\d]+[节節]|[（(][一二三四五六七八九十百]+[）)]\s*\S)/;
+const OUTLINE_THEOREM = /^(?:Theorem|Lemma|Proposition|Corollary|Definition|Algorithm|Assumption|Example|Remark|Claim|Fact|Proof)\b/i;
+const OUTLINE_NAMED_MAJOR = /^(?:Abstract|Introduction|Related Work|Background|Overview|Preliminaries|Problem Formulation|Methodology|Method|Methods|Approach|Architecture|Model|Experiments?|Evaluation|Results?|Analysis|Ablation(?: Stud(?:y|ies))?|Discussion|Limitations?|Broader Impacts?|Societal Impacts?|Ethics(?: Statement)?|Impact Statement|Future Work|Conclusions?|Summary|Acknowledge?ments?|Author Contributions?|References|Bibliography|Appendi(?:x|ces)|Supplementary(?: Material)?|摘要|引言|绪论|背景|相关工作|方法|模型|实验|结果|分析|讨论|局限性|结论|总结|致谢|参考文献|附录|补充材料)[.:\s]*$/i;
+
+type HeadingMatch =
+  | { kind: 'multi-decimal' | 'multi-appendix'; depth: number }
+  | { kind: 'punctuated-decimal' | 'spaced-decimal' | 'roman' | 'letter' | 'appendix' | 'chapter' | 'cjk-chapter' | 'cjk-section' };
+
+function matchHeadingNumbering(text: string, usesRoman: boolean): HeadingMatch | null {
+  const multiDecimal = OUTLINE_MULTI_DECIMAL.exec(text);
+  if (multiDecimal) return { kind: 'multi-decimal', depth: Math.min(3, multiDecimal[1]!.split('.').length - 1) };
+  const multiAppendix = OUTLINE_MULTI_APPENDIX.exec(text);
+  if (multiAppendix) return { kind: 'multi-appendix', depth: Math.min(3, multiAppendix[1]!.split('.').length - 1) };
+  if (usesRoman && OUTLINE_ROMAN.test(text)) return { kind: 'roman' };
+  if (OUTLINE_APPENDIX.test(text)) return { kind: 'appendix' };
+  if (OUTLINE_CHAPTER.test(text)) return { kind: 'chapter' };
+  if (OUTLINE_CJK_CHAPTER.test(text)) return { kind: 'cjk-chapter' };
+  if (OUTLINE_CJK_SECTION.test(text)) return { kind: 'cjk-section' };
+  if (OUTLINE_PUNCTUATED_DECIMAL.test(text)) return { kind: 'punctuated-decimal' };
+  if (OUTLINE_LETTER.test(text)) return { kind: 'letter' };
+  if (OUTLINE_SPACED_DECIMAL.test(text)) return { kind: 'spaced-decimal' };
+  return null;
+}
+
+/**
+ * Builds a hierarchical table of contents from a document's headings.
+ * Combines parser/Markdown heading levels with section numbering (1., 2.4., 3.1.1., A.1,
+ * Roman numerals, Chinese chapters) so PDFs whose layout parser emits flat heading levels
+ * still group subsections cleanly under their major chapters.
+ */
+export function documentOutline(
+  blocks: ReadonlyArray<Pick<DocumentBlock, 'id' | 'type' | 'text' | 'level' | 'page'>>,
+  frontMatter: ReadonlyMap<number, FrontMatterRole> = frontMatterRoles(blocks),
+): OutlineNode[] {
+  const headings = blocks.flatMap((block, blockIndex) => {
+    if (block.type !== 'heading') return [];
+    const text = plainHeadingText(block.text);
+    if (!text) return [];
+    return [{
+      id: block.id,
+      text,
+      rawLevel: block.level ?? 2,
+      isTitle: frontMatter.get(blockIndex) === 'title',
+      isAbstract: frontMatter.get(blockIndex) === 'abstract',
+    }];
+  });
+  if (!headings.length) return [];
+
+  const usesRoman = headings.some((heading) => !heading.isTitle && OUTLINE_MULTI_CHAR_ROMAN.test(heading.text));
+  const matches = headings.map((heading) => heading.isTitle ? null : matchHeadingNumbering(heading.text, usesRoman));
+  const confidentCount = matches.filter((match) => match !== null && match.kind !== 'spaced-decimal' && match.kind !== 'letter').length;
+  const spacedCount = matches.filter((match) => match?.kind === 'spaced-decimal').length;
+  const hasMultiLevel = matches.some((match) => match?.kind === 'multi-decimal' || match?.kind === 'multi-appendix' || match?.kind === 'cjk-section');
+  const hasNumberedOutline = confidentCount >= 2 || hasMultiLevel || (confidentCount + spacedCount >= 2 && spacedCount >= 1);
+
+  const numberedDepth = (match: HeadingMatch | null): number | null => {
+    if (!match || !hasNumberedOutline) return null;
+    switch (match.kind) {
+      case 'multi-decimal':
+      case 'multi-appendix':
+        return match.depth;
+      case 'roman':
+      case 'appendix':
+      case 'chapter':
+      case 'cjk-chapter':
+        return 0;
+      case 'cjk-section':
+        return 1;
+      case 'letter':
+        return usesRoman ? 1 : 0;
+      case 'punctuated-decimal':
+        return usesRoman ? 2 : 0;
+      case 'spaced-decimal':
+        return usesRoman ? null : 0;
+    }
+  };
+
+  let depths: Array<{ depth: number; standalone: boolean }>;
+  if (hasNumberedOutline) {
+    const explicit = matches.map(numberedDepth);
+    const explicitValues = explicit.filter((value): value is number => value !== null);
+    const minExplicit = explicitValues.length ? Math.min(...explicitValues) : 0;
+    const normalizedExplicit = explicit.map((value) => value === null ? null : Math.max(0, value - minExplicit));
+    const topSectionLevels = headings.filter((_heading, index) => normalizedExplicit[index] === 0).map((heading) => heading.rawLevel);
+    const baseSectionLevel = topSectionLevels.length ? Math.min(...topSectionLevels) : Math.min(...headings.filter((heading) => !heading.isTitle).map((heading) => heading.rawLevel), 2);
+    const firstNumberedIndex = normalizedExplicit.findIndex((value) => value !== null);
+
+    let lastSectionDepth = 0;
+    depths = headings.map((heading, index) => {
+      if (heading.isTitle) return { depth: 0, standalone: true };
+      const numbered = normalizedExplicit[index];
+      if (numbered !== null) {
+        lastSectionDepth = numbered;
+        return { depth: numbered, standalone: false };
+      }
+      if (heading.isAbstract || OUTLINE_NAMED_MAJOR.test(heading.text)) {
+        lastSectionDepth = 0;
+        return { depth: 0, standalone: false };
+      }
+      if (index === 0 && firstNumberedIndex > 0 && heading.rawLevel < baseSectionLevel) {
+        return { depth: 0, standalone: true };
+      }
+      if (OUTLINE_THEOREM.test(heading.text)) {
+        return { depth: Math.min(3, lastSectionDepth + 1), standalone: false };
+      }
+      if (heading.rawLevel > baseSectionLevel) {
+        const relative = Math.min(3, Math.max(1, heading.rawLevel - baseSectionLevel));
+        return { depth: relative, standalone: false };
+      }
+      lastSectionDepth = 0;
+      return { depth: 0, standalone: false };
+    });
+  } else {
+    const nonTitles = headings.filter((heading) => !heading.isTitle);
+    const minLevel = nonTitles.length ? Math.min(...nonTitles.map((heading) => heading.rawLevel)) : headings[0]!.rawLevel;
+    depths = headings.map((heading) => {
+      if (heading.isTitle) return { depth: 0, standalone: true };
+      return { depth: Math.min(3, Math.max(0, heading.rawLevel - minLevel)), standalone: false };
+    });
+  }
+
+  const roots: OutlineNode[] = [];
+  const stack: Array<{ node: OutlineNode; targetDepth: number; standalone: boolean }> = [];
+  for (let i = 0; i < headings.length; i++) {
+    const heading = headings[i]!;
+    const { depth: targetDepth, standalone } = depths[i]!;
+    while (stack.length > 0 && (stack.at(-1)!.standalone || stack.at(-1)!.targetDepth >= targetDepth)) {
+      stack.pop();
+    }
+    const node: OutlineNode = {
+      id: heading.id,
+      text: heading.text,
+      depth: Math.min(3, stack.length),
+      children: [],
+    };
+    if (stack.length === 0) roots.push(node);
+    else stack.at(-1)!.node.children.push(node);
+    stack.push({ node, targetDepth, standalone });
+  }
+  return roots;
 }
 
 const CELL_SEPARATOR = /(?<!\\)\|/;
