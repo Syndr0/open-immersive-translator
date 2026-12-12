@@ -1036,22 +1036,22 @@ function ReaderApp() {
                   </Menu>
                   <button className="icon-button" disabled={running || exporting} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => void exportPdf()}><Printer size={17} /></button>
                   {globalThis.document.fullscreenEnabled && <button className="icon-button" aria-label={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} title={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>}
-                  {running
-                    ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                    : !complete && (
-                      <>
-                        <label className="toolbar-target">
-                          <span>{t('translateTo')}</span>
-                          <select value={target} disabled={!!busy || running} aria-label={t('targetLanguage')} onChange={(event) => changeTarget(event.target.value)}>
-                            {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
-                            {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                          </select>
-                        </label>
-                        <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>
-                      </>
-                    )}
                 </div>
               </div>
+              {(running || !complete) && (
+                <div className="translation-bar">
+                  <label className="toolbar-target">
+                    <span>{t('translateTo')}</span>
+                    <select value={target} disabled={!!busy || running} aria-label={t('targetLanguage')} onChange={(event) => changeTarget(event.target.value)}>
+                      {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
+                      {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                    </select>
+                  </label>
+                  {running
+                    ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
+                    : <button className="button primary" onClick={() => void translate()} disabled={offline || !health?.provider.configured || totalCount === 0}>{translatedCount > 0 ? t('translateAgain') : t('translateDocument')}</button>}
+                </div>
+              )}
               {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.completed ?? 0} / {job?.total ?? totalCount}</span></div>}
               <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>
                 {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source`} /></div>}
