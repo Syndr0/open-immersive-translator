@@ -648,10 +648,6 @@ function ReaderApp() {
   }, [searchOpen, searchMounted]);
 
   useEffect(() => {
-    if (library.length === 0 && searchOpen) closeSearch();
-  }, [library.length, searchOpen, closeSearch]);
-
-  useEffect(() => {
     if (!searchOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
@@ -921,20 +917,16 @@ function ReaderApp() {
           <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
         </div>
         <div className="library-heading">
-          {document ? (
-            <Segmented
-              className="sidebar-segmented"
-              label={t('sidebarView')}
-              value={sidebarTab}
-              onChange={changeSidebarTab}
-              options={[['library', t('library')], ['outline', t('outline')]]}
-            />
-          ) : <span>{t('library')}</span>}
+          <Segmented
+            className="sidebar-segmented"
+            label={t('sidebarView')}
+            value={sidebarTab}
+            onChange={changeSidebarTab}
+            options={[['library', t('library')], ['outline', t('outline')]]}
+          />
           {sidebarTab === 'library' ? (
             <div className="sidebar-heading-actions">
-              {library.length > 0 && (
-                <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
-              )}
+              <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
               <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
             </div>
           ) : collapsibleOutlineIds.length > 0 && (

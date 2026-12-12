@@ -141,9 +141,13 @@ test('library lists server documents and deletes the open one after confirmation
   await item.getByRole('button', { name: 'Delete to-delete.md', exact: true }).click();
   await expect(item).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Drop a document here' })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Sidebar view', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Search documents', exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.has('document')).toBe(false);
   await page.reload();
   await expect(page.locator('.library-item', { hasText: 'to-delete.md' })).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Sidebar view', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Search documents', exact: true })).toBeVisible();
 });
 
 test('papers render math with KaTeX and leave tables untranslated', async ({ page }) => {
