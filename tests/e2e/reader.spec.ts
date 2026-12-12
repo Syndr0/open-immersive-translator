@@ -593,35 +593,36 @@ test('source mode exports original-only files before translation, navigation pre
   await expect(page.locator('.sidebar.is-open')).toHaveCount(0);
 });
 
-test('new document button opens a medium-sized dropzone modal for importing documents', async ({ page }) => {
+test('new document button opens file picker directly and dropping files onto the sidebar batch-imports them', async ({ page }) => {
   await page.goto('/');
   const addButton = page.getByRole('button', { name: 'New document', exact: true });
-  await addButton.click();
-
-  const dialog = page.getByRole('dialog', { name: 'Drop a document here', exact: true });
-  await expect(dialog).toBeVisible();
-  const box = (await dialog.boundingBox())!;
-  expect(box.width).toBeGreaterThanOrEqual(420);
-  expect(box.width).toBeLessThanOrEqual(520);
-  expect(box.height).toBeGreaterThanOrEqual(260);
-  expect(box.height).toBeLessThanOrEqual(380);
-
-  // Escape closes the modal and returns focus to the + button.
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await expect(addButton).toBeFocused();
-
-  // Choosing a file through the modal button imports it and closes the modal.
-  await addButton.click();
-  await expect(dialog).toBeVisible();
   const chooserPromise = page.waitForEvent('filechooser');
-  await dialog.getByRole('button', { name: 'Choose a document', exact: true }).click();
+  await addButton.click();
   const chooser = await chooserPromise;
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await chooser.setFiles({
-    name: 'modal-import.md',
+    name: 'active-doc.md',
     mimeType: 'text/markdown',
-    buffer: Buffer.from('# Imported from modal\n\nBody text.\n'),
+    buffer: Buffer.from('# Active Document\n\nCurrently reading.\n'),
   });
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'modal-import.md', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'active-doc.md', level: 1 })).toBeVisible();
+
+  // Dragging multiple files directly onto the sidebar shows the drop overlay and batch-adds them without leaving the current document.
+  const dataTransfer = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(['# Batch One\n\nFirst body.\n'], 'batch-one.md', { type: 'text/markdown' }));
+    dt.items.add(new File(['# Batch Two\n\nSecond body.\n'], 'batch-two.md', { type: 'text/markdown' }));
+    return dt;
+  });
+  const sidebar = page.locator('.sidebar');
+  await sidebar.dispatchEvent('dragenter', { dataTransfer });
+  await sidebar.dispatchEvent('dragover', { dataTransfer });
+  await expect(page.locator('.sidebar-drop-overlay')).toBeVisible();
+  await sidebar.dispatchEvent('drop', { dataTransfer });
+  await expect(page.locator('.sidebar-drop-overlay')).toHaveCount(0);
+
+  await expect(page.locator('.library-item', { hasText: 'batch-one.md' })).toBeVisible();
+  await expect(page.locator('.library-item', { hasText: 'batch-two.md' })).toBeVisible();
+  // Currently open document remains uninterrupted.
+  await expect(page.getByRole('heading', { name: 'active-doc.md', level: 1 })).toBeVisible();
 });
