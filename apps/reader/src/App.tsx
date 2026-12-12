@@ -136,8 +136,8 @@ function ReaderApp() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
-  const [dragDocId, setDragDocId] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
+  const [libraryDrag, setLibraryDrag] = useState<{ id: string; fromIndex: number; insertIndex: number } | null>(null);
+  const suppressLibraryClick = useRef(false);
   const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
@@ -778,20 +778,81 @@ function ReaderApp() {
     jumpCleanup.current = cancel;
   }
 
-  function reorderLibrary(sourceId: string, targetId: string, position: 'before' | 'after') {
-    if (sourceId === targetId) return;
+  function moveLibraryItem(fromIndex: number, insertIndex: number) {
+    if (insertIndex === fromIndex || insertIndex === fromIndex + 1) return;
     setLibrary((previous) => {
-      const from = previous.findIndex((item) => item.id === sourceId);
-      const targetIndex = previous.findIndex((item) => item.id === targetId);
-      if (from < 0 || targetIndex < 0) return previous;
+      if (fromIndex < 0 || fromIndex >= previous.length) return previous;
       const next = [...previous];
-      const [moved] = next.splice(from, 1);
-      const adjustedTarget = from < targetIndex ? targetIndex - 1 : targetIndex;
-      const insertAt = position === 'after' ? adjustedTarget + 1 : adjustedTarget;
-      next.splice(insertAt, 0, moved!);
+      const [moved] = next.splice(fromIndex, 1);
+      const targetIndex = fromIndex < insertIndex ? insertIndex - 1 : insertIndex;
+      next.splice(Math.max(0, Math.min(next.length, targetIndex)), 0, moved!);
       writeLibraryOrder(next.map((item) => item.id));
       return next;
     });
+  }
+
+  function startLibraryDrag(event: React.PointerEvent<HTMLLIElement>, id: string, fromIndex: number) {
+    if (event.button !== 0 || trimmedQuery) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.library-delete')) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    let latestInsert = fromIndex;
+
+    const computeInsertIndex = (clientY: number) => {
+      const list = libraryList.current;
+      if (!list) return fromIndex;
+      const rect = list.getBoundingClientRect();
+      if (clientY < rect.top + 32) list.scrollTop = Math.max(0, list.scrollTop - 10);
+      else if (clientY > rect.bottom - 32) list.scrollTop += 10;
+      const rows = [...list.querySelectorAll<HTMLElement>('.library-item')];
+      for (let i = 0; i < rows.length; i++) {
+        const rowRect = rows[i]!.getBoundingClientRect();
+        if (clientY < rowRect.top + rowRect.height / 2) return i;
+      }
+      return rows.length;
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 6) return;
+        active = true;
+      }
+      moveEvent.preventDefault();
+      latestInsert = computeInsertIndex(moveEvent.clientY);
+      setLibraryDrag({ id, fromIndex, insertIndex: latestInsert });
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!active) return;
+      suppressLibraryClick.current = true;
+      window.setTimeout(() => { suppressLibraryClick.current = false; }, 0);
+      setLibraryDrag(null);
+      moveLibraryItem(fromIndex, latestInsert);
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (active) setLibraryDrag(null);
+    };
+
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === 'Escape') onCancel();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
   }
 
   function startSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
@@ -831,7 +892,7 @@ function ReaderApp() {
 
   return (
     <div
-      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}`}
+      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}${libraryDrag ? ' library-dragging' : ''}`}
       style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
     >
       <input ref={fileInput} className="visually-hidden" tabIndex={-1} type="file" accept=".pdf,.txt,.md,.markdown,.html,.htm,.docx" aria-label={t('importDocument')} onChange={(event) => void upload(event.target.files?.[0])} />
@@ -931,46 +992,29 @@ function ReaderApp() {
           <ul ref={libraryList} className="library-list">
             {visibleLibrary.length === 0 && trimmedQuery ? (
               <li className="sidebar-empty">{t('noMatchingDocuments')}</li>
-            ) : visibleLibrary.map((item) => {
+            ) : visibleLibrary.map((item, index) => {
               const isSelected = document?.id === item.id;
               const isSearchActive = searchOpen && activeSearchItem?.id === item.id;
-              const isDragging = dragDocId === item.id;
-              const dropPosition = dragOver?.id === item.id && dragDocId !== null && dragDocId !== item.id ? dragOver.position : null;
+              const isDragging = libraryDrag?.id === item.id;
+              const showDropLine = libraryDrag !== null && libraryDrag.insertIndex !== libraryDrag.fromIndex && libraryDrag.insertIndex !== libraryDrag.fromIndex + 1;
+              const dropBefore = showDropLine && libraryDrag.insertIndex === index;
+              const dropAfter = showDropLine && libraryDrag.insertIndex === visibleLibrary.length && index === visibleLibrary.length - 1;
               return (
                 <li
                   key={item.id}
                   id={searchOpen ? `library-option-${item.id}` : undefined}
                   data-doc-id={item.id}
                   data-search-active={isSearchActive ? 'true' : undefined}
-                  draggable={!trimmedQuery}
-                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${dropPosition ? ` drag-over-${dropPosition}` : ''}`}
+                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${dropBefore ? ' drag-over-before' : ''}${dropAfter ? ' drag-over-after' : ''}`}
                   onPointerMove={() => { if (searchOpen && searchActiveId !== item.id) setSearchActiveId(item.id); }}
-                  onDragStart={(event) => {
-                    if (trimmedQuery) { event.preventDefault(); return; }
-                    setDragDocId(item.id);
-                    event.dataTransfer.effectAllowed = 'move';
-                    event.dataTransfer.setData('text/plain', item.id);
-                  }}
-                  onDragOver={(event) => {
-                    if (!dragDocId || dragDocId === item.id) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = 'move';
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                    if (dragOver?.id !== item.id || dragOver.position !== position) setDragOver({ id: item.id, position });
-                  }}
-                  onDrop={(event) => {
-                    if (!dragDocId) return;
-                    event.preventDefault();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    const position: 'before' | 'after' = dragOver?.id === item.id ? dragOver.position : (event.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
-                    reorderLibrary(dragDocId, item.id, position);
-                    setDragDocId(null);
-                    setDragOver(null);
-                  }}
-                  onDragEnd={() => { setDragDocId(null); setDragOver(null); }}
+                  onPointerDown={(event) => startLibraryDrag(event, item.id, index)}
                 >
-                  <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={isSelected ? 'true' : undefined}>
+                  <button
+                    className="library-open"
+                    onClick={() => { if (!suppressLibraryClick.current) void selectDocument(item.id); }}
+                    disabled={busy === 'upload'}
+                    aria-current={isSelected ? 'true' : undefined}
+                  >
                     <strong>{item.name}</strong>
                     <small>{item.format.toUpperCase()}</small>
                   </button>
