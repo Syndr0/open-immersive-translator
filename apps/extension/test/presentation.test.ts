@@ -150,6 +150,31 @@ test('syncSiblingSpacing tightens top margin when a former :last-child gains bot
   assert.equal(element.style.marginBottom, '0px'); // preserves original card bottom edge
 });
 
+test('slotted web-component hosts keep sibling translations in the same named slot and omit slot when placed inside', () => {
+  const document = documentFor(`
+    <shreddit-post>
+      <a id="feed-title" slot="title" href="/r/n8n/comments/1" style="display:block;font-size:18px;margin:0 0 8px">Self-hosted Notion AI</a>
+      <h1 id="detail-title" slot="title" style="font-size:24px;margin:0 0 16px">Self-hosted Notion AI</h1>
+      <li id="slotted-li" slot="items" style="margin:0 0 8px">Slotted list item</li>
+    </shreddit-post>
+  `);
+  const feed = createTranslationPresentation(document.querySelector('#feed-title')!, 'Self-hosted Notion AI'.length);
+  assert.equal(feed.placement, 'after');
+  assert.equal(feed.element.getAttribute('slot'), 'title');
+  assert.equal(feed.element.style.marginTop, '-5px');
+  assert.equal(feed.element.style.marginBottom, '8px');
+
+  const detail = createTranslationPresentation(document.querySelector('#detail-title')!, 'Self-hosted Notion AI'.length);
+  assert.equal(detail.placement, 'after');
+  assert.equal(detail.element.getAttribute('slot'), 'title');
+  assert.equal(detail.element.style.marginTop, '-12px');
+  assert.equal(detail.element.style.marginBottom, '16px');
+
+  const inside = createTranslationPresentation(document.querySelector('#slotted-li')!, 'Slotted list item'.length);
+  assert.equal(inside.placement, 'append');
+  assert.equal(inside.element.hasAttribute('slot'), false);
+});
+
 test('presentation signatures exclude dimensions and position changed by inserted translations', () => {
   const document = documentFor('<p style="width:200px;height:20px;position:relative;left:0px;font-size:16px">Stable source.</p>');
   const host = document.querySelector('p') as HTMLElement;

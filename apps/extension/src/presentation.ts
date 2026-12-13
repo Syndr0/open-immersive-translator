@@ -38,13 +38,34 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function formatPx(value: number): string {
+  return `${Math.round(value * 100) / 100}px`;
+}
+
 function hasVisibleBackground(style: CSSStyleDeclaration): boolean {
   const background = style.backgroundColor;
   return !!background && background !== 'transparent' && !/^rgba?\([^)]*[,/]\s*0(?:\.0+)?\s*\)$/.test(background);
 }
 
-function parentFlow(host: Element): ParentFlow {
-  const parent = host.parentElement;
+/**
+ * Walk the flattened tree to find the element that actually formats `host`,
+ * stepping through Shadow DOM `<slot>` projection and `display: contents` wrappers.
+ */
+function layoutParent(host: Element): Element | null {
+  let current: Element | null = host;
+  while (current) {
+    const next: Element | null = current.assignedSlot ?? current.parentElement;
+    if (!next) return null;
+    if (next.tagName === 'SLOT' || computed(next)?.display === 'contents') {
+      current = next;
+      continue;
+    }
+    return next;
+  }
+  return null;
+}
+
+function parentFlow(host: Element, parent: Element | null): ParentFlow {
   const style = parent ? computed(parent) : undefined;
   if (!style) return { kind: 'block' };
   const display = style.display;
@@ -70,9 +91,9 @@ function parentFlow(host: Element): ParentFlow {
   return { kind: 'block' };
 }
 
-function pairingGap(host: Element, style: CSSStyleDeclaration | undefined, existingGap: number): number {
+function pairingGap(host: Element, style: CSSStyleDeclaration | undefined, existingGap: number, parent?: Element | null): number {
   const fontSize = pxValue(style?.fontSize) ?? 16;
-  const isHeading = /^H[1-6]$/.test(host.tagName);
+  const isHeading = /^H[1-6]$/.test(host.tagName) || /^H[1-6]$/.test(parent?.tagName ?? '');
   // Keep each source/translation pair visually tighter than the surrounding block rhythm.
   const base = isHeading
     ? clamp(Math.round(fontSize * 0.16), 3, 7)
@@ -84,12 +105,12 @@ function pairingGap(host: Element, style: CSSStyleDeclaration | undefined, exist
   return base;
 }
 
-function siblingBlockMarginTop(host: Element, style: CSSStyleDeclaration, flow: ParentFlow, hasBackground: boolean): string {
+function siblingBlockMarginTop(host: Element, style: CSSStyleDeclaration, flow: ParentFlow, hasBackground: boolean, parent: Element | null): string {
   if (style.writingMode && style.writingMode !== 'horizontal-tb') return style.marginTop;
   if (style.position === 'absolute' || style.position === 'fixed' || (style.float && style.float !== 'none')) return style.marginTop;
   if (flow.kind === 'horizontal-flex' || flow.kind === 'multi-grid' || flow.kind === 'other') return style.marginTop;
   const hostMarginBottom = style.marginBottom ? pxValue(style.marginBottom) : 0;
-  if (hostMarginBottom === undefined) return `${pairingGap(host, style, 0)}px`;
+  if (hostMarginBottom === undefined) return formatPx(pairingGap(host, style, 0, parent));
   if (hostMarginBottom < 0) return '0px';
   const rowGap = flow.kind === 'vertical-flex' || flow.kind === 'vertical-grid' ? flow.rowGap : 0;
   const existingGap = hostMarginBottom + rowGap;
@@ -97,9 +118,9 @@ function siblingBlockMarginTop(host: Element, style: CSSStyleDeclaration, flow: 
     if (hasBackground) return '0px';
     if ((pxValue(style.paddingBottom) ?? 0) > 0 && (pxValue(style.borderBottomWidth) ?? 0) === 0) return '0px';
   }
-  const gap = pairingGap(host, style, existingGap);
-  if (flow.kind === 'block') return `${hostMarginBottom > gap ? gap - hostMarginBottom : gap}px`;
-  return `${gap - existingGap}px`;
+  const gap = pairingGap(host, style, existingGap, parent);
+  if (flow.kind === 'block') return formatPx(hostMarginBottom > gap ? gap - hostMarginBottom : gap);
+  return formatPx(gap - existingGap);
 }
 
 /** Also used for inline templates whose original ancestor selectors no longer match. */
@@ -135,7 +156,8 @@ export function createTranslationPresentation(host: Element, textLength = 0, opt
   // These containers need the translation in their existing table/list context.
   const placement: 'append' | 'after' = APPEND_TAGS.has(host.tagName) ? 'append' : 'after';
   const inside = placement === 'append' || options.inside === true;
-  const flow = parentFlow(host);
+  const parent = layoutParent(host);
+  const flow = parentFlow(host, parent);
   const hostIsHorizontalFlex = (display === 'flex' || display === 'inline-flex') && !(style?.flexDirection || 'row').startsWith('column');
   const blockifiedInlineTag = flow.kind === 'horizontal-flex' && INLINE_TAGS.has(host.tagName);
   const horizontalNavItem = placement === 'append' && !options.inside && host.tagName === 'LI'
@@ -148,6 +170,9 @@ export function createTranslationPresentation(host: Element, textLength = 0, opt
   );
   const element = host.ownerDocument.createElement(inline ? 'span' : 'div');
   element.setAttribute('data-oit-layout', inline ? 'inline' : 'block');
+  // Keep sibling translations inside the same Shadow DOM named slot as their source (e.g. Reddit shreddit-post titles).
+  const slot = !inside ? host.getAttribute('slot') : null;
+  if (slot) element.setAttribute('slot', slot);
   if (/^H[1-6]$/.test(host.tagName)) {
     element.setAttribute('role', 'heading');
     element.setAttribute('aria-level', host.tagName.slice(1));
@@ -159,7 +184,7 @@ export function createTranslationPresentation(host: Element, textLength = 0, opt
       const rtl = style.direction === 'rtl';
       const startProp = rtl ? 'margin-right' : 'margin-left';
       const endProp = rtl ? 'margin-left' : 'margin-right';
-      const firstOfSplitBar = flow.kind === 'horizontal-flex' && flow.spaceBetween
+      const firstOfSplitBar = flow.kind === 'horizontal-flex' && flow.spaceBetween && parent === host.parentElement
         && host.parentElement?.children.length === 2 && host.parentElement.firstElementChild === host;
       const endMargin = Math.max(0, pxValue(style.getPropertyValue(endProp)) ?? 0);
       const flexGap = flow.kind === 'horizontal-flex' && !flow.wraps && (!flow.distributed || firstOfSplitBar) ? flow.columnGap : 0;
@@ -167,12 +192,12 @@ export function createTranslationPresentation(host: Element, textLength = 0, opt
       if (firstOfSplitBar) element.style.setProperty(endProp, 'auto');
       else if (endMargin > 0) element.style.setProperty(endProp, style.getPropertyValue(endProp));
       const existingInlineGap = (pullEndMargin ? endMargin : 0) + flexGap;
-      if (existingInlineGap > 0) element.style.setProperty(startProp, `calc(.35em - ${existingInlineGap}px)`);
+      if (existingInlineGap > 0) element.style.setProperty(startProp, `calc(.35em - ${formatPx(existingInlineGap)})`);
     }
     return { element, placement };
   }
   if (inside) {
-    element.style.marginTop = hostIsHorizontalFlex ? '0px' : `${pairingGap(host, style, 0)}px`;
+    element.style.marginTop = hostIsHorizontalFlex ? '0px' : formatPx(pairingGap(host, style, 0, parent));
     element.style.marginBottom = '0px';
     element.style.marginLeft = '0px';
     element.style.marginRight = '0px';
@@ -182,7 +207,7 @@ export function createTranslationPresentation(host: Element, textLength = 0, opt
     const hasBg = hasVisibleBackground(style);
     // A source-owned dark surface must not leave light text on a light page.
     if (hasBg) element.style.backgroundColor = style.backgroundColor;
-    const marginTop = siblingBlockMarginTop(host, style, flow, hasBg);
+    const marginTop = siblingBlockMarginTop(host, style, flow, hasBg, parent);
     if (marginTop) element.style.marginTop = marginTop;
     const hostMarginBottom = style.marginBottom ? pxValue(style.marginBottom) : 0;
     const padBottom = pxValue(style.paddingBottom) ?? 0;
@@ -206,12 +231,12 @@ export function createTranslationPresentation(host: Element, textLength = 0, opt
       const marginLeft = style.marginLeft ? pxValue(style.marginLeft) : 0;
       const marginRight = style.marginRight ? pxValue(style.marginRight) : 0;
       if (marginLeft !== undefined && (padLeft > 0 || borderLeft > 0)) {
-        element.style.marginLeft = `${marginLeft + padLeft + borderLeft}px`;
+        element.style.marginLeft = formatPx(marginLeft + padLeft + borderLeft);
       } else if (style.marginLeft) {
         element.style.marginLeft = style.marginLeft;
       }
       if (marginRight !== undefined && (padRight > 0 || borderRight > 0)) {
-        element.style.marginRight = `${marginRight + padRight + borderRight}px`;
+        element.style.marginRight = formatPx(marginRight + padRight + borderRight);
       } else if (style.marginRight) {
         element.style.marginRight = style.marginRight;
       }
@@ -230,6 +255,7 @@ export function syncSiblingSpacing(host: Element, element: HTMLElement): void {
   if (element.getAttribute('data-oit-layout') !== 'block') return;
   const style = computed(host);
   if (!style) return;
-  const marginTop = siblingBlockMarginTop(host, style, parentFlow(host), hasVisibleBackground(style));
+  const parent = layoutParent(host);
+  const marginTop = siblingBlockMarginTop(host, style, parentFlow(host, parent), hasVisibleBackground(style), parent);
   if (marginTop) element.style.marginTop = marginTop;
 }
