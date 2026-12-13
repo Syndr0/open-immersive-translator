@@ -489,3 +489,95 @@ test('bilingual website headings, paragraphs, flex stacks and nav bars keep harm
   await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
   expect(await page.locator('article').innerHTML()).toBe(originalArticle);
 });
+
+test('slotted web-component titles (such as Reddit shreddit-post) render in their named slot above media and body', async ({ page }) => {
+  await page.route('**/slotted-post-fixture', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><html lang="en"><head><style>
+    body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #111; }
+    .feed-title { display: block; font-size: 18px; line-height: 24px; font-weight: 600; margin: 0 0 8px; color: #111; text-decoration: none; }
+    .detail-title { font-size: 24px; line-height: 28px; font-weight: 600; margin: 0 0 16px; }
+    .flair { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #e5e7eb; font-size: 12px; margin-bottom: 8px; }
+    .media { height: 220px; background: #111827; border-radius: 12px; margin-bottom: 12px; }
+    .body p { margin: 0 0 12px; }
+  </style></head><body>
+    <reddit-feed-post id="feed-post">
+      <a id="feed-title" slot="title" class="feed-title" href="/r/n8n/comments/1">I built a self-hosted alternative to Notion AI</a>
+      <span id="feed-flair" slot="post-flair" class="flair">API / Integrations</span>
+      <div id="feed-media" slot="post-media-container" class="media"></div>
+    </reddit-feed-post>
+    <reddit-detail-post id="detail-post">
+      <h1 id="detail-title" slot="title" class="detail-title">I built a self-hosted alternative to Notion AI</h1>
+      <span id="detail-flair" slot="post-flair" class="flair">API / Integrations</span>
+      <div id="detail-media" slot="post-media-container" class="media"></div>
+      <div id="detail-body" slot="text-body" class="body"><p id="detail-p">Happy to answer any questions about the setup!</p></div>
+    </reddit-detail-post>
+    <script>
+      class FeedPost extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: 'open' });
+          root.innerHTML = \`
+            <div style="display:flex"><div style="display:flex;flex-direction:column;flex:1">
+              <h2 style="margin:0"><slot name="title"></slot></h2>
+              <div><slot name="post-flair"></slot></div>
+            </div></div>
+            <slot name="post-media-container"></slot>
+            <slot></slot>
+          \`;
+        }
+      }
+      class DetailPost extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: 'open' });
+          root.innerHTML = \`
+            <div style="display:flex"><div style="display:flex;flex-direction:column;flex:1">
+              <slot name="title"></slot>
+              <slot name="post-flair"></slot>
+            </div></div>
+            <slot name="post-media-container"></slot>
+            <slot name="text-body"></slot>
+            <slot></slot>
+          \`;
+        }
+      }
+      customElements.define('reddit-feed-post', FeedPost);
+      customElements.define('reddit-detail-post', DetailPost);
+    </script>
+  </body></html>` }));
+  await installChromeTransport(page);
+  await page.setViewportSize({ width: 900, height: 1200 });
+  await page.goto('/slotted-post-fixture');
+  await startBuiltTranslator(page);
+  await expect(page.locator('[data-oit-pending="true"]')).toHaveCount(0);
+
+  // Feed card: title translation stays inside slot="title", directly under the title and ABOVE flair & media.
+  const feedTitle = page.locator('#feed-title');
+  const feedTitleTrans = page.locator('#feed-title + [data-oit-owned="translation"]');
+  await expect(feedTitleTrans).toHaveAttribute('slot', 'title');
+  const feedTitleBox = (await feedTitle.boundingBox())!;
+  const feedTransBox = (await feedTitleTrans.boundingBox())!;
+  const feedFlairBox = (await page.locator('#feed-flair').boundingBox())!;
+  const feedMediaBox = (await page.locator('#feed-media').boundingBox())!;
+  const feedPairGap = feedTransBox.y - (feedTitleBox.y + feedTitleBox.height);
+  expect(feedPairGap).toBeGreaterThanOrEqual(2);
+  expect(feedPairGap).toBeLessThanOrEqual(6);
+  expect(feedTransBox.y + feedTransBox.height).toBeLessThanOrEqual(feedFlairBox.y);
+  expect(feedFlairBox.y).toBeLessThan(feedMediaBox.y);
+
+  // Post detail: title translation stays inside slot="title", ABOVE flair, media and post body.
+  const detailTitle = page.locator('#detail-title');
+  const detailTitleTrans = page.locator('#detail-title + [data-oit-owned="translation"]');
+  await expect(detailTitleTrans).toHaveAttribute('slot', 'title');
+  const detailTitleBox = (await detailTitle.boundingBox())!;
+  const detailTransBox = (await detailTitleTrans.boundingBox())!;
+  const detailFlairBox = (await page.locator('#detail-flair').boundingBox())!;
+  const detailBodyBox = (await page.locator('#detail-body').boundingBox())!;
+  const detailPairGap = detailTransBox.y - (detailTitleBox.y + detailTitleBox.height);
+  expect(detailPairGap).toBeGreaterThanOrEqual(2);
+  expect(detailPairGap).toBeLessThanOrEqual(6);
+  expect(detailTransBox.y + detailTransBox.height).toBeLessThanOrEqual(detailFlairBox.y);
+  expect(detailFlairBox.y).toBeLessThan(detailBodyBox.y);
+
+  await page.getByRole('button', { name: 'Restore original page' }).click();
+  await expect(page.locator('[data-oit-owned="translation"]')).toHaveCount(0);
+});

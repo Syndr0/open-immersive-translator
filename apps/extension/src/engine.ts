@@ -122,7 +122,7 @@ export class PageTranslator {
     });
     if (this.document.documentElement) this.observer.observe(this.document.documentElement, {
       subtree: true, characterData: true, childList: true, attributes: true,
-      attributeFilter: ['href', 'src', 'alt', 'title', 'translate', 'contenteditable', 'hidden', 'aria-hidden', 'class', 'style', 'open'],
+      attributeFilter: ['href', 'src', 'alt', 'title', 'translate', 'contenteditable', 'hidden', 'aria-hidden', 'class', 'style', 'open', 'slot'],
     });
     this.report();
   }

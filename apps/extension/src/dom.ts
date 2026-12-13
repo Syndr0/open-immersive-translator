@@ -239,7 +239,7 @@ export function serializeParagraph(host: Element): Serialization {
   const text = visit(host).trim();
   const signature = JSON.stringify([
     text,
-    ['hidden', 'aria-hidden', 'translate', 'contenteditable', 'class', 'style'].map(name => [name, host.getAttribute(name)]),
+    ['hidden', 'aria-hidden', 'translate', 'contenteditable', 'class', 'style', 'slot'].map(name => [name, host.getAttribute(name)]),
     presentationFingerprint(host),
     [...templates].map(([id, element]) => [id, element.tagName, element.getAttributeNames().map(name => [name, element.getAttribute(name)])]),
     [...protectedNodes].map(([id, element]) => [id, element.outerHTML]),
