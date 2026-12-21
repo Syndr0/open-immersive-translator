@@ -15,6 +15,10 @@ On these sites, [`src/site-rules.ts`](src/site-rules.ts) limits translation to w
 | X / Twitter | Posts (quoted ones too), bios, link cards, Community Notes, articles | Names, handles, timestamps, trends, sidebars, action bars |
 | GitHub | READMEs, issues, PRs, discussions, releases, wikis, issue/PR titles, repository descriptions (About, trending, search, profiles) | File trees, code, commit lists, labels, user names, counters |
 | Hacker News, Lobsters | Story titles, comments, story text | Domains, users, points, ages, links |
+| LinkedIn | Posts, comments, job descriptions, articles | Names, headlines, sidebars, reactions, menus, job lists |
+| Indeed, Glassdoor | Job titles and descriptions, Glassdoor review text | Companies, locations, salaries, filters |
+| Greenhouse, Lever, Workday job boards | Job titles and descriptions | Teams, locations, application forms, Apply buttons |
+| Quora | Questions and answers | Names, credentials, votes, ads |
 | Reddit (new and old) | Post titles, self-text, comments | Subreddit and user names, votes, menus |
 | Stack Overflow / Stack Exchange | Question titles, questions, answers, comments, question lists | Votes, tags, user cards, sidebars |
 | Wikipedia | Title and article prose, captions, hatnotes | Edit links, citation markers, references, navboxes, infoboxes, maintenance notices, categories |
@@ -26,7 +30,7 @@ On these sites, [`src/site-rules.ts`](src/site-rules.ts) limits translation to w
 | OpenReview, PyPI, npm | Paper titles and note fields, package summaries and READMEs | Field labels, metadata, navigation |
 | pkg.go.dev | Package overview and doc comments | Declarations, index, versions, example code |
 
-Docs generators and forum software are recognized on any domain from the markers they put in every page, so one rule covers every site built with them. A site rule above takes precedence:
+Docs generators, job boards and forum software are recognized on any domain from the markers they put in every page, so one rule covers every site built with them. A site rule above takes precedence:
 
 | Built with | Examples | Translated | Left original |
 | --- | --- | --- | --- |
@@ -38,6 +42,16 @@ Docs generators and forum software are recognized on any domain from the markers
 | rustdoc | docs.rs, the Rust standard library | Doc comments and item summaries | Signatures, item names, stability badges, trait-implementation lists |
 | Discourse | discuss.pytorch.org, discuss.huggingface.co, community.openai.com | Topic titles, topic lists, posts | Usernames, dates, categories, likes, quote attributions |
 | Mastodon | Any instance | Posts, link cards, bios | Names, handles, counters |
+| Ashby job boards | jobs.ashbyhq.com and company domains | Job titles and descriptions | Teams, locations, application forms |
+| XenForo | Physics Forums, XDA, AnandTech, Student Doctor Network | Thread titles, posts | Usernames, signatures, "X said:" quote headers |
+| phpBB | Bogleheads, Raspberry Pi forums, phpbb.com | Topic titles, posts | Usernames, signatures, quote attributions, code boxes |
+| vBulletin 3–5 | CFD Online, many engineering and hobby forums | Thread titles, posts | "Originally Posted by" quote headers, signatures |
+| Simple Machines Forum | Lazarus/Free Pascal, many hobby forums | Topic titles, posts | Quote and code headers, signatures |
+| Invision Community 4–5 | invisioncommunity.com, game and hobby communities | Topic titles, posts | Quote citations, signatures, code |
+| MyBB | community.mybb.com | Thread titles, posts | Signatures, quote attributions |
+| Flarum | discuss.flarum.org | Discussion titles, posts | Usernames, tags, counters |
+| NodeBB | community.nodebb.org | Topic titles, posts | Usernames, counters |
+| Lemmy | lemmy.ml, lemmy.world | Post titles, posts, comments | Community sidebar, usernames, votes |
 
 Text inside a closed `<details>` element counts as hidden until it is opened. Every other site is translated as a whole page with the filters above.
 
