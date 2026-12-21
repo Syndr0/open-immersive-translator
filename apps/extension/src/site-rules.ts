@@ -70,6 +70,17 @@ const RULES: Entry[] = [
     include: list('.story .link', '.story_text', '.comment_text'),
   },
   {
+    // Posts, comments and job descriptions (one test id in the current layout), plus the older
+    // layout's post, comment, article and job text. Names, headlines, sidebars, reactions,
+    // menus and the job list stay original.
+    host: /(?:^|\.)linkedin\.com$/,
+    include: list(
+      '[data-testid="expandable-text-box"]',
+      '.update-components-text', '.comments-comment-item__main-content', '.comments-comment-item-content-body',
+      '.jobs-description__content', '.reader-article-header__title', '.reader-article-content',
+    ),
+  },
+  {
     // New Reddit (shreddit) and old Reddit: post titles, self-text and comments.
     host: /(?:^|\.)reddit\.com$/,
     include: list(
@@ -226,6 +237,38 @@ const RULES: Entry[] = [
     include: '.notion-page-content',
   },
 
+  // Career sites and the job boards behind most company career pages: job titles and
+  // descriptions (and Glassdoor reviews). Companies, locations, salaries, filters and
+  // application forms stay original.
+  {
+    host: /(?:^|\.)indeed\.[a-z.]+$/,
+    include: list('[data-testid="jobsearch-JobInfoHeader-title"]', '#jobDescriptionText', 'h2.jobTitle'),
+  },
+  {
+    host: /(?:^|\.)glassdoor\.[a-z.]+$/,
+    include: list('[id^="jd-job-title"]', '[class*="JobDetails_jobDescription"]', '[data-test="job-title"]', '[data-test^="review-text-"]'),
+  },
+  {
+    // Greenhouse boards, current and classic.
+    host: /^(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io$/,
+    include: list('.job__title h1', '.job__description', '.app-title', '#content'),
+  },
+  {
+    // Lever: the posting's sections, not its header (team, location), the Apply block or
+    // the job list's filters, locations and Apply buttons.
+    host: /^jobs\.(?:eu\.)?lever\.co$/,
+    include: list('.posting-headline h2', '[data-qa="posting-name"]', '.section.page-centered:not(.posting-header):not(.last-section-apply):not(:has(.postings-wrapper))'),
+  },
+  {
+    host: /\.myworkdayjobs\.com$/,
+    include: list('[data-automation-id="jobTitle"]', '[data-automation-id="jobPostingHeader"]', '[data-automation-id="jobPostingDescription"]'),
+  },
+  {
+    // Questions and answers; names, credentials, votes and ads stay original.
+    host: /(?:^|\.)quora\.com$/,
+    include: list('.puppeteer_test_question_title', '.puppeteer_test_answer_content'),
+  },
+
   // Docs generators, CMS blogs and forum software, detected on any domain.
   {
     // Substack custom domains.
@@ -341,6 +384,69 @@ const RULES: Entry[] = [
     // Mastodon (any instance): posts, link cards and profile bios; not names, handles or counters.
     detect: '#mastodon',
     include: list('.status__content__text', '.status-card__title', '.status-card__description', '.account__header__content'),
+  },
+  {
+    // Ashby job boards, on jobs.ashbyhq.com or a company's own domain.
+    detect: '.ashby-job-posting-heading, .ashby-job-posting-brief-title',
+    include: list('.ashby-job-posting-heading', '.ashby-job-posting-brief-title', '.ashby-job-posting-description'),
+  },
+
+  // Forum software behind most field-specific communities (science, medicine, finance, law,
+  // hardware, games…). Each: thread titles in lists, the thread title and post bodies.
+  // Usernames, ranks, dates, signatures, quote attributions ("X said:"), code headers,
+  // counters, breadcrumbs and menus stay original.
+  {
+    detect: 'html#XF[data-app]',
+    include: list('h1.p-title-value', '.structItem-title a[data-tp-primary]', '.message-body .bbWrapper'),
+    exclude: list('.bbCodeBlock-title', '.message-signature', '.bbCodeBlock--code', '.bbCodeBlock-expandLink'),
+  },
+  {
+    detect: 'body#phpbb',
+    include: list('h2.topic-title', 'a.topictitle', '.postbody .content'),
+    exclude: list('.signature', 'blockquote cite', '.codebox'),
+  },
+  {
+    // vBulletin 3, 4 and 5.
+    detect: 'meta[name="generator"][content^="vBulletin"]',
+    include: list(
+      'a[id^="thread_title_"]', 'span.threadtitle', 'h1.main-title', 'a.topic-title',
+      '[id^="post_message_"]', 'blockquote.postcontent', '.js-post__content-text',
+    ),
+    exclude: list('[id^="post_message_"] div.smallfont', '[id^="post_message_"] td.alt2 > div:first-child:has(> strong)', '.bbcode_postedby', '.bbcode_description', '.signature', '.signaturecontainer', '.bbcode_code'),
+  },
+  {
+    // Simple Machines Forum.
+    detect: '.inner[id^="msg_"], span[id^="msg_"] > a',
+    include: list('span[id^="msg_"] > a', '.inner[id^="msg_"]'),
+    exclude: list('.quoteheader', '.codeheader', '.signature', '.bbc_code', 'blockquote cite'),
+  },
+  {
+    // Invision Community 4 and 5.
+    detect: 'body.ipsApp',
+    include: list(
+      '.ipsPageHeader__title h1', 'h1.ipsType_pageTitle', '.ipsData__title h4 a', '.ipsDataItem_title .ipsContained > a',
+      '[data-role="commentContent"]',
+    ),
+    exclude: list('.ipsQuote_citation', '[data-role="memberSignature"]', '.ipsCode'),
+  },
+  {
+    detect: 'script[src*="jscripts/general.js"]',
+    include: list('.subject_new a', '.subject_old a', '.post_body'),
+    exclude: list('.signature', 'blockquote cite', '.codeblock'),
+  },
+  {
+    detect: '#flarum-json-payload',
+    include: list('.DiscussionHero-title', '.DiscussionListItem-title', '.Post-body'),
+  },
+  {
+    detect: '[component="post/content"], [component="category/topic"]',
+    include: list('[component="topic/title"]', '[component="category/topic"] [component="topic/header"] a', '[component="post/content"]'),
+  },
+  {
+    // Lemmy (any instance): post titles, post bodies and comments, not the community sidebar.
+    detect: '#app.lemmy-site',
+    include: list('.post-title', '.md-div'),
+    exclude: list('aside', '#sidebarContainer'),
   },
 ];
 
