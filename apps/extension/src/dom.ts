@@ -6,7 +6,10 @@ const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI'
 // Interactive widgets are UI controls, not reading content, whatever their tag.
 const WIDGET_ROLES = ['button', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'switch', 'checkbox', 'radio', 'slider', 'spinbutton', 'tooltip', 'progressbar', 'combobox', 'searchbox', 'textbox']
   .map(role => `[role="${role}"]`).join(',');
-const SKIP = `script,style,noscript,template,textarea,input,select,button,pre,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-oit-ignore],${WIDGET_ROLES}`;
+// translate="no" or .notranslate on <html>/<body> (LinkedIn, for one) only turns off the browser's
+// automatic page translation; the reader asked for this one, so only opt-outs inside the page count.
+const OPTED_OUT = ':is([translate="no"],.notranslate):not(html):not(body)';
+const SKIP = `script,style,noscript,template,textarea,input,select,button,pre,[contenteditable]:not([contenteditable="false"]),${OPTED_OUT},[data-oit-ignore],${WIDGET_ROLES}`;
 // Ignore injected targets/UI while retaining the coinstalled extension's source nodes.
 const OTHER_TRANSLATOR = 'immersive-translate-target-wrapper,immersive-translate-target-inner,[class*="immersive-translate-target-"],[data-immersive-translate-target],.immersive-translate-loading,.immersive-translate-error,[id^="immersive-translate-"]:not([id^="immersive-translate-original"])';
 const PROTECTED = 'code,kbd,samp,math,.katex,.MathJax,mjx-container,svg,img';

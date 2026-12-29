@@ -410,3 +410,59 @@ test('expanded site and CMS rules focus on reading content on Substack, BBC, Nat
     <article><div data-component="headline-block"><h1>Global Chips Summit</h1></div><div data-component="text-block"><p>Engineers gathered in Tokyo.</p></div><div data-component="tag-list"><a href="/t">Technology</a></div></article>`,
     'https://www.bbc.com/news/articles/c123'), ['Global Chips Summit', 'Engineers gathered in Tokyo.']);
 });
+
+test('translate="no" on <html> or <body> blocks only browser auto-translate; opt-outs inside the page still count', () => {
+  const read = (html: string) => {
+    const document = new JSDOM(`<!DOCTYPE html>${html}`, { url: 'https://example.com/post' }).window.document;
+    return scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText.trim());
+  };
+  // LinkedIn, for one, marks the whole page this way to keep Chrome's translator off it.
+  assert.deepEqual(read('<html lang="en" translate="no"><body><main><p>A post about reproducible research tools.</p><p translate="no">Brand Name Inc.</p></main></body></html>'), ['A post about reproducible research tools.']);
+  assert.deepEqual(read('<html class="notranslate"><body class="notranslate"><p>Readers still choose to translate this.</p><p class="notranslate">Keep this as is, please.</p></body></html>'), ['Readers still choose to translate this.']);
+});
+
+test('LinkedIn translates post, comment and job text, not names, headlines or the sidebar', () => {
+  const document = new JSDOM(`<!DOCTYPE html><html lang="en" translate="no"><body><main>
+    <aside><p>Sichuan University Alumni</p><p>Try Premium for HK$0 and access exclusive tools</p></aside>
+    <div role="list"><div role="listitem">
+      <p>Jane Researcher</p><p>Senior scientist working on reproducible machine learning</p>
+      <p><span data-testid="expandable-text-box">We released an open benchmark for evaluating long-document reading.</span></p>
+      <button data-testid="expandable-text-button">…more</button>
+      <div data-testid="commentListAbc"><p><span data-testid="expandable-text-box">Congratulations, this looks really useful for our lab.</span></p></div>
+    </div></div>
+  </main></body></html>`, { url: 'https://www.linkedin.com/feed/' }).window.document;
+  assert.deepEqual(scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText.trim()), [
+    'We released an open benchmark for evaluating long-document reading.',
+    'Congratulations, this looks really useful for our lab.',
+  ]);
+});
+
+test('forum software is recognized on any domain: titles and posts, not names, signatures or quote headers', () => {
+  const read = (html: string, url: string) => scanParagraphs(new JSDOM(html, { url }).window.document.body).map(node => serializeParagraph(node).sourceText.replace(/\s+/g, ' ').trim());
+  // XenForo (Physics Forums and thousands more).
+  assert.deepEqual(read(`<!DOCTYPE html><html id="XF" data-app="public"><body>
+    <nav><a>Forums</a><a>Quantum Physics</a></nav><h1 class="p-title-value">Do any Bell papers plot raw data for controls?</h1>
+    <article class="message"><h4 class="message-name">renormalize</h4><div class="message-body"><div class="bbWrapper">
+      <blockquote class="bbCodeBlock bbCodeBlock--quote"><div class="bbCodeBlock-title">Scott said:</div><div class="bbCodeBlock-content">Raw data shows the correlation clearly.</div></blockquote>
+      I would like to see the uncorrected coincidence counts first.</div></div>
+      <aside class="message-signature"><div class="bbWrapper">Physics is fun, mostly.</div></aside></article></body></html>`, 'https://www.physicsforums.com/threads/x.1/'), [
+    'Do any Bell papers plot raw data for controls?', 'Raw data shows the correlation clearly.', 'I would like to see the uncorrected coincidence counts first.',
+  ]);
+  // vBulletin 3: the "Originally Posted by" line inside a quote stays original.
+  assert.deepEqual(read(`<!DOCTYPE html><html><head><meta name="generator" content="vBulletin 3.8.9"></head><body>
+    <div id="post_message_1"><div class="smallfont">Quote:</div><table><tr><td class="alt2"><div>Originally Posted by <strong>MangoNrFive</strong> <a href="#p">View Post</a></div><div>Your boundary condition is zero at the wall.</div></td></tr></table>
+    Would you change the boundary condition at the next step?</div></body></html>`, 'https://www.cfd-online.com/Forums/main/1-x.html'), [
+    'Your boundary condition is zero at the wall.', 'Would you change the boundary condition at the next step?',
+  ]);
+});
+
+test('job boards translate titles and descriptions, not filters, locations or Apply buttons', () => {
+  const read = (html: string, url: string) => scanParagraphs(new JSDOM(`<!DOCTYPE html>${html}`, { url }).window.document.body).map(node => serializeParagraph(node).sourceText.replace(/\s+/g, ' ').trim());
+  // Lever's job list: one section holds the filters and every posting.
+  assert.deepEqual(read(`<div class="section-wrapper"><div class="section page-centered"><div class="filter-bar">Location Team Work type</div>
+    <div class="postings-wrapper"><div class="posting"><a class="posting-btn-submit">Apply</a><a class="posting-title"><h5 data-qa="posting-name">Administrative Business Partner</h5>
+    <div class="posting-categories">On-site — Full-time London, United Kingdom</div></a></div></div></div></div>`, 'https://jobs.lever.co/palantir'), ['Administrative Business Partner']);
+  assert.deepEqual(read(`<h2 data-automation-id="jobPostingHeader">Senior Software Engineer - Networking</h2><div data-automation-id="locations">US, CA, Santa Clara</div>
+    <div data-automation-id="jobPostingDescription"><p>Build the industry's most open network operating system.</p></div><a data-automation-id="adventureButton">Apply</a>`,
+  'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/x'), ['Senior Software Engineer - Networking', "Build the industry's most open network operating system."]);
+});
