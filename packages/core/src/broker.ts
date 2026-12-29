@@ -135,8 +135,8 @@ export class TranslationBroker {
           let local = request.segmentContext?.[first.work.aliases[0]!];
           if (first.index > 0) {
             const prior = precedingTail(unmask(first.work.parts[first.index - 1]!, first.work.encoded.values));
-            const section = local?.split('\n').find(line => line.startsWith('Section: '));
-            local = [section, prior ? `Preceding text: ${prior}` : ''].filter(Boolean).join('\n') || local;
+            const headers = local?.split('\n').filter(line => line.startsWith('Chapter: ') || line.startsWith('Section: ')) ?? [];
+            local = [...headers, prior ? `Preceding text: ${prior}` : ''].filter(Boolean).join('\n') || local;
           }
           const batchContext = [request.context, extraContext, local].filter(Boolean).join('\n\n') || undefined;
           let outputs: ProviderResult[];

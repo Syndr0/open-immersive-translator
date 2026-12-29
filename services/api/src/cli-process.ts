@@ -37,8 +37,8 @@ export function toIndexedMap(segments: Segment[]): Record<string, string> {
 export function splitStaticContext(context?: string): { staticContext?: string; localContext?: string } {
   const trimmed = context?.trim();
   if (!trimmed) return {};
-  if (/^(?:Section|Preceding text): /i.test(trimmed)) return { localContext: trimmed };
-  const match = /\n\n(?=(?:Section|Preceding text): )/i.exec(trimmed);
+  if (/^(?:Chapter|Section|Preceding text): /i.test(trimmed)) return { localContext: trimmed };
+  const match = /\n\n(?=(?:Chapter|Section|Preceding text): )/i.exec(trimmed);
   if (!match) return { staticContext: trimmed };
   return {
     staticContext: trimmed.slice(0, match.index).trim() || undefined,
@@ -59,7 +59,7 @@ export function extractJsonObject(raw: string, label: string): unknown {
 
 export const GLOSSARY_INSTRUCTIONS = `Extract 12–20 concise recurring domain terms, title/method concepts, or acronyms from the excerpt for consistent translation into targetLanguage. Prefer short atomic terms over long phrases, and explicitly include recurring acronyms that stay in English (e.g. "ICL":"ICL"). Omit author names, citations, and numbers. Return ONLY a JSON object {"source":"target",...}.`;
 
-export const TRANSLATION_BRIEF = `Translate each value of the input JSON object into targetLanguage accurately and fluently for academic/technical writing. Keep proper nouns, model/method/dataset names, code, citations ([12]), and numbers unchanged. Context (title, glossary, section, preceding text) is read-only reference; follow its glossary consistently and never translate context. Preserve every ⟪OIT_N⟫ marker exactly once and unchanged. Return ONLY a valid JSON object with the exact same numeric keys ("0","1",...). No markdown or commentary.`;
+export const TRANSLATION_BRIEF = `Translate each value of the input JSON object into targetLanguage accurately and fluently for academic/technical writing. Keep proper nouns, model/method/dataset names, code, citations ([12]), and numbers unchanged. Context (title, glossary, chapter, section, preceding text) is read-only reference; follow its glossary consistently and never translate context. Preserve every ⟪OIT_N⟫ marker exactly once and unchanged. Return ONLY a valid JSON object with the exact same numeric keys ("0","1",...). No markdown or commentary.`;
 
 export const JOINT_GLOSSARY_BRIEF = `${TRANSLATION_BRIEF} Also extract 12–20 concise recurring domain terms/acronyms from these segments into "g" ({"term":"translation","ICL":"ICL"}). Return ONLY JSON: {"g":{...},"t":{"0":"...",...}}.`;
 

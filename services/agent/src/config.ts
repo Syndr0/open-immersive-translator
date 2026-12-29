@@ -1,7 +1,8 @@
 import { delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const MAX_INPUT_BYTES = 25 * 1024 * 1024;
+export const MAX_INPUT_BYTES = 150 * 1024 * 1024;
+export const MAX_INLINE_BYTES = 25 * 1024 * 1024;
 export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 export interface AgentConfig {

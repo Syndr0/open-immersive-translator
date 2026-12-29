@@ -97,12 +97,13 @@ test('progress never goes back: not when a file finishes, nor when a document\'s
 test('unsupported, oversized and failing files are reported without stopping the others', async () => {
   const { api, calls } = fakeApi(name => name === 'bad.pdf' ? 'failed' : 'completed');
   const finished: Job[] = [];
-  const queue = new TranslationQueue(api, files({ '/big.pdf': 26 * 1024 * 1024 }), { changed() {}, finished: job => finished.push(job) }, 1);
-  queue.add(['/photo.png', '/big.pdf', '/bad.pdf', '/good.txt'], 'zh-Hans');
+  const queue = new TranslationQueue(api, files({ '/big.pdf': 151 * 1024 * 1024 }), { changed() {}, finished: job => finished.push(job) }, 1);
+  queue.add(['/photo.png', '/big.pdf', '/bad.pdf', '/good.txt', '/textbook.epub'], 'zh-Hans');
   await settle(queue);
   assert.deepEqual(finished.map(job => [job.name, job.status, job.error]), [
     ['photo.png', 'failed', 'unsupported'], ['big.pdf', 'failed', 'too-large'],
     ['bad.pdf', 'failed', 'The provider refused the request.'], ['good.txt', 'done', undefined],
+    ['textbook.epub', 'done', undefined],
   ]);
   assert.ok(!calls.some(call => call.includes('photo.png') || call.includes('big.pdf')), 'nothing is sent for files that cannot be translated');
 });
@@ -200,7 +201,7 @@ test('the menu-bar panel gets its labels, the services and models, and each file
   assert.equal(state.targetLanguage, 'ja');
   assert.equal(state.languages.length, 12);
   assert.deepEqual(state.jobs.map(job => [job.name, job.text, job.progress, job.error]), [
-    ['paper.pdf', '翻译中 3/12', 0.25, undefined], ['notes.md', '已完成', 1, undefined], ['photo.png', '失败', null, '请选择 PDF、DOCX、Markdown、TXT 或 HTML 文档。'],
+    ['paper.pdf', '翻译中 3/12', 0.25, undefined], ['notes.md', '已完成', 1, undefined], ['photo.png', '失败', null, '请选择 PDF、EPUB、DOCX、Markdown、TXT 或 HTML 文件。'],
   ]);
   assert.equal(state.status, '');
   // While the service starts there is no service to show, only the status.

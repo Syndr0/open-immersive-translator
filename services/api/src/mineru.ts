@@ -75,94 +75,114 @@ function singleColumnRows(table: string): string[] | undefined {
   return rows.map(row => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').trim()).filter(Boolean);
 }
 
-export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
+/**
+ * Incrementally converts ordered MinerU page chunks into blocks and assets without holding
+ * previous chunks' raw image buffers or re-converting earlier pages (`O(N)` for long textbooks).
+ */
+export function createMineruAccumulator(assetPrefix = '') {
   const blocks: Block[] = [];
-  const assets: DocumentAsset[] = [];
   let figures = 0, formulas = 0, tables = 0;
-  const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table') => {
-    const bytes = source ? files[source] : undefined;
-    const extension = source?.toLowerCase().match(/\.(png|jpe?g)$/)?.[1];
-    if (!bytes?.length || !extension) return undefined;
-    const index = kind === 'figure' ? ++figures : kind === 'formula' ? ++formulas : ++tables;
-    const name = `${kind}-${index}.${extension === 'png' ? 'png' : 'jpg'}`;
-    assets.push({ name, bytes: Buffer.from(bytes) });
-    return name;
-  };
-  const prose = (text: string, page: number, type: BlockType = 'paragraph') => {
-    if (!text) return;
-    const item = type === 'paragraph' ? LIST_ITEM.exec(text) : null;
-    blocks.push(item ? { type: 'list', marker: item[1], text: text.slice(item[0].length), page } : { type, text, page });
-  };
-  // Prose a box held: a theorem title becomes a small heading, the statement one paragraph.
-  const boxed = (lines: string[], page: number) => {
-    const [first, ...rest] = lines;
-    if (first && THEOREM.test(first) && rest.length) { blocks.push({ type: 'heading', text: first, level: 4, page }); prose(rest.join(' '), page); }
-    else prose(lines.join(' '), page);
-  };
   let lastProse: Block | undefined, lastPage = -1;
+  let pageCount = 0;
 
-  for (const page of result.pages) {
-    const number = page.page_idx + 1;
-    for (const raw of page.blocks) {
-      if (DROPPED.has(raw.type)) continue;
-      const text = clean(raw.content ?? '');
-      const captions = (raw.captions ?? []).map(caption => clean(caption.content ?? '')).filter(Boolean);
-      const notes = (raw.footnotes ?? []).map(note => clean(note.content ?? '')).filter(Boolean);
-      const before = blocks.length;
-      switch (raw.type) {
-        case 'doc_title': case 'title':
-          blocks.push({ type: 'heading', text, level: 1, page: number }); break;
-        case 'paragraph_title':
-          blocks.push({ type: 'heading', text, level: Math.min(4, Math.max(2, raw.level ?? 2)), page: number }); break;
-        case 'equation': case 'interline_equation': {
-          const asset = image(raw.image_source, 'formula');
-          // LaTeX renders; the crop stays for an agent to check or repair it.
-          const latex = (raw.content ?? '').replace(/&(lt|gt|amp);/g, (_m, name: string) => ENTITIES[name]!).trim();
-          if (latex || asset) blocks.push({ type: 'formula', text: latex, page: number, ...(asset ? { asset } : {}) });
-          break;
+  const push = (result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } => {
+    const newAssets: DocumentAsset[] = [];
+    const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table') => {
+      const bytes = source ? files[source] : undefined;
+      const extension = source?.toLowerCase().match(/\.(png|jpe?g)$/)?.[1];
+      if (!bytes?.length || !extension) return undefined;
+      const index = kind === 'figure' ? ++figures : kind === 'formula' ? ++formulas : ++tables;
+      const name = `${assetPrefix}${kind}-${index}.${extension === 'png' ? 'png' : 'jpg'}`;
+      newAssets.push({ name, bytes: Buffer.from(bytes) });
+      return name;
+    };
+    const prose = (text: string, page: number, type: BlockType = 'paragraph') => {
+      if (!text) return;
+      const item = type === 'paragraph' ? LIST_ITEM.exec(text) : null;
+      blocks.push(item ? { type: 'list', marker: item[1], text: text.slice(item[0].length), page } : { type, text, page });
+    };
+    // Prose a box held: a theorem title becomes a small heading, the statement one paragraph.
+    const boxed = (lines: string[], page: number) => {
+      const [first, ...rest] = lines;
+      if (first && THEOREM.test(first) && rest.length) { blocks.push({ type: 'heading', text: first, level: 4, page }); prose(rest.join(' '), page); }
+      else prose(lines.join(' '), page);
+    };
+
+    const sortedPages = [...result.pages].sort((a, b) => a.page_idx - b.page_idx);
+    if (result.metadata?.document?.page_count) pageCount = result.metadata.document.page_count;
+    for (const page of sortedPages) {
+      const number = page.page_idx + 1;
+      if (number > pageCount) pageCount = number;
+      for (const raw of page.blocks) {
+        if (DROPPED.has(raw.type)) continue;
+        const text = clean(raw.content ?? '');
+        const captions = (raw.captions ?? []).map(caption => clean(caption.content ?? '')).filter(Boolean);
+        const notes = (raw.footnotes ?? []).map(note => clean(note.content ?? '')).filter(Boolean);
+        const before = blocks.length;
+        switch (raw.type) {
+          case 'doc_title': case 'title':
+            if (text) blocks.push({ type: 'heading', text, level: 1, page: number }); break;
+          case 'paragraph_title':
+            if (text) blocks.push({ type: 'heading', text, level: Math.min(4, Math.max(2, raw.level ?? 2)), page: number }); break;
+          case 'equation': case 'interline_equation': {
+            const asset = image(raw.image_source, 'formula');
+            // LaTeX renders; the crop stays for an agent to check or repair it.
+            const latex = (raw.content ?? '').replace(/&(lt|gt|amp);/g, (_m, name: string) => ENTITIES[name]!).trim();
+            if (latex || asset) blocks.push({ type: 'formula', text: latex, page: number, ...(asset ? { asset } : {}) });
+            break;
+          }
+          case 'image': case 'chart': {
+            const asset = image(raw.image_source, 'figure');
+            if (asset) blocks.push({ type: 'figure', text: '', asset, page: number });
+            for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
+            break;
+          }
+          case 'table': {
+            const rows = singleColumnRows(raw.content ?? '');
+            // A captionless single-column pipe table is a boxed theorem or note, not a data table.
+            if (rows && !captions.length) { boxed(rows.map(clean), number); break; }
+            for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
+            const asset = image(raw.image_source, 'table');
+            if (asset) { blocks.push({ type: 'table', text: '', asset, page: number }); break; }
+            const html = /<table\b/i.test(raw.content ?? '') ? htmlTableRows(raw.content!) : undefined;
+            if (html) blocks.push({ type: 'table', text: formatTable(html), page: number });
+            else if (rows) boxed(rows.map(clean), number);
+            else if (text) blocks.push({ type: 'table', text: (raw.content ?? '').split('\n').map(line => clean(line)).join('\n'), page: number });
+            break;
+          }
+          case 'code':
+            if (raw.sub_type === 'algorithm' && /[a-z]{3,}\s+[a-z]{3,}/i.test(text) && !/[;{}]\s*$/m.test(raw.content ?? '')) boxed((raw.content ?? '').split('\n').map(clean).filter(Boolean), number);
+            else if (raw.content?.trim()) blocks.push({ type: 'code', text: raw.content.replace(/\s+$/, ''), page: number });
+            break;
+          case 'ref_text': prose(text, number, 'reference'); break;
+          case 'page_footnote': case 'footnote': prose(text, number, 'footnote'); break;
+          case 'list':
+            for (const line of (raw.content ?? '').split('\n').map(clean).filter(Boolean)) prose(line, number);
+            break;
+          default: {
+            // A paragraph cut by a page break continues in lower case on the next page.
+            if (lastProse && lastPage === number - 1 && !SENTENCE_END.test(lastProse.text) && /^[\p{Ll}(,$]/u.test(text)) { lastProse.text = `${lastProse.text} ${text}`; lastPage = number; continue; }
+            prose(text, number);
+          }
         }
-        case 'image': case 'chart': {
-          const asset = image(raw.image_source, 'figure');
-          if (asset) blocks.push({ type: 'figure', text: '', asset, page: number });
-          for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
-          break;
-        }
-        case 'table': {
-          const rows = singleColumnRows(raw.content ?? '');
-          // A captionless single-column pipe table is a boxed theorem or note, not a data table.
-          if (rows && !captions.length) { boxed(rows.map(clean), number); break; }
-          for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
-          const asset = image(raw.image_source, 'table');
-          if (asset) { blocks.push({ type: 'table', text: '', asset, page: number }); break; }
-          const html = /<table\b/i.test(raw.content ?? '') ? htmlTableRows(raw.content!) : undefined;
-          if (html) blocks.push({ type: 'table', text: formatTable(html), page: number });
-          else if (rows) boxed(rows.map(clean), number);
-          else if (text) blocks.push({ type: 'table', text: (raw.content ?? '').split('\n').map(line => clean(line)).join('\n'), page: number });
-          break;
-        }
-        case 'code':
-          if (raw.sub_type === 'algorithm' && /[a-z]{3,}\s+[a-z]{3,}/i.test(text) && !/[;{}]\s*$/m.test(raw.content ?? '')) boxed((raw.content ?? '').split('\n').map(clean).filter(Boolean), number);
-          else if (raw.content?.trim()) blocks.push({ type: 'code', text: raw.content.replace(/\s+$/, ''), page: number });
-          break;
-        case 'ref_text': prose(text, number, 'reference'); break;
-        case 'page_footnote': case 'footnote': prose(text, number, 'footnote'); break;
-        case 'list':
-          for (const line of (raw.content ?? '').split('\n').map(clean).filter(Boolean)) prose(line, number);
-          break;
-        default: {
-          // A paragraph cut by a page break continues in lower case on the next page.
-          if (lastProse && lastPage === number - 1 && !SENTENCE_END.test(lastProse.text) && /^[\p{Ll}(,$]/u.test(text)) { lastProse.text = `${lastProse.text} ${text}`; lastPage = number; continue; }
-          prose(text, number);
-        }
+        for (const note of notes) blocks.push({ type: 'footnote', text: note, page: number });
+        const added = blocks.slice(before);
+        const tail = added.at(-1);
+        if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; }
+        else if (added.some(block => block.type !== 'footnote')) lastProse = undefined;
       }
-      for (const note of notes) blocks.push({ type: 'footnote', text: note, page: number });
-      const added = blocks.slice(before);
-      const tail = added.at(-1);
-      if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; }
-      else if (added.some(block => block.type !== 'footnote')) lastProse = undefined;
     }
-  }
-  return { blocks: blocks.filter(block => block.text.trim() || block.asset), assets, pageCount: result.metadata?.document?.page_count ?? result.pages.length };
+    return { blocks: blocks.map(block => ({ ...block })), assets: newAssets, pageCount };
+  };
+
+  return {
+    push,
+    snapshot: () => ({ blocks: blocks.map(block => ({ ...block })), pageCount }),
+  };
+}
+
+export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
+  return createMineruAccumulator().push(result, files);
 }
 
 /** MinerU's structured pages and the images they reference, before conversion to blocks. */

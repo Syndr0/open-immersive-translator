@@ -1,17 +1,19 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import type { DocumentTranslation, SourceDocument, TranslationCache } from '@oit/core';
+import type { DocumentKind, DocumentTranslation, SourceDocument, TranslationCache } from '@oit/core';
 
-export const ASSET_NAME = /^[a-z0-9-]{1,64}\.(?:png|jpg)$/;
-export const assetMimeType = (name: string) => name.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+export const ASSET_NAME = /^[a-z0-9-]{1,64}\.(?:png|jpg|webp|gif)$/;
+export const assetMimeType = (name: string) => name.endsWith('.jpg') ? 'image/jpeg' : name.endsWith('.webp') ? 'image/webp' : name.endsWith('.gif') ? 'image/gif' : 'image/png';
 export interface DocumentAsset { name: string; bytes: Buffer }
 
 export interface DocumentSummary {
   id: string;
   name: string;
   format: string;
+  kind?: DocumentKind;
   pageCount?: number;
+  chapterCount?: number;
   blockCount: number;
   createdAt: string;
 }
@@ -23,7 +25,7 @@ export interface DocumentRecord {
 }
 
 const ID = /^[0-9a-f-]{36}$/;
-const CACHE_LIMIT = 50_000;
+const CACHE_LIMIT = 200_000;
 
 /**
  * Documents, translations and the translation cache live in one SQLite database
@@ -93,7 +95,7 @@ export class Store implements TranslationCache {
       units: db.prepare('SELECT language, block_id, text FROM units WHERE document_id = ?'),
       unit: db.prepare('INSERT OR REPLACE INTO units (document_id, language, block_id, text) VALUES (?, ?, ?, ?)'),
       clearUnits: db.prepare('DELETE FROM units WHERE document_id = ?'),
-      list: db.prepare('SELECT id, name, format, page_count, block_count, created_at FROM documents ORDER BY created_at DESC'),
+      list: db.prepare("SELECT id, name, format, page_count, block_count, created_at, json_extract(body, '$.kind') AS kind, json_array_length(body, '$.chapters') AS chapter_count FROM documents ORDER BY created_at DESC"),
       remove: db.prepare('DELETE FROM documents WHERE id = ?'),
     } satisfies Record<string, StatementSync>;
   }
@@ -128,7 +130,10 @@ export class Store implements TranslationCache {
     const row = this.statements.parsed.get(sourceHash, parserKey) as { id: string } | undefined;
     const record = row && await this.load(row.id);
     if (!record) return undefined;
-    const names = new Set(record.document.blocks.flatMap(block => block.asset ? [block.asset] : []));
+    const names = new Set([
+      ...record.document.blocks.flatMap(block => block.asset ? [block.asset] : []),
+      ...(record.document.metadata?.coverAsset ? [record.document.metadata.coverAsset] : []),
+    ]);
     try {
       const assets = await Promise.all([...names].map(async name => ({ name, bytes: await readFile(this.assetPath(record.document.id, name)!) })));
       return { document: record.document, assets };
@@ -154,6 +159,19 @@ export class Store implements TranslationCache {
     return true;
   }
 
+  /** Writes newly parsed chapter assets without touching existing files. */
+  async saveAssets(id: string, assets: DocumentAsset[]): Promise<boolean> {
+    if (!assets.length) return Boolean(this.statements.exists.get(id));
+    if (!this.statements.exists.get(id)) return false;
+    await this.track((async () => {
+      await mkdir(this.assetDirectory(id), { recursive: true });
+      for (const asset of assets) {
+        await writeFile(this.assetPath(id, asset.name)!, asset.bytes, { flag: 'wx' }).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; });
+      }
+    })());
+    return Boolean(this.statements.exists.get(id));
+  }
+
   /** A restart stops any PDF still being read; what was read stays, with a note. */
   private finishInterrupted() {
     for (const { id } of this.statements.interrupted.all() as Array<{ id: string }>) {
@@ -176,8 +194,14 @@ export class Store implements TranslationCache {
   }
 
   async list(): Promise<DocumentSummary[]> {
-    return (this.statements.list.all() as Array<{ id: string; name: string; format: string; page_count: number | null; block_count: number; created_at: string }>)
-      .map(row => ({ id: row.id, name: row.name, format: row.format, ...(row.page_count === null ? {} : { pageCount: row.page_count }), blockCount: row.block_count, createdAt: row.created_at }));
+    return (this.statements.list.all() as Array<{ id: string; name: string; format: string; page_count: number | null; block_count: number; created_at: string; kind: string | null; chapter_count: number | null }>)
+      .map(row => ({
+        id: row.id, name: row.name, format: row.format,
+        ...(row.kind === 'book' || row.kind === 'document' ? { kind: row.kind } : {}),
+        ...(row.page_count === null ? {} : { pageCount: row.page_count }),
+        ...(row.chapter_count ? { chapterCount: row.chapter_count } : {}),
+        blockCount: row.block_count, createdAt: row.created_at,
+      }));
   }
 
   async delete(id: string) {

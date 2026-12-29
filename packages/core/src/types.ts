@@ -31,6 +31,32 @@ export interface TranslationResponse {
  * bullet or number.
  */
 export type BlockType = 'heading' | 'paragraph' | 'list' | 'caption' | 'reference' | 'footnote' | 'table' | 'code' | 'formula' | 'figure';
+export type DocumentKind = 'document' | 'book';
+export interface DocumentMetadata {
+  title?: string;
+  author?: string;
+  language?: string;
+  coverAsset?: string;
+}
+export interface DocumentChapter {
+  id: string;
+  title: string;
+  /** 1-based outline depth (1 = part/chapter, 2 = section, ...). */
+  level?: number;
+  /** Inclusive 0-based index of the first block in `blocks`. */
+  startBlock: number;
+  /** Exclusive 0-based index past the last block in `blocks`. */
+  endBlock: number;
+  /** 1-based source page range when known (PDF books and textbooks). */
+  startPage?: number;
+  endPage?: number;
+  /** False when a large PDF textbook chapter is deferred for on-demand parsing. */
+  parsed?: boolean;
+}
+export interface ChapterProgress {
+  translated: number;
+  total: number;
+}
 export interface DocumentBlock {
   id: string;
   type: BlockType;
@@ -45,13 +71,18 @@ export interface SourceDocument {
   id: string;
   name: string;
   format: string;
+  kind?: DocumentKind;
   sourceHash: string;
   pageCount?: number;
+  metadata?: DocumentMetadata;
+  chapters?: DocumentChapter[];
   blocks: DocumentBlock[];
   warnings: string[];
   createdAt: string;
   /** Present while a long PDF is still being read: pages read so far of the total. */
   parsing?: { pages: number; total: number };
+  /** Cached whole-file MinerU OCR classification for on-demand PDF chapter parsing. */
+  pdfOcrMode?: 'auto' | 'txt' | 'ocr';
 }
 export interface DocumentTranslation {
   targetLanguage: string;
@@ -65,6 +96,8 @@ export interface TranslationJob {
   total: number;
   /** Share done, 0–1. It never goes back while the job runs, even when the estimated total grows. */
   progress?: number;
+  /** Set when this job translates one chapter of a book rather than the entire document. */
+  chapterId?: string;
   error?: string;
   result?: TranslationResponse;
 }

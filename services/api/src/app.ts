@@ -7,15 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, glossarySample, isPendingFormula, isTranslatable, protect, restore, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, bookGlossarySample, chapterProgress, documentContext, glossarySample, isBookDocument, isPendingFormula, isTranslatable, protect, restore, titleContext, translationSegments, type DocumentKind, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
 import { Store, assetMimeType } from './store.ts';
-import { parseDocument, parserKey, sourceHash } from './parser.ts';
+import { parseDocument, parsePdfChapter, parserKey, sourceHash, spliceChapterBlocks } from './parser.ts';
 import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
-import { exportDocument } from './export.ts';
+import { exportDocument, exportEpub, usesAssetImage } from './export.ts';
 import katex from 'katex';
 import { PROVIDER_KINDS, SettingsFile, forWebsites, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
 
@@ -24,7 +24,12 @@ const requestSchema = z.object({
   segments: z.array(z.object({ id: z.string().min(1).max(200), text: z.string().max(100_000) })).min(1).max(100),
   targetLanguage: language, sourceLanguage: language.optional(),
 });
-const translationSchema = z.object({ targetLanguage: language, sourceLanguage: language.optional() });
+const translationSchema = z.object({
+  targetLanguage: language,
+  sourceLanguage: language.optional(),
+  chapterId: z.string().min(1).max(200).optional(),
+  resume: z.boolean().optional(),
+});
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const version = (JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
 const MAX_JOBS = 1000;
@@ -89,6 +94,37 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
   // PDFs still being read in the background, by document, so a delete or shutdown stops them.
   const parsing = new Map<string, AbortController>();
   const parsingDocuments = new Set<AbortController>();
+  const chapterParses = new Map<string, Promise<SourceDocument | undefined>>();
+
+  /** Parses one deferred chapter of a large PDF textbook on demand, deduplicating concurrent requests. */
+  async function ensureChapterParsed(id: string, chapterId: string, signal?: AbortSignal): Promise<SourceDocument | undefined> {
+    const record = await store.load(id);
+    if (!record) return undefined;
+    const chapter = record.document.chapters?.find(item => item.id === chapterId);
+    if (!chapter) throw new ClientError('Chapter not found', 404);
+    if (chapter.parsed !== false) return record.document;
+    const key = `${id}:${chapterId}`;
+    const existing = chapterParses.get(key);
+    if (existing) return existing;
+    const controller = new AbortController();
+    const linked = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    parsingDocuments.add(controller);
+    const work = (async () => {
+      const source = await readFile(store.sourcePath(id));
+      const result = await parsePdfChapter(source, record.document, chapterId, mineru, env, linked);
+      if (!(await store.saveAssets(id, result.assets))) return undefined;
+      return store.updateDocument(id, current => {
+        const target = current.chapters?.find(item => item.id === chapterId);
+        if (!target || target.parsed !== false) return current;
+        return spliceChapterBlocks(current, chapterId, result.blocks, result.warning);
+      });
+    })().finally(() => {
+      chapterParses.delete(key);
+      parsingDocuments.delete(controller);
+    });
+    chapterParses.set(key, work);
+    return work;
+  }
   const app = express();
   app.disable('x-powered-by');
   app.use((request, response, next) => {
@@ -225,15 +261,17 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       else { job.status = 'failed'; job.error = error instanceof Error ? error.message : 'Translation failed'; }
     }).finally(() => controllers.delete(job.id));
   });
-  app.post('/api/documents', express.raw({ type: 'application/octet-stream', limit: '25mb' }), async (request, response) => {
+  app.post('/api/documents', express.raw({ type: 'application/octet-stream', limit: '150mb' }), async (request, response) => {
     if (!Buffer.isBuffer(request.body)) { response.status(415).json({ error: 'Upload raw bytes with Content-Type: application/octet-stream' }); return; }
     let name: string;
     try { name = decodeURIComponent(request.get('X-File-Name') || 'document.txt').split(/[\\/]/).pop()!.replace(/[\x00-\x1f]/g, '').slice(0, 200); }
     catch { response.status(400).json({ error: 'Invalid filename encoding' }); return; }
+    const rawKind = request.get('X-Document-Kind');
+    const kind: DocumentKind | undefined = rawKind === 'book' || rawKind === 'document' ? rawKind : undefined;
     const input = request.body;
     // The same file read by the same parser gives the same blocks: reuse them,
     // including formulas an agent has repaired since.
-    const key = parserKey(name, env);
+    const key = parserKey(name, env, kind);
     const cached = await store.findParsed(sourceHash(input), key);
     if (cached) {
       const document: SourceDocument = { ...cached.document, id: randomUUID(), name, createdAt: new Date().toISOString() };
@@ -254,7 +292,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       } else if (!(await store.updateParse(document, assets))) controller.abort(new Error('Document deleted'));
     };
     try {
-      const { assets, parserKey: complete, ...document } = await parseDocument(name, input, env, { mineru, onProgress, signal: controller.signal });
+      const { assets, parserKey: complete, ...document } = await parseDocument(name, input, env, { mineru, kind, onProgress, signal: controller.signal });
       if (!created) { await store.create(document, input, assets, complete); response.status(201).json({ document }); }
       else await store.updateParse(document, assets, complete);
     } catch (error) {
@@ -274,7 +312,53 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const selected = typeof request.query.targetLanguage === 'string' ? request.query.targetLanguage : record.latestLanguage;
-    response.json({ document: record.document, translations: selected ? record.translations[selected] : undefined });
+    const allUnits = selected ? record.translations[selected]?.units ?? {} : {};
+    const stats = record.document.chapters?.length ? chapterProgress(record.document.blocks, record.document.chapters, allUnits) : undefined;
+    const chapterId = typeof request.query.chapterId === 'string' && request.query.chapterId ? request.query.chapterId : undefined;
+    if (chapterId) {
+      const chapter = record.document.chapters?.find(item => item.id === chapterId);
+      if (!chapter) { response.status(404).json({ error: 'Chapter not found' }); return; }
+      const blocks = record.document.blocks.slice(chapter.startBlock, chapter.endBlock);
+      const units: Record<string, string> = {};
+      for (const block of blocks) {
+        if (Object.prototype.hasOwnProperty.call(allUnits, block.id)) units[block.id] = allUnits[block.id]!;
+      }
+      response.json({
+        document: { ...record.document, blocks },
+        translations: selected ? { targetLanguage: selected, units } : undefined,
+        chapterId: chapter.id,
+        totalBlocks: record.document.blocks.length,
+        ...(stats ? { chapterProgress: stats } : {}),
+      });
+      return;
+    }
+    response.json({
+      document: record.document,
+      translations: selected ? record.translations[selected] : undefined,
+      ...(stats ? { chapterProgress: stats } : {}),
+    });
+  });
+  app.post('/api/documents/:id/chapters/:chapterId/parse', async (request, response) => {
+    const updated = await ensureChapterParsed(request.params.id, request.params.chapterId);
+    if (!updated) { response.status(404).json({ error: 'Document not found' }); return; }
+    const record = (await store.load(request.params.id))!;
+    const selected = typeof request.query.targetLanguage === 'string' ? request.query.targetLanguage : record.latestLanguage;
+    const allUnits = selected ? record.translations[selected]?.units ?? {} : {};
+    const stats = record.document.chapters?.length ? chapterProgress(record.document.blocks, record.document.chapters, allUnits) : undefined;
+    const chapter = record.document.chapters?.find(item => item.id === request.params.chapterId);
+    if (!chapter) { response.status(404).json({ error: 'Chapter not found' }); return; }
+    const blocks = record.document.blocks.slice(chapter.startBlock, chapter.endBlock);
+    const units: Record<string, string> = {};
+    for (const block of blocks) {
+      if (Object.prototype.hasOwnProperty.call(allUnits, block.id)) units[block.id] = allUnits[block.id]!;
+    }
+    response.json({
+      document: { ...record.document, blocks },
+      translations: selected ? { targetLanguage: selected, units } : undefined,
+      chapterId: chapter.id,
+      totalBlocks: record.document.blocks.length,
+      ...(stats ? { chapterProgress: stats } : {}),
+    });
   });
   app.delete('/api/documents/:id', async (request, response) => {
     const id = request.params.id;
@@ -287,12 +371,13 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     response.setHeader('Content-Disposition', `${record.document.format === 'pdf' ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(record.document.name)}`);
-    response.type(record.document.format === 'pdf' ? 'application/pdf' : 'application/octet-stream');
+    response.type(record.document.format === 'pdf' ? 'application/pdf' : record.document.format === 'epub' ? 'application/epub+zip' : 'application/octet-stream');
     response.sendFile(store.sourcePath(record.document.id), { dotfiles: 'allow' });
   });
   app.get('/api/documents/:id/assets/:name', async (request, response) => {
     const record = await store.load(request.params.id);
-    const path = record && record.document.blocks.some(block => block.asset === request.params.name) ? store.assetPath(record.document.id, request.params.name) : undefined;
+    const allowed = !!record && (record.document.metadata?.coverAsset === request.params.name || record.document.blocks.some(block => block.asset === request.params.name));
+    const path = allowed ? store.assetPath(record.document.id, request.params.name) : undefined;
     if (!path) { response.status(404).json({ error: 'Asset not found' }); return; }
     // Cache headers go only on a served file, never on an error a browser would then keep.
     response.type(assetMimeType(request.params.name)).sendFile(path, { dotfiles: 'allow', cacheControl: false, headers: { 'Cache-Control': 'private, max-age=31536000, immutable' } });
@@ -301,11 +386,30 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const input = translationSchema.parse(request.body);
+    if (input.chapterId && !record.document.chapters?.some(chapter => chapter.id === input.chapterId)) {
+      response.status(404).json({ error: 'Chapter not found' }); return;
+    }
     const translationKey = `${record.document.id}:${input.targetLanguage}`;
     activeTranslations.get(translationKey)?.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
     generations.set(translationKey, generation);
-    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length + unreadEstimate(record.document), progress: 0 };
+    const scopeFor = (doc: SourceDocument) => {
+      if (!input.chapterId) return { blocks: doc.blocks, reading: Boolean(doc.parsing) };
+      const chapter = doc.chapters?.find(item => item.id === input.chapterId);
+      if (!chapter) return { blocks: [], reading: false };
+      return { blocks: doc.blocks.slice(chapter.startBlock, chapter.endBlock), reading: Boolean(doc.parsing) && chapter.endBlock >= doc.blocks.length };
+    };
+    const initialScope = scopeFor(record.document);
+    const initialTranslatable = initialScope.blocks.filter(isTranslatable);
+    const existingUnits = input.resume ? record.translations[input.targetLanguage]?.units ?? {} : {};
+    const initialDone = input.resume ? initialTranslatable.filter(block => Object.prototype.hasOwnProperty.call(existingUnits, block.id)).length : 0;
+    const job: TranslationJob = {
+      id: randomUUID(), status: 'queued', completed: initialDone,
+      total: initialTranslatable.length + (initialScope.reading ? unreadEstimate(record.document) : 0),
+      progress: 0,
+      ...(input.chapterId ? { chapterId: input.chapterId } : {}),
+    };
+    advance(job);
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     activeTranslations.set(translationKey, controller);
@@ -324,9 +428,17 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       };
       // A PDF still being read is translated as its pages arrive. Each block is sent
       // with the text it has; one whose text grew since (a paragraph continued on the
-      // next page) is sent again.
+      // next page) is sent again. When resuming, already-saved blocks are skipped cleanly.
       const sent = new Map<string, string>();
       const completedBlocks = new Set<string>();
+      if (input.resume) {
+        for (const block of initialTranslatable) {
+          if (Object.prototype.hasOwnProperty.call(existingUnits, block.id)) {
+            sent.set(block.id, block.text);
+            completedBlocks.add(block.id);
+          }
+        }
+      }
       const inFlight = new Set<Promise<void>>();
       let waveError: unknown;
       let saving: Promise<void> = Promise.resolve();
@@ -338,31 +450,68 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         input.sourceLanguage ?? 'auto', input.targetLanguage, document.sourceHash,
       ])).digest('hex');
       try {
+        // Parse deferred chapter(s) on demand right before translating them.
+        if (input.chapterId) {
+          const targetChapter = document.chapters?.find(item => item.id === input.chapterId);
+          if (targetChapter?.parsed === false) {
+            const updated = await ensureChapterParsed(record.document.id, input.chapterId, controller.signal);
+            if (!updated) throw new Error('Document was deleted');
+            document = updated;
+          }
+        }
         for (;;) {
           controller.signal.throwIfAborted();
           changed();
           if (waveError) throw waveError;
-          const translatable = document.blocks.filter(isTranslatable);
+          if (!input.chapterId) {
+            const nextDeferred = document.chapters?.find(item => item.parsed === false);
+            if (nextDeferred) {
+              const updated = await ensureChapterParsed(record.document.id, nextDeferred.id, controller.signal);
+              if (!updated) throw new Error('Document was deleted');
+              document = updated;
+            }
+          }
+          const scope = scopeFor(document);
+          const hasMoreDeferred = !input.chapterId && Boolean(document.chapters?.some(item => item.parsed === false));
+          const translatable = scope.blocks.filter(isTranslatable);
           // While pages are still coming, the last block may continue on the next page.
-          const ready = document.parsing ? translatable.slice(0, -1) : translatable;
+          const ready = scope.reading ? translatable.slice(0, -1) : translatable;
           const pending = ready.filter(block => sent.get(block.id) !== block.text);
           const queuedCount = [...sent.keys()].filter(id => !completedBlocks.has(id)).length;
-          job.total = completedBlocks.size + queuedCount + pending.length + translatable.length - ready.length + unreadEstimate(document);
+          const deferredPages = !input.chapterId
+            ? (document.chapters?.filter(item => item.parsed === false).reduce((sum, item) => sum + Math.max(1, (item.endPage ?? item.startPage ?? 1) - (item.startPage ?? 1) + 1), 0) ?? 0)
+            : 0;
+          const parsedPages = Math.max(1, (document.pageCount ?? 1) - deferredPages);
+          const deferredEstimate = deferredPages > 0 ? Math.round(Math.max(1, translatable.length) * deferredPages / parsedPages) : 0;
+          job.total = completedBlocks.size + queuedCount + pending.length + translatable.length - ready.length + (scope.reading ? unreadEstimate(document) : 0) + deferredEstimate;
           advance(job);
           if (!pending.length) {
-            if (!document.parsing) break;
-            await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
+            if (!scope.reading && !hasMoreDeferred) break;
+            if (scope.reading) await delay(PAGE_WAIT_MS, undefined, { signal: controller.signal });
           } else {
             let jointGlossary = false;
             if (!glossaryChecked && (jobProvider.translateWithGlossary || jobProvider.extractGlossary)) {
               const maxSegments = jobProvider.batch?.maxSegments ?? 8;
               const maxCharacters = jobProvider.batch?.maxCharacters ?? 3500;
               const pendingCharacters = pending.reduce((sum, block) => sum + block.text.length, 0);
-              if (job.total > maxSegments || pendingCharacters > maxCharacters) {
+              const multiChapterBook = isBookDocument(document) && (document.chapters?.length ?? 0) >= 2;
+              const wholeTranslatable = multiChapterBook ? document.blocks.filter(isTranslatable).length : job.total;
+              if (wholeTranslatable > maxSegments || pendingCharacters > maxCharacters) {
                 glossaryChecked = true;
                 const cached = store.get(glossaryCacheKey);
                 if (cached !== undefined) {
                   glossary = cached || undefined;
+                } else if (multiChapterBook && jobProvider.extractGlossary) {
+                  // Books sample across chapters once so every chapter shares consistent terminology.
+                  const sample = bookGlossarySample(document.blocks, document.name, document.chapters, document.metadata);
+                  if (sample.trim()) {
+                    try {
+                      glossary = await jobProvider.extractGlossary(sample, input.sourceLanguage ?? 'auto', input.targetLanguage, controller.signal);
+                      if (glossary) store.set(glossaryCacheKey, glossary);
+                    } catch (error) {
+                      if (controller.signal.aborted) throw error;
+                    }
+                  }
                 } else if (jobProvider.translateWithGlossary) {
                   // Piggyback glossary extraction on Batch 0: saves a full call and shows Page 1 immediately.
                   jointGlossary = true;
@@ -377,14 +526,14 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
                     }
                   }
                 }
-              } else if (!document.parsing) {
+              } else if (!scope.reading) {
                 glossaryChecked = true;
               }
             }
             // When extracting a joint glossary during progressive parsing, send only Batch 0 (up to 8 blocks / 4k chars)
             // so its leftover blocks merge into full batches with pages 3+ as soon as Batch 0 returns.
             let selected = pending;
-            if (jointGlossary && document.parsing) {
+            if (jointGlossary && scope.reading) {
               const limit = Math.min(jobProvider.batch?.maxSegments ?? 8, 8);
               selected = [];
               let chars = 0;
@@ -419,14 +568,15 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
               return saving;
             };
             const baseContext = glossary
-              ? [titleContext(document.blocks, document.name), glossary].filter(Boolean).join('\n\n')
+              ? [titleContext(document.blocks, document.name, 160, document.metadata), glossary].filter(Boolean).join('\n\n')
               : jointGlossary
-                ? titleContext(document.blocks, document.name)
-                : documentContext(document.blocks, document.name) || undefined;
-            const localContexts = blockContexts(document.blocks);
+                ? titleContext(document.blocks, document.name, 160, document.metadata)
+                : documentContext(document.blocks, document.name, 1500, document.metadata) || undefined;
+            const localContexts = blockContexts(document.blocks, 220, document.chapters);
             const wave = (async () => {
               const result = await jobBroker.translate({
-                ...input,
+                targetLanguage: input.targetLanguage,
+                sourceLanguage: input.sourceLanguage,
                 context: baseContext,
                 glossary,
                 extractGlossary: jointGlossary,
@@ -448,7 +598,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
             void wave.finally(() => inFlight.delete(wave));
             // Wait for Batch 0 when extracting the glossary (or when parsing is already done);
             // while pages are still arriving with glossary ready, keep polling so new chunks fill idle slots immediately.
-            if (jointGlossary || !document.parsing) await wave;
+            if (jointGlossary || !scope.reading) await wave;
           }
           const current = await store.load(record.document.id);
           if (!current) throw new Error('Document was deleted');
@@ -558,21 +708,50 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     const record = await store.load(request.params.id);
     if (!record) { response.status(404).json({ error: 'Document not found' }); return; }
     const selected = typeof request.query.targetLanguage === 'string' ? request.query.targetLanguage : record.latestLanguage || 'unknown';
-    const format = request.query.format === 'md' ? 'md' : 'html';
+    const format = request.query.format === 'md' ? 'md' : request.query.format === 'epub' ? 'epub' : 'html';
     const mode = request.query.mode === 'translated' ? 'translated' : 'bilingual';
+    const chapterId = typeof request.query.chapterId === 'string' && request.query.chapterId ? request.query.chapterId : undefined;
+    let scopedBlocks = record.document.blocks;
+    if (chapterId) {
+      const chapter = record.document.chapters?.find(item => item.id === chapterId);
+      if (!chapter) { response.status(404).json({ error: 'Chapter not found' }); return; }
+      if (chapter.parsed === false) { response.status(409).json({ error: 'This chapter has not been parsed yet. Open or translate it first.' }); return; }
+      scopedBlocks = record.document.blocks.slice(chapter.startBlock, chapter.endBlock);
+    } else if (request.query.allowPartial !== 'true' && record.document.chapters?.some(item => item.parsed === false)) {
+      const unparsed = record.document.chapters.filter(item => item.parsed === false).length;
+      response.status(409).json({ error: `${unparsed} chapters have not been parsed yet. Complete book translation or explicitly export with allowPartial=true.` });
+      return;
+    }
     const units = record.translations[selected]?.units || {};
-    const missing = record.document.blocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
+    const missing = scopedBlocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
     if (missing.length && request.query.allowPartial !== 'true') { response.status(409).json({ error: `${missing.length} blocks are untranslated. Complete translation or explicitly export with allowPartial=true.` }); return; }
+    const stem = chapterId ? `${record.document.name.replace(/\.[^.]+$/, '')}-${chapterId}` : record.document.name;
+    if (format === 'epub') {
+      const rawImages = new Map<string, Buffer>();
+      const assetNames = new Set(scopedBlocks.flatMap(block => block.asset && usesAssetImage(block) ? [block.asset] : []));
+      if (record.document.metadata?.coverAsset) assetNames.add(record.document.metadata.coverAsset);
+      for (const name of assetNames) {
+        const path = store.assetPath(record.document.id, name);
+        if (path) {
+          const bytes = await readFile(path).catch(() => Buffer.alloc(0));
+          if (bytes.length) rawImages.set(name, bytes);
+        }
+      }
+      response.type('application/epub+zip');
+      response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${stem.replace(/\.epub$/i, '')}.${selected}.epub`)}`);
+      response.send(exportEpub(record, selected, mode, rawImages, { chapterId }));
+      return;
+    }
     response.type(format === 'md' ? 'text/markdown' : 'text/html');
-    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${record.document.name}.${selected}.${format}`)}`);
+    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${stem}.${selected}.${format}`)}`);
     response.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");
     // Figures are embedded so the exported file stands alone.
     const images = new Map<string, string>();
-    for (const block of record.document.blocks) {
-      const path = block.asset ? store.assetPath(record.document.id, block.asset) : undefined;
-      if (path) images.set(block.asset!, `data:${assetMimeType(block.asset!)};base64,${(await readFile(path).catch(() => Buffer.alloc(0))).toString('base64')}`);
+    for (const block of scopedBlocks) {
+      const path = block.asset && usesAssetImage(block) ? store.assetPath(record.document.id, block.asset) : undefined;
+      if (path && !images.has(block.asset!)) images.set(block.asset!, `data:${assetMimeType(block.asset!)};base64,${(await readFile(path).catch(() => Buffer.alloc(0))).toString('base64')}`);
     }
-    response.send(exportDocument(record, selected, format, mode, images));
+    response.send(exportDocument(record, selected, format, mode, images, { chapterId }));
   });
   app.use('/api', (_request, response) => response.status(404).json({ error: 'API route not found' }));
   const reader = resolve(repoRoot, 'apps/reader/dist');

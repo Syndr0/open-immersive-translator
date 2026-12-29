@@ -1,8 +1,8 @@
 import { basename } from 'node:path';
 import type { LocalApi } from './api.ts';
 
-export const MAX_BYTES = 25 * 1024 * 1024;
-export const SUPPORTED = /\.(pdf|txt|md|markdown|html?|docx)$/i;
+export const MAX_BYTES = 150 * 1024 * 1024;
+export const SUPPORTED = /\.(pdf|epub|txt|md|markdown|html?|docx)$/i;
 /** Files translated at once. More would mostly wait on the same provider and parser. */
 export const PARALLEL_FILES = 3;
 

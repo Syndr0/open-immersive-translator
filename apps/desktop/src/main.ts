@@ -114,7 +114,7 @@ const actions: MenuActions = {
   translateFiles: () => {
     void dialog.showOpenDialog({
       title: strings.chooseFiles, properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'md', 'markdown', 'txt', 'html', 'htm'] }],
+      filters: [{ name: 'Documents and Books', extensions: ['pdf', 'epub', 'docx', 'md', 'markdown', 'txt', 'html', 'htm'] }],
     }).then(result => { if (!result.canceled) void translate(result.filePaths); });
   },
   setLanguage: code => { targetLanguage = code; saveSettings(); refresh(); },

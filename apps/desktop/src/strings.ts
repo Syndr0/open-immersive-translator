@@ -36,8 +36,8 @@ const STRINGS = {
     chooseFiles: 'Choose documents to translate',
     translated: 'Translated',
     translationFailed: 'Translation failed',
-    unsupported: 'Choose a PDF, DOCX, Markdown, TXT or HTML document.',
-    tooLarge: 'Choose a file of 25 MB or less.',
+    unsupported: 'Choose a PDF, EPUB, DOCX, Markdown, TXT or HTML file.',
+    tooLarge: 'Choose a file of 150 MB or less.',
     startFailed: 'The local service did not start',
     startFailedDetail: (log: string) => `See ${log} for details, or start it with npm start in the project folder.`,
     services: {
@@ -73,8 +73,8 @@ const STRINGS = {
     chooseFiles: '选择要翻译的文档',
     translated: '翻译完成',
     translationFailed: '翻译失败',
-    unsupported: '请选择 PDF、DOCX、Markdown、TXT 或 HTML 文档。',
-    tooLarge: '请选择不超过 25 MB 的文件。',
+    unsupported: '请选择 PDF、EPUB、DOCX、Markdown、TXT 或 HTML 文件。',
+    tooLarge: '请选择不超过 150 MB 的文件。',
     startFailed: '本地服务未能启动',
     startFailedDetail: (log: string) => `详情见 ${log}，或在项目文件夹中运行 npm start。`,
     services: {

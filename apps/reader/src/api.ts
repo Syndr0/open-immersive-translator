@@ -1,13 +1,16 @@
-import type { DocumentBlock } from '@oit/core/document';
+import type { ChapterProgress, DocumentBlock, DocumentChapter, DocumentKind, DocumentMetadata } from '@oit/core/document';
 
-export type { DocumentBlock };
+export type { ChapterProgress, DocumentBlock, DocumentChapter, DocumentKind, DocumentMetadata };
 
 export interface ReadingDocument {
   id: string;
   name: string;
   format: string;
+  kind?: DocumentKind;
   sourceHash: string;
   pageCount?: number;
+  metadata?: DocumentMetadata;
+  chapters?: DocumentChapter[];
   blocks: DocumentBlock[];
   warnings: string[];
   createdAt: string;
@@ -19,16 +22,21 @@ export interface DocumentSummary {
   id: string;
   name: string;
   format: string;
+  kind?: DocumentKind;
   pageCount?: number;
+  chapterCount?: number;
   blockCount: number;
   createdAt: string;
 }
 
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 150 * 1024 * 1024;
 
 export interface DocumentResponse {
   document: ReadingDocument;
   translations?: { targetLanguage: string; units: Record<string, string> };
+  chapterId?: string;
+  totalBlocks?: number;
+  chapterProgress?: Record<string, ChapterProgress>;
 }
 
 export interface Health {
@@ -45,6 +53,7 @@ export interface TranslationJob {
   total: number;
   /** Share done, 0–1; it never goes back while the job runs. */
   progress?: number;
+  chapterId?: string;
   error?: string;
 }
 

@@ -25,7 +25,8 @@ const MARKER = /^(?:[^\p{L}\p{N}"'“‘«]|\(\s*[\p{L}\p{N}]{1,4}\s*\)|\p{N}{1,
 const CODE = /[{}<>=|\\^~`$#@]|->|←|→|::|\w\(|\b\w+_\w|(?:^|\s)--?[A-Za-z]|:\/\/|(?:\.\s*){3,}/u;
 const CAPTION = /^(?:Figure|Fig\.|Table|Algorithm)\s*[A-Z]?\d+(?:\.\d+)?\s*[:.|]/i;
 const NUMBERED_HEADING = /^(?:\d+(?:\.\d+)*\.?|[A-Z](?:\.\d+)+|[IVX]+\.)\s+\p{Lu}/u;
-const NAMED_HEADING = /^(?:Abstract|Introduction|Related Work|Background|Method(?:s|ology)?|Experiments?|Results|Discussion|Conclusions?|Limitations|Acknowledge?ments?|References|Bibliography|Appendix(?:\s+[A-Z])?)\s*$/i;
+const CHAPTER_HEADING = /^(?:(?:Part|Book|Unit|Module|Chapter|Ch\.?|Appendix|Lecture)\s+(?:[IVXLCDM]+|\d+|[A-Z])(?:\b|[:.\-–—\s])|第\s*[零一二三四五六七八九十百千万0-9]+\s*[部卷篇章回节])/i;
+const NAMED_HEADING = /^(?:Abstract|Introduction|Preface|Foreword|Prologue|Epilogue|Afterword|Related Work|Background|Method(?:s|ology)?|Experiments?|Results|Discussion|Conclusions?|Summary|Exercises|Problems|Limitations|Acknowledge?ments?|References|Bibliography|Glossary|Index|Appendix(?:\s+[A-Z])?)\s*$/i;
 const BULLET = /^([•◦▪‣∙·\-–—*])\s+/;
 const ENUMERATED = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)])\s+/;
 const REFERENCE_START = /^\[\d{1,3}\]\s/;
@@ -225,11 +226,11 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       const larger = line.size >= body * 1.12;
       const smaller = small(line.size);
       const heading = text.length <= 120 && !SENTENCE_END.test(text.replace(/\s*\.$/, ''))
-        && (NAMED_HEADING.test(text) || (larger && text.length > 1) || (NUMBERED_HEADING.test(text) && text.length <= 80 && !/[,;]$/.test(text) && line.size >= body * 0.98));
+        && (NAMED_HEADING.test(text) || CHAPTER_HEADING.test(text) || (larger && text.length > 1) || (NUMBERED_HEADING.test(text) && text.length <= 80 && !/[,;]$/.test(text) && line.size >= body * 0.98));
       if (heading && !(open?.type === 'heading' && open.last.page === page && Math.abs(open.last.size - line.size) < 0.5 && open.last.y - line.y < line.size * 1.8)) {
         close();
         const numbering = /^(\d+(?:\.\d+)*)\.?\s/.exec(text)?.[1];
-        const level = larger && line.size >= body * 1.5 ? 1 : numbering ? Math.min(4, numbering.split('.').length + 1) : 2;
+        const level = (larger && line.size >= body * 1.5) || CHAPTER_HEADING.test(text) ? 1 : numbering ? Math.min(4, numbering.split('.').length + 1) : 2;
         open = { type: 'heading', text, level, page, last: line };
         inReferences = /^(?:\d+\.?\s*)?(?:References|Bibliography)$/i.test(text);
         continue;

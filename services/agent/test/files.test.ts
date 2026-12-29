@@ -35,7 +35,7 @@ test('local imports reject symlink escapes, sibling-prefix paths, directories an
     await assert.rejects(() => readInput(config, { localPath: link }, active()), /outside OIT_INPUT_ROOTS/);
     await assert.rejects(() => readInput(config, { localPath: allowed }, active()), /regular file/);
     const big = join(allowed, 'big.pdf'); await writeFile(big, ''); await truncate(big, MAX_INPUT_BYTES + 1);
-    await assert.rejects(() => readInput(config, { localPath: big }, active()), /25 MB/);
+    await assert.rejects(() => readInput(config, { localPath: big }, active()), /150 MB/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
