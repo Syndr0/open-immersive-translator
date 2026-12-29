@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync, strFromU8 } from 'fflate';
 import { formatTable, type BlockType, type DocumentBlock } from '@oit/core';
+import { imageDimensions, mineruRenderScale, pixelsToPt } from './image-size.ts';
 import type { DocumentAsset } from './store.ts';
 
 /**
@@ -14,33 +16,89 @@ import type { DocumentAsset } from './store.ts';
  */
 
 type Block = Omit<DocumentBlock, 'id'>;
-interface MineruCaption { content?: string }
+export type MineruBBox = [number, number, number, number];
+interface MineruCaption { content?: string; bbox?: MineruBBox }
 interface MineruBlock {
   type: string; sub_type?: string; level?: number; content?: string; image_source?: string;
+  bbox?: MineruBBox;
   captions?: MineruCaption[]; footnotes?: MineruCaption[];
 }
 export interface MineruResult { pages: Array<{ page_idx: number; blocks: MineruBlock[] }>; metadata?: { document?: { page_count?: number } } }
 
 const DROPPED = new Set(['header', 'footer', 'page_number', 'aside_text', 'page_header', 'page_footer']);
-const SENTENCE_END = /[.!?:;。！？：；)\]]["'”’]?$/;
+/** Text that has come to an end: closing punctuation, also inside a formula MinerU closed after it (`$q.$`). */
+const ENDED = /(?:[.!?:;。！？：；]["'”’)\]]*|[.!?]\s*\$)$/;
+/** Abbreviations whose full stop does not end a sentence. */
+const ABBREVIATION = /(?:\bet al|\be\.g|\bi\.e|\bcf|\bvs)\.$/;
+const FLOATS = new Set(['image', 'chart', 'table']);
+/** A caption MinerU set apart from its figure as ordinary text: `Figure 1. Decision paths…`, not `Figure 1 shows…`. */
+const CAPTION_TEXT = /^(?:\*\*)?(?:Figure|Fig\.|Table)\s*[A-Z]?\d+(?:\.\d+)*\s*[.:|](?:\*\*)?\s+\S/;
+/** A numbered statement or caption opens a block of its own wherever it stands. */
+const OPENS_BLOCK = /^(?:\*\*|(?:Theorem|Lemma|Proposition|Corollary|Definition|Algorithm|Assumption|Example|Remark|Claim|Fact|Figure|Fig\.|Table)\s*[A-Z]?\d|Proof\b)/;
+/** Text that opens with a raised mark, as only a footnote does. */
+const RAISED_MARK = /^\s*<sup>\s*(?:\d{1,2}|(?:\\?[*∗†‡§¶⋆])+)\s*<\/sup>/;
+const ORCID_AUTHOR = /\[[^\]\n]+\]\(https:\/\/orcid\.org\//;
 const THEOREM = /^(?:Theorem|Lemma|Proposition|Corollary|Definition|Algorithm|Assumption|Example|Remark|Claim|Fact|Proof)\b[^\n]{0,160}$/;
 const LIST_ITEM = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]|[•◦▪‣∙·\-–—*])\s+/;
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+/** Prefixes that legitimately keep their hyphen when split across a column/page break (e.g. `pre-` + `training`). */
+const COMPOUND_HYPHEN_PREFIXES = new Set([
+  'pre', 'post', 'non', 'self', 'semi', 'multi', 'cross', 'zero', 'one', 'two', 'few', 'fine',
+  'high', 'low', 'max', 'min', 'mid', 'sub', 'co', 're', 'bi', 'tri', 'log', 'in', 'out', 'end',
+  'real', 'open', 'full', 'half', 'top', 'all', 'well', 'long', 'short', 'large', 'small',
+  'text', 'image', 'vision', 'task', 'data', 'class', 'batch', 'layer', 'step', 'stage', 'scale',
+  'time', 'world', 'level', 'based', 'free', 'wise', 'like', 'style', 'left', 'right', 'single',
+  'double', 'dual', 'inter', 'intra', 'over', 'under', 'meta', 'auto', 'zero', 'anti', 'de',
+]);
+
+/** Joins a paragraph fragment split across a column or page break, repairing hyphenated word breaks. */
+function joinContinuation(previous: string, next: string): string {
+  const hyphen = /([A-Za-z]{2,})-$/.exec(previous);
+  if (hyphen && /^[a-z]/.test(next)) {
+    return COMPOUND_HYPHEN_PREFIXES.has(hyphen[1]!.toLowerCase()) ? `${previous}${next}` : `${previous.slice(0, -1)}${next}`;
+  }
+  // One link broken over two lines comes back as two links to the same address.
+  const open = /\[([^\]\n]+)\]\(([^\s()]+)\)$/.exec(previous), rest = /^\[([^\]\n]+)\]\(([^\s()]+)\)/.exec(next);
+  if (open && rest && open[2] === rest[2]) return `${previous.slice(0, open.index)}[${open[1]}${rest[1]}](${open[2]})${next.slice(rest[0].length)}`;
+  return `${previous} ${next}`;
+}
+
+/** Section numbering gives a heading's depth (`2` → 2, `2.1` → 3); MinerU reports one level for all of them. */
+function headingLevel(text: string, reported = 2): number {
+  const numbering = /^(\d+(?:\.\d+)*|[A-Z](?:\.\d+)+)\.?\s+\S/.exec(text)?.[1];
+  return Math.min(4, Math.max(2, reported, numbering ? numbering.split('.').length + 1 : 2));
+}
+
+const comparable = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+
+function validBBox(bbox: unknown): bbox is MineruBBox {
+  return Array.isArray(bbox) && bbox.length === 4
+    && bbox.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1)
+    && bbox[2]! > bbox[0]! && bbox[3]! > bbox[1]!;
+}
 
 /** MinerU output is Markdown-flavoured: decode entities and keep the text of the few HTML tags it emits. */
 function clean(text: string): string {
   return text
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _t: string, inner: string) => {
+      const core = inner.trim();
+      return core ? `${/^\s*/.exec(inner)![0]}**${core}**${/\s*$/.exec(inner)![0]}` : inner;
+    })
+    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _t: string, inner: string) => {
+      const core = inner.trim();
+      return core ? `${/^\s*/.exec(inner)![0]}*${core}*${/\s*$/.exec(inner)![0]}` : inner;
+    })
     .replace(/<sup>(.*?)<\/sup>/g, '$1').replace(/<sub>(.*?)<\/sub>/g, '$1').replace(/<\/?(?:span|b|i|em|strong|u)\b[^>]*>/g, '')
     .replace(/&(amp|lt|gt|quot|apos|nbsp);|&#(\d+);|&#x([0-9a-f]+);/gi, (match, name?: string, decimal?: string, hex?: string) => {
       if (name) return ENTITIES[name.toLowerCase()] ?? match;
       const code = decimal ? Number(decimal) : parseInt(hex!, 16);
       return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     })
-    // Math MinerU wrapped in escaped dollars (`\$v \leq \hat{v}\$`) is still math.
-    .replace(/\\\$([^$\n]+?)\\\$/g, (match, math: string) => /\\[A-Za-z]|[_^]/.test(math) ? `$${math}$` : match)
+    // Math MinerU wrapped in escaped dollars (`\$v \leq \hat{v}\$`) is still math; two amounts around a name (`gpt\_4o`) are not.
+    .replace(/\\\$([^$\n]+?)\\\$/g, (match, math: string) => /\\[A-Za-z]|(?<!\\)[_^]/.test(math) ? `$${math}$` : match)
     // Inline math as `$x$`, without the padding spaces some models add inside the delimiters.
-    .replace(/(?<!\$)\$(?!\$)\s*([^$\n]+?)\s*\$(?!\$)/g, (_match, math: string) => `$${math}$`)
+    .replace(/(?<![\\$])\$(?!\$)\s*([^$\n]+?)\s*\$(?!\$)/g, (_match, math: string) => `$${math}$`)
     .replace(/[ \t]+/g, ' ').trim();
 }
 
@@ -76,64 +134,102 @@ function singleColumnRows(table: string): string[] | undefined {
 }
 
 /**
- * Incrementally converts ordered MinerU page chunks into blocks and assets without holding
- * previous chunks' raw image buffers or re-converting earlier pages (`O(N)` for long textbooks).
+ * Whether `next` goes on with the unfinished paragraph `previous`. Starting in lower case is
+ * proof enough. A capital (`Pourreza and` + `Rafiei, 2024`) counts only right after a page or
+ * column break, when the text before it stops at a word instead of at punctuation.
  */
-export function createMineruAccumulator(assetPrefix = '') {
-  const blocks: Block[] = [];
-  let figures = 0, formulas = 0, tables = 0;
-  let lastProse: Block | undefined, lastPage = -1;
-  let pageCount = 0;
+function continues(previous: string, next: string, position: { pageBreak: boolean; from?: MineruBBox; to?: MineruBBox }): boolean {
+  if (LIST_ITEM.test(next) || (ENDED.test(previous) && !ABBREVIATION.test(previous))) return false;
+  if (previous.length < 25 && !/[A-Za-z]{2,}-$/.test(previous)) return false;
+  if (/^[\p{Ll}(,$&]/u.test(next)) return true;
+  const { pageBreak, from, to } = position;
+  const columnBreak = !!from && !!to && from[3] >= 0.6 && to[1] < from[1] && to[0] >= from[2] - 0.02;
+  return (pageBreak || columnBreak) && previous.length >= 60 && /[\p{L},]$/u.test(previous) && /^\p{Lu}/u.test(next) && !OPENS_BLOCK.test(next);
+}
 
-  const push = (result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } => {
+export interface MineruBlocks { blocks: Block[]; assets: DocumentAsset[]; pageCount: number }
+/** Page widths and heights in points by 1-based page number, for sizing images as printed. */
+export type PageSizes = ReadonlyMap<number, readonly [number, number]>;
+
+/**
+ * Turns MinerU's pages into blocks a few pages at a time, in page order, so a long book is
+ * never converted twice and the images of pages already read need not stay in memory.
+ * `push` returns every block so far, but only the images its own pages added.
+ */
+export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes) {
+  const blocks: Block[] = [];
+  let figures = 0, formulas = 0, tables = 0, pageCount = 0;
+  const prose = (text: string, page: number, type: BlockType = 'paragraph') => {
+    if (!text) return;
+    const item = type === 'paragraph' ? LIST_ITEM.exec(text) : null;
+    blocks.push(item ? { type: 'list', marker: item[1], text: text.slice(item[0].length), page } : { type, text, page });
+  };
+  // Prose a box held: a theorem title becomes a small heading, the statement one paragraph.
+  const boxed = (lines: string[], page: number) => {
+    const [first, ...rest] = lines;
+    if (first && THEOREM.test(first) && rest.length) { blocks.push({ type: 'heading', text: first, level: 4, page }); prose(rest.join(' '), page); }
+    else prose(lines.join(' '), page);
+  };
+  // The paragraph or list item the text may still carry on from, and where its last part stands.
+  let lastProse: Block | undefined, lastPage = -1, lastBox: MineruBBox | undefined;
+  // Page headers seen so far and the title, which MinerU now and then reads as body text on a later page.
+  const runningHeads = new Set<string>();
+  let previousPage = 0;
+
+  const snapshot = () => ({ blocks: blocks.filter(block => block.text.trim() || block.asset).map(block => ({ ...block })), pageCount });
+  const push = (result: MineruResult, files: Record<string, Uint8Array>): MineruBlocks => {
     const newAssets: DocumentAsset[] = [];
-    const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table') => {
+    const image = (source: string | undefined, kind: 'figure' | 'formula' | 'table', pageNumber: number) => {
       const bytes = source ? files[source] : undefined;
       const extension = source?.toLowerCase().match(/\.(png|jpe?g)$/)?.[1];
       if (!bytes?.length || !extension) return undefined;
       const index = kind === 'figure' ? ++figures : kind === 'formula' ? ++formulas : ++tables;
       const name = `${assetPrefix}${kind}-${index}.${extension === 'png' ? 'png' : 'jpg'}`;
       newAssets.push({ name, bytes: Buffer.from(bytes) });
-      return name;
+      const dims = imageDimensions(bytes);
+      const widthPt = dims ? pixelsToPt(dims.width, mineruRenderScale(pageSizes?.get(pageNumber))) : undefined;
+      return { name, widthPt };
     };
-    const prose = (text: string, page: number, type: BlockType = 'paragraph') => {
-      if (!text) return;
-      const item = type === 'paragraph' ? LIST_ITEM.exec(text) : null;
-      blocks.push(item ? { type: 'list', marker: item[1], text: text.slice(item[0].length), page } : { type, text, page });
-    };
-    // Prose a box held: a theorem title becomes a small heading, the statement one paragraph.
-    const boxed = (lines: string[], page: number) => {
-      const [first, ...rest] = lines;
-      if (first && THEOREM.test(first) && rest.length) { blocks.push({ type: 'heading', text: first, level: 4, page }); prose(rest.join(' '), page); }
-      else prose(lines.join(' '), page);
-    };
-
-    const sortedPages = [...result.pages].sort((a, b) => a.page_idx - b.page_idx);
     if (result.metadata?.document?.page_count) pageCount = result.metadata.document.page_count;
-    for (const page of sortedPages) {
+    for (const page of [...result.pages].sort((a, b) => a.page_idx - b.page_idx)) {
       const number = page.page_idx + 1;
-      if (number > pageCount) pageCount = number;
-      for (const raw of page.blocks) {
-        if (DROPPED.has(raw.type)) continue;
-        const text = clean(raw.content ?? '');
+      pageCount = Math.max(pageCount, number);
+      // Nothing carries on over a page that was not read.
+      if (number !== previousPage + 1) lastProse = undefined;
+      previousPage = number;
+      // A footnote MinerU lists ahead of the page's text, even ahead of the title, goes after it.
+      const firstText = page.blocks.findIndex(block => !DROPPED.has(block.type) && block.type !== 'page_footnote');
+      const early = page.blocks.slice(0, Math.max(0, firstText)).filter(block => block.type === 'page_footnote');
+      let afterFloat = false;
+      for (const raw of [...page.blocks.filter(block => !early.includes(block)), ...early]) {
+        const box = validBBox(raw.bbox) ? raw.bbox : undefined;
+        if (DROPPED.has(raw.type)) {
+          if (raw.type === 'header' || raw.type === 'page_header') runningHeads.add(comparable(clean(raw.content ?? '')));
+          continue;
+        }
+        let text = clean(raw.content ?? '');
+        if (raw.type === 'text' && box && box[3] <= 0.12 && text && runningHeads.has(comparable(text))) continue;
+        const besideFloat = afterFloat;
+        afterFloat = FLOATS.has(raw.type);
         const captions = (raw.captions ?? []).map(caption => clean(caption.content ?? '')).filter(Boolean);
         const notes = (raw.footnotes ?? []).map(note => clean(note.content ?? '')).filter(Boolean);
         const before = blocks.length;
         switch (raw.type) {
           case 'doc_title': case 'title':
-            if (text) blocks.push({ type: 'heading', text, level: 1, page: number }); break;
+            runningHeads.add(comparable(text));
+            blocks.push({ type: 'heading', text, level: 1, page: number }); break;
           case 'paragraph_title':
-            if (text) blocks.push({ type: 'heading', text, level: Math.min(4, Math.max(2, raw.level ?? 2)), page: number }); break;
+            blocks.push({ type: 'heading', text, level: headingLevel(text, raw.level), page: number }); break;
           case 'equation': case 'interline_equation': {
-            const asset = image(raw.image_source, 'formula');
+            const img = image(raw.image_source, 'formula', number);
             // LaTeX renders; the crop stays for an agent to check or repair it.
             const latex = (raw.content ?? '').replace(/&(lt|gt|amp);/g, (_m, name: string) => ENTITIES[name]!).trim();
-            if (latex || asset) blocks.push({ type: 'formula', text: latex, page: number, ...(asset ? { asset } : {}) });
+            if (latex || img) blocks.push({ type: 'formula', text: latex, page: number, ...(img ? { asset: img.name, ...(img.widthPt ? { widthPt: img.widthPt } : {}) } : {}) });
             break;
           }
           case 'image': case 'chart': {
-            const asset = image(raw.image_source, 'figure');
-            if (asset) blocks.push({ type: 'figure', text: '', asset, page: number });
+            const img = image(raw.image_source, 'figure', number);
+            if (img) blocks.push({ type: 'figure', text: '', asset: img.name, ...(img.widthPt ? { widthPt: img.widthPt } : {}), page: number });
             for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
             break;
           }
@@ -142,8 +238,8 @@ export function createMineruAccumulator(assetPrefix = '') {
             // A captionless single-column pipe table is a boxed theorem or note, not a data table.
             if (rows && !captions.length) { boxed(rows.map(clean), number); break; }
             for (const caption of captions) blocks.push({ type: 'caption', text: caption, page: number });
-            const asset = image(raw.image_source, 'table');
-            if (asset) { blocks.push({ type: 'table', text: '', asset, page: number }); break; }
+            const img = image(raw.image_source, 'table', number);
+            if (img) { blocks.push({ type: 'table', text: '', asset: img.name, ...(img.widthPt ? { widthPt: img.widthPt } : {}), page: number }); break; }
             const html = /<table\b/i.test(raw.content ?? '') ? htmlTableRows(raw.content!) : undefined;
             if (html) blocks.push({ type: 'table', text: formatTable(html), page: number });
             else if (rows) boxed(rows.map(clean), number);
@@ -154,36 +250,53 @@ export function createMineruAccumulator(assetPrefix = '') {
             if (raw.sub_type === 'algorithm' && /[a-z]{3,}\s+[a-z]{3,}/i.test(text) && !/[;{}]\s*$/m.test(raw.content ?? '')) boxed((raw.content ?? '').split('\n').map(clean).filter(Boolean), number);
             else if (raw.content?.trim()) blocks.push({ type: 'code', text: raw.content.replace(/\s+$/, ''), page: number });
             break;
-          case 'ref_text': prose(text, number, 'reference'); break;
+          case 'ref_text': {
+            // The rest of an entry cut by a page break has no `[12]` of its own.
+            const entry = blocks.at(-1);
+            if (entry?.type === 'reference' && /^\[\d+\]/.test(entry.text) && !/^\[\d+\]\s/.test(text)) { entry.text = joinContinuation(entry.text, text); continue; }
+            prose(text, number, 'reference'); break;
+          }
           case 'page_footnote': case 'footnote': prose(text, number, 'footnote'); break;
           case 'list':
             for (const line of (raw.content ?? '').split('\n').map(clean).filter(Boolean)) prose(line, number);
             break;
           default: {
-            // A paragraph cut by a page break continues in lower case on the next page.
-            if (lastProse && lastPage === number - 1 && !SENTENCE_END.test(lastProse.text) && /^[\p{Ll}(,$]/u.test(text)) { lastProse.text = `${lastProse.text} ${text}`; lastPage = number; continue; }
+            if (besideFloat && CAPTION_TEXT.test(text)) { afterFloat = true; blocks.push({ type: 'caption', text, page: number }); break; }
+            if (box && box[1] >= 0.5 && RAISED_MARK.test(raw.content ?? '')) { prose(text, number, 'footnote'); break; }
+            // A paragraph cut by a column or page break, or by a figure set at the top of a page, continues
+            // mid-word (`compro-` + `mises`) or mid-sentence (`... learns a` + `multi-modal ...`).
+            if (lastProse && continues(lastProse.text, text, { pageBreak: lastPage !== number, from: lastBox, to: box })) {
+              lastProse.text = joinContinuation(lastProse.text, text); lastPage = number; lastBox = box; continue;
+            }
+            // Journal title pages give each author a line of name and affiliation; MinerU runs several into one.
+            if (number === 1) {
+              text = text.replace(/https:\/\/orcid\.org\//gi, 'https://orcid.org/');
+              if (text.search(ORCID_AUTHOR) === 0) {
+                // A line of names and affiliations is not prose that later text could carry on.
+                prose(text.replace(new RegExp(`\\s+(?=${ORCID_AUTHOR.source})`, 'g'), '\n'), number); lastProse = undefined; continue;
+              }
+            }
             prose(text, number);
           }
         }
         for (const note of notes) blocks.push({ type: 'footnote', text: note, page: number });
         const added = blocks.slice(before);
         const tail = added.at(-1);
-        if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; }
-        else if (added.some(block => block.type !== 'footnote')) lastProse = undefined;
+        // Figures, tables, numbered algorithms and footnotes are set into the text, not part of it: what they interrupt goes on after them.
+        const inset = FLOATS.has(raw.type) && added.some(block => block.type === 'figure' || block.type === 'table' || block.type === 'caption')
+          || raw.type === 'code' && /^Algorithm\s+\d/.test(text) || added.every(block => block.type === 'footnote' || block.type === 'caption');
+        if (inset) continue;
+        if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; lastBox = box; }
+        else lastProse = undefined;
       }
     }
-    return { blocks: blocks.map(block => ({ ...block })), assets: newAssets, pageCount };
+    return { ...snapshot(), assets: newAssets };
   };
-
-  return {
-    push,
-    snapshot: () => ({ blocks: blocks.map(block => ({ ...block })), pageCount }),
-  };
+  return { push, snapshot };
 }
 
-export function mineruBlocks(result: MineruResult, files: Record<string, Uint8Array>): { blocks: Block[]; assets: DocumentAsset[]; pageCount: number } {
-  return createMineruAccumulator().push(result, files);
-}
+export const mineruBlocks = (result: MineruResult, files: Record<string, Uint8Array>, pageSizes?: PageSizes): MineruBlocks =>
+  createMineruAccumulator('', pageSizes).push(result, files);
 
 /** MinerU's structured pages and the images they reference, before conversion to blocks. */
 export interface MineruOutput { result: MineruResult; files: Record<string, Uint8Array> }
@@ -196,13 +309,159 @@ export function unpackMineruArchive(zip: Uint8Array): MineruOutput {
   return { result: JSON.parse(strFromU8(structured)) as MineruResult, files };
 }
 
-/** Joins the outputs of page ranges read separately. Page numbers and image names are absolute, so they never collide. */
-export function joinMineruOutputs(outputs: MineruOutput[]): MineruOutput {
-  return {
-    result: { pages: outputs.flatMap(output => output.result.pages).sort((a, b) => a.page_idx - b.page_idx), metadata: outputs.find(output => output.result.metadata)?.result.metadata },
-    files: Object.assign({}, ...outputs.map(output => output.files)),
-  };
+export interface TableCropJob {
+  image_source: string;
+  page_idx: number;
+  bbox: MineruBBox;
+  min_y: number | null;
+  max_y: number | null;
+  kind?: 'table' | 'image';
+  min_x?: number | null;
+  max_x?: number | null;
 }
+
+/**
+ * Finds MinerU table blocks that have both an image crop and normalized page bbox,
+ * together with vertical neighbor bounds on the same page so padded re-cropping
+ * captures clipped `\toprule`/`\bottomrule` borders without bleeding into captions.
+ */
+export function tableCropJobs(result: MineruResult, files: Record<string, Uint8Array>): TableCropJob[] {
+  const jobs: TableCropJob[] = [];
+  for (const page of result.pages) {
+    // Gather every non-table bounding box (including captions, footnotes, headers/footers) on this page.
+    const boxes: Array<{ owner: MineruBlock; isTableSelf: boolean; bbox: MineruBBox }> = [];
+    for (const block of page.blocks) {
+      if (validBBox(block.bbox)) boxes.push({ owner: block, isTableSelf: true, bbox: block.bbox });
+      for (const ann of [...(block.captions ?? []), ...(block.footnotes ?? [])]) {
+        if (validBBox(ann.bbox)) boxes.push({ owner: block, isTableSelf: false, bbox: ann.bbox });
+      }
+    }
+    for (const block of page.blocks) {
+      if (block.type !== 'table' || !block.image_source || !files[block.image_source] || !validBBox(block.bbox)) continue;
+      // Match mineruBlocks(): captionless single-column pipe tables become prose boxes, not table images.
+      const captions = (block.captions ?? []).map(c => clean(c.content ?? '')).filter(Boolean);
+      if (singleColumnRows(block.content ?? '') && !captions.length) continue;
+      const [x0, y0, x1, y1] = block.bbox;
+      let minY: number | null = null;
+      let maxY: number | null = null;
+      for (const other of boxes) {
+        if (other.owner === block && other.isTableSelf) continue;
+        const [ox0, oy0, ox1, oy1] = other.bbox;
+        // Ignore boxes in another column that do not horizontally overlap this table.
+        if (ox1 <= x0 || ox0 >= x1) continue;
+        if (oy1 <= y0 + 0.004) minY = minY === null ? oy1 : Math.max(minY, oy1);
+        if (oy0 >= y1 - 0.004) maxY = maxY === null ? oy0 : Math.min(maxY, oy0);
+      }
+      jobs.push({ image_source: block.image_source, page_idx: page.page_idx, bbox: block.bbox, min_y: minY, max_y: maxY });
+    }
+  }
+  return jobs;
+}
+
+/**
+ * Finds MinerU figure (`image`) blocks with normalized page bboxes plus both vertical
+ * and horizontal neighbor bounds so padded re-cropping recovers clipped figure labels
+ * (e.g. wide titles or axis labels extending slightly outside MinerU's detection box)
+ * without bleeding into adjacent columns or captions.
+ */
+export function figureCropJobs(result: MineruResult, files: Record<string, Uint8Array>): TableCropJob[] {
+  const jobs: TableCropJob[] = [];
+  for (const page of result.pages) {
+    const boxes: Array<{ owner: MineruBlock; isSelf: boolean; bbox: MineruBBox }> = [];
+    for (const block of page.blocks) {
+      if (validBBox(block.bbox)) boxes.push({ owner: block, isSelf: true, bbox: block.bbox });
+      for (const ann of [...(block.captions ?? []), ...(block.footnotes ?? [])]) {
+        if (validBBox(ann.bbox)) boxes.push({ owner: block, isSelf: false, bbox: ann.bbox });
+      }
+    }
+    for (const block of page.blocks) {
+      if (block.type !== 'image' || !block.image_source || !files[block.image_source] || !validBBox(block.bbox)) continue;
+      const [x0, y0, x1, y1] = block.bbox;
+      let minY: number | null = null;
+      let maxY: number | null = null;
+      let minX: number | null = null;
+      let maxX: number | null = null;
+      for (const other of boxes) {
+        if (other.owner === block && other.isSelf) continue;
+        const [ox0, oy0, ox1, oy1] = other.bbox;
+        if (ox1 > x0 && ox0 < x1) {
+          if (oy1 <= y0 + 0.004) minY = minY === null ? oy1 : Math.max(minY, oy1);
+          if (oy0 >= y1 - 0.004) maxY = maxY === null ? oy0 : Math.min(maxY, oy0);
+        }
+        if (oy1 > y0 && oy0 < y1) {
+          if (ox1 <= x0 + 0.004) minX = minX === null ? ox1 : Math.max(minX, ox1);
+          if (ox0 >= x1 - 0.004) maxX = maxX === null ? ox0 : Math.min(maxX, ox0);
+        }
+      }
+      jobs.push({ kind: 'image', image_source: block.image_source, page_idx: page.page_idx, bbox: block.bbox, min_y: minY, max_y: maxY, min_x: minX, max_x: maxX });
+    }
+  }
+  return jobs;
+}
+
+const PAD_TABLE_SCRIPT = [
+  'import base64, io, json, sys',
+  'import numpy as np',
+  'import pypdfium2 as pdfium',
+  'jobs = json.loads(sys.argv[1])',
+  'data = sys.stdin.buffer.read()',
+  'if not jobs or not data:',
+  '    print("{}")',
+  '    sys.exit(0)',
+  'doc = pdfium.PdfDocument(data)',
+  'base_scale, max_edge, trim_margin = 200.0 / 72.0, 3500.0, 6',
+  'by_page = {}',
+  'for job in jobs:',
+  '    by_page.setdefault(int(job["page_idx"]), []).append(job)',
+  'out = {}',
+  'for page_idx, page_jobs in by_page.items():',
+  '    if page_idx < 0 or page_idx >= len(doc):',
+  '        continue',
+  '    page = doc[page_idx]',
+  '    pw, ph = page.get_size()',
+  '    long_side = max(pw, ph)',
+  '    scale = min(base_scale, max_edge / long_side) if long_side > 0 else base_scale',
+  '    gap = 1.5 * scale',
+  '    img = page.render(scale=scale).to_pil().convert("RGB")',
+  '    w, h = img.size',
+  '    for job in page_jobs:',
+  '        is_image = job.get("kind") == "image"',
+  '        pad_x = (40.0 if is_image else 8.0) * scale',
+  '        pad_top = (14.0 if is_image else 6.0) * scale',
+  '        pad_bottom = (14.0 if is_image else 12.0) * scale',
+  '        x0, y0, x1, y1 = job["bbox"]',
+  '        px0, py0, px1, py1 = x0 * w, y0 * h, x1 * w, y1 * h',
+  '        nx0 = max(0.0, px0 - pad_x)',
+  '        if job.get("min_x") is not None:',
+  '            nx0 = max(nx0, min(px0, float(job["min_x"]) * w + gap))',
+  '        nx1 = min(float(w), px1 + pad_x)',
+  '        if job.get("max_x") is not None:',
+  '            nx1 = min(nx1, max(px1, float(job["max_x"]) * w - gap))',
+  '        ny0 = max(0.0, py0 - pad_top)',
+  '        if job.get("min_y") is not None:',
+  '            ny0 = max(ny0, min(py0, float(job["min_y"]) * h + gap))',
+  '        ny1 = min(float(h), py1 + pad_bottom)',
+  '        if job.get("max_y") is not None:',
+  '            ny1 = min(ny1, max(py1, float(job["max_y"]) * h - gap))',
+  '        if nx1 <= nx0 or ny1 <= ny0:',
+  '            continue',
+  '        crop = img.crop((int(nx0), int(ny0), int(nx1 + 0.999), int(ny1 + 0.999)))',
+  '        arr = np.asarray(crop)',
+  '        if arr.size > 0:',
+  '            mask = np.any(arr < 245, axis=2)',
+  '            if np.any(mask):',
+  '                ys = np.where(mask.any(axis=1))[0]',
+  '                xs = np.where(mask.any(axis=0))[0]',
+  '                crop = crop.crop((max(0, int(xs[0]) - trim_margin), max(0, int(ys[0]) - trim_margin), min(crop.width, int(xs[-1]) + 1 + trim_margin), min(crop.height, int(ys[-1]) + 1 + trim_margin)))',
+  '        buf = io.BytesIO()',
+  '        if str(job["image_source"]).lower().endswith(".png"):',
+  '            crop.save(buf, format="PNG", optimize=True)',
+  '        else:',
+  '            crop.save(buf, format="JPEG", quality=92, subsampling=0)',
+  '        out[job["image_source"]] = base64.b64encode(buf.getvalue()).decode("ascii")',
+  'doc.close()',
+  'print(json.dumps(out))',
+].join('\n');
 
 /** Reads MinerU's result archive: structured blocks plus the images they reference. */
 export function readMineruArchive(zip: Uint8Array) {
@@ -282,6 +541,11 @@ export class MineruService {
     return this.ready;
   }
 
+  private pythonExecutable(): string {
+    return this.env.MINERU_PYTHON?.trim() ? resolve(this.root, this.env.MINERU_PYTHON.trim())
+      : join(dirname(resolve(this.root, this.env.MINERU_COMMAND || '.venv-mineru/bin/mineru-kit')), 'python');
+  }
+
   /**
    * Whether MinerU would read this PDF from its text layer (`txt`) or by recognising page
    * images (`ocr`) if given the whole file, from MinerU's own classifier; `auto` when
@@ -290,8 +554,7 @@ export class MineruService {
    * file passes: it was then read by OCR, more than ten times slower.
    */
   async classify(input: Buffer, signal?: AbortSignal): Promise<OcrMode> {
-    const python = this.env.MINERU_PYTHON?.trim() ? resolve(this.root, this.env.MINERU_PYTHON.trim())
-      : join(dirname(resolve(this.root, this.env.MINERU_COMMAND || '.venv-mineru/bin/mineru-kit')), 'python');
+    const python = this.pythonExecutable();
     const script = 'import sys, pypdfium2\nfrom docvortex.document.pdf.classify import classify\ndata = sys.stdin.buffer.read()\nprint(classify(pypdfium2.PdfDocument(data), data))';
     await mkdir(this.workDirectory, { recursive: true }).catch(() => {});
     return new Promise<OcrMode>(resolveMode => {
@@ -305,6 +568,47 @@ export class MineruService {
     });
   }
 
+  /**
+   * Re-crops table and figure images from the source PDF with safe padding so MinerU's
+   * tight layout bounding boxes do not clip LaTeX table rules or wide figure labels.
+   * Fails open to MinerU's original crops if pypdfium2 is unavailable.
+   */
+  async padTableImages(input: Buffer, output: MineruOutput, signal?: AbortSignal): Promise<MineruOutput> {
+    const jobs = [...tableCropJobs(output.result, output.files), ...figureCropJobs(output.result, output.files)];
+    if (!jobs.length) return output;
+    const python = this.pythonExecutable();
+    await mkdir(this.workDirectory, { recursive: true }).catch(() => {});
+    const replaced = await new Promise<Record<string, Uint8Array> | undefined>(resolveCrops => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const child = spawn(python, ['-I', '-c', PAD_TABLE_SCRIPT, JSON.stringify(jobs)], {
+        cwd: this.workDirectory, stdio: ['pipe', 'pipe', 'ignore'], shell: false,
+        signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
+      });
+      child.stdout.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total <= 64 * 1024 * 1024) chunks.push(chunk);
+      });
+      child.on('error', () => resolveCrops(undefined));
+      child.on('close', code => {
+        if (code !== 0 || !chunks.length || total > 64 * 1024 * 1024) { resolveCrops(undefined); return; }
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, string>;
+          const next: Record<string, Uint8Array> = { ...output.files };
+          for (const [key, b64] of Object.entries(parsed)) {
+            if (typeof b64 === 'string' && b64.length > 0 && output.files[key]) {
+              next[key] = new Uint8Array(Buffer.from(b64, 'base64'));
+            }
+          }
+          resolveCrops(next);
+        } catch { resolveCrops(undefined); }
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    });
+    return replaced ? { result: output.result, files: replaced } : output;
+  }
+
   private async healthy(origin: string) {
     try { return (await fetch(`${origin}/v1/health`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
   }
@@ -316,7 +620,8 @@ export class MineruService {
   }
 
   async parse(name: string, input: Buffer, signal: AbortSignal = AbortSignal.timeout(1_200_000)) {
-    const { result, files } = await this.read(name, input, '', signal);
+    const raw = await this.read(name, input, '', signal);
+    const { result, files } = await this.padTableImages(input, raw, signal);
     return mineruBlocks(result, files);
   }
 
@@ -326,10 +631,12 @@ export class MineruService {
    * from the pages it is given.
    */
   async read(name: string, input: Buffer, pageRange = '', signal: AbortSignal = AbortSignal.timeout(1_200_000), ocrMode: OcrMode = 'auto', sha256sum?: string): Promise<MineruOutput> {
+    const timeoutMs = Math.max(100, Number(this.env.MINERU_TASK_TIMEOUT_MS) || 1_200_000);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     const json = { 'Content-Type': 'application/json' };
     const digest = sha256sum ?? createHash('sha256').update(input).digest('hex');
     const post = (origin: string, mode: OcrMode) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, signal);
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, deadline);
     const create = async (origin: string) => {
       try { return await post(origin, ocrMode); }
       catch (error) {
@@ -343,7 +650,7 @@ export class MineruService {
     try { response = await create(origin); }
     catch (error) {
       // A server found already running may have stopped since; start or find it again once.
-      if (!(error instanceof TypeError) || this.env.MINERU_URL?.trim() || signal.aborted) throw error;
+      if (!(error instanceof TypeError) || this.env.MINERU_URL?.trim() || deadline.aborted) throw error;
       if (this.child) { this.child.kill(); this.child = undefined; }
       this.ready = undefined;
       origin = await this.origin();
@@ -356,15 +663,15 @@ export class MineruService {
       const upload = firstFile.upload?.url;
       // The upload link must stay on the same local service.
       if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
-      await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, signal);
+      await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, deadline);
     }
     let task = created;
     try {
       // A loopback status check is cheap; checking often matters when a PDF is read in several parts.
       while (!['completed', 'failed', 'canceled'].includes(task.status)) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        signal.throwIfAborted();
-        task = await (await this.call(origin, `/v1/tasks/${encodeURIComponent(created.task_id)}`, {}, signal)).json() as Task;
+        await delay(100, undefined, { signal: deadline });
+        deadline.throwIfAborted();
+        task = await (await this.call(origin, `/v1/tasks/${encodeURIComponent(created.task_id)}`, {}, deadline)).json() as Task;
       }
     } catch (error) {
       await fetch(`${origin}/v1/tasks/${encodeURIComponent(created.task_id)}/cancel`, { method: 'POST', signal: AbortSignal.timeout(5000) }).catch(() => {});
@@ -373,7 +680,7 @@ export class MineruService {
     const file = task.files[0];
     if (task.status !== 'completed' || !file?.result_url) throw new Error(`MinerU could not read this PDF${file?.error?.message || task.error?.message ? `: ${(file?.error?.message || task.error?.message)!.slice(0, 300)}` : ''}`);
     if (new URL(file.result_url).origin !== origin) throw new Error('MinerU returned an unexpected result address');
-    const archive = new Uint8Array(await (await this.call(origin, new URL(file.result_url).pathname, {}, signal)).arrayBuffer());
+    const archive = new Uint8Array(await (await this.call(origin, new URL(file.result_url).pathname, {}, deadline)).arrayBuffer());
     return unpackMineruArchive(archive);
   }
 

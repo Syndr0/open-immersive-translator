@@ -70,3 +70,23 @@ test('local detection receives prose without inline identity tokens', async () =
   assert.equal(text, 'Read this research and keep .');
   assert.deepEqual(result.results, source.segments);
 });
+
+test('Latin prose skips browser language detection IPC when target uses a non-Latin script', async () => {
+  const detectedCalls: string[] = [];
+  const mixed = {
+    sourceLanguage: 'auto',
+    targetLanguage: 'zh-Hans',
+    segments: [{ id: 'en', text: 'English source sentence.' }, { id: 'zh', text: '简体中文句子。' }],
+  };
+  let submitted: string[] = [];
+  const result = await translateNeeded(mixed, controller().signal, async req => {
+    submitted = req.segments.map(s => s.id);
+    return { results: req.segments.map(s => ({ ...s, text: `T:${s.text}` })), errors: [] };
+  }, undefined, async value => {
+    detectedCalls.push(value);
+    return detected('zh-CN');
+  });
+  assert.deepEqual(detectedCalls, ['简体中文句子。'], 'pure-Latin text skips detect() for zh-Hans');
+  assert.deepEqual(submitted, ['en']);
+  assert.equal(result.results.length, 2);
+});

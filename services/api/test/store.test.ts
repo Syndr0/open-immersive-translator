@@ -192,3 +192,17 @@ test('a PDF still being read when the server stops keeps its pages and says wher
     await reopened.close();
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('initializing a second Store with recoverInterrupted: false leaves active parsing state intact', async () => {
+  const directory = await mkdtemp(`${tmpdir()}/oit-store-second-`);
+  try {
+    const first = new Store(directory); await first.initialize();
+    await first.create({ ...sample(ID_A), parsing: { pages: 2, total: 12 } }, Buffer.from('x'));
+    const second = new Store(directory); await second.initialize({ recoverInterrupted: false });
+    assert.deepEqual((await first.load(ID_A))!.document.parsing, { pages: 2, total: 12 });
+    second.finishInterrupted();
+    assert.equal((await first.load(ID_A))!.document.parsing, undefined);
+    await second.close();
+    await first.close();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

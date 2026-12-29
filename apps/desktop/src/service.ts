@@ -29,7 +29,7 @@ export interface ServiceOptions {
 }
 
 /**
- * Uses the local service if it is already running (the reader, extension and agent share it);
+ * Uses the local service if it is already running (the reader and extension share it);
  * otherwise starts this repository's API and waits for it to answer. Returns the process it
  * started, so the app can stop it on quit, or undefined when it found one running.
  */

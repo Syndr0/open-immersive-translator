@@ -12,7 +12,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: rgba(255, 255, 255, .05); --hover: rgba(255, 255, 255, .08); --text: #e7e9ea; --muted: #9aa5b1;
+    --surface: rgba(255, 255, 255, .05); --hover: rgba(255, 255, 255, .08); --text: #e7e9ea; --muted: #b2bac3;
     --border: rgba(255, 255, 255, .1); --border-strong: rgba(255, 255, 255, .16); --dash: rgba(255, 255, 255, .26); --primary: #eff3f4; --primary-hover: #d7dbdc; --on-primary: #0f1419;
     --field: rgba(255, 255, 255, .08); --field-hover: rgba(255, 255, 255, .13); --track: rgba(255, 255, 255, .14);
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238b98a5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
@@ -69,7 +69,8 @@ h1 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; te
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
 .menu-heading { padding: 6px 10px 2px 34px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px 7px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left; }
-.menu-item:hover, .menu-item:focus-visible { background: var(--hover); outline: none; }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--hover); outline: none; }
+.menu-item:disabled { opacity: .5; }
 .menu-check { display: inline-flex; width: 16px; }
 .menu-check svg { width: 16px; height: 16px; }
 .menu-label { display: flex; flex-direction: column; min-width: 0; }

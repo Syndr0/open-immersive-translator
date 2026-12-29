@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
-import type { Provider, SourceDocument } from '@oit/core';
+import { chapterProgress, translatableBlocks, type Provider, type SourceDocument } from '@oit/core';
 import { createApp } from '../src/app.ts';
-import { spliceChapterBlocks } from '../src/parser.ts';
+import { parseDocument, spliceChapterBlocks } from '../src/parser.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
@@ -192,13 +193,14 @@ test('PDF textbook imports extract embedded PDF outline bookmarks and metadata a
 });
 
 /** Builds an N-page outlined PDF so deferred MinerU textbook parsing (>= 40 pages) can be tested end-to-end. */
-function longOutlinedPdf(totalPages: number, chapterStarts: Array<{ title: string; page: number }>): Buffer {
+function longOutlinedPdf(totalPages: number, chapterStarts: Array<{ title: string; page: number }>, firstPage = ['Page 1 content.']): Buffer {
   const numbered: string[] = [];
   const push = (value: string) => { numbered.push(value); return numbered.length; };
   push(''); push(''); push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   const pageObjs: number[] = [];
   for (let p = 1; p <= totalPages; p++) {
-    const stream = `BT /F1 12 Tf 72 720 Td (Page ${p} content.) Tj ET`;
+    const lines = p === 1 ? firstPage : [`Page ${p} content.`];
+    const stream = `BT /F1 12 Tf 72 720 Td ${lines.map(line => `(${line}) Tj 0 -16 Td`).join(' ')} ET`;
     const c = push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     pageObjs.push(push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${c} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`));
   }
@@ -243,7 +245,8 @@ test('spliceChapterBlocks maintains chapter ordering and stable block IDs regard
   ]);
 });
 
-test('large outlined PDFs with MinerU open instantly with deferred chapters and parse only requested chapter pages on demand', async () => {
+/** The API with a stand-in for MinerU, whose uploads wait for `held`. */
+async function startBookApi(held: () => Promise<void> = async () => {}) {
   const dataDir = await mkdtemp(`${tmpdir()}/oit-deferred-pdf-`);
   const requestedRanges: string[] = [];
   let taskCounter = 0;
@@ -275,7 +278,7 @@ test('large outlined PDFs with MinerU open instantly with deferred chapters and 
         taskArchive.set(id, zipSync({ 'structured_content.json': strToU8(JSON.stringify(result)), 'images/eq.png': new Uint8Array(PNG) }));
         return send({ task_id: id, status: 'waiting-file', files: [{ file_id: `f_${id}`, status: 'waiting-file', upload: { url: `${origin}/v1/tasks/${id}/uploads/f_${id}` } }] });
       }
-      if (request.method === 'PUT') return send({ status: 'pending' });
+      if (request.method === 'PUT') { void held().then(() => send({ status: 'pending' })); return; }
       const statusMatch = /^\/v1\/tasks\/(job_\d+)$/.exec(request.url ?? '');
       if (statusMatch) return send({ task_id: statusMatch[1], status: 'completed', files: [{ status: 'completed', result_url: `${origin}/v1/files/${statusMatch[1]}/content` }] });
       const fileMatch = /^\/v1\/files\/(job_\d+)\/content$/.exec(request.url ?? '');
@@ -296,6 +299,17 @@ test('large outlined PDFs with MinerU open instantly with deferred chapters and 
   const server = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const close = async () => {
+    await api.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await new Promise<void>(resolve => mineru.close(() => resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  };
+  return { base, requestedRanges, close };
+}
+
+test('large outlined PDFs with MinerU open instantly with deferred chapters and parse only requested chapter pages on demand', async () => {
+  const { base, requestedRanges, close } = await startBookApi();
   try {
     const pdf = longOutlinedPdf(45, [
       { title: 'Chapter 1 Introduction', page: 1 },
@@ -344,10 +358,61 @@ test('large outlined PDFs with MinerU open instantly with deferred chapters and 
     assert.equal(epub.status, 200);
     const files = unzipSync(new Uint8Array(await epub.arrayBuffer()));
     assert.match(strFromU8(files['OEBPS/chapter-001.xhtml']!), /\[zh-Hans\] Bellman equation on page 31/);
-  } finally {
-    await api.close();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    await new Promise<void>(resolve => mineru.close(() => resolve()));
-    await rm(dataDir, { recursive: true, force: true });
-  }
+  } finally { await close(); }
+});
+
+test('a PDF is read as a book when added as one or long, and papers with bookmarks stay papers', async () => {
+  const sections = [{ title: '1 Introduction', page: 1 }, { title: '2 Method', page: 5 }, { title: '3 Results', page: 9 }];
+  const paper = ['A Survey of Methods', 'Abstract', ...Array.from({ length: 6 }, () => 'We study a long list of methods and compare what they get right.'), '1 Introduction'];
+  const read = async (pages: number, firstPage?: string[], kind?: 'book') => {
+    const document = await parseDocument('file.pdf', longOutlinedPdf(pages, sections, firstPage), { PARSER: 'basic' }, kind ? { kind } : {});
+    return [document.kind, document.chapters?.length, document.metadata?.title];
+  };
+  assert.deepEqual(await read(12), [undefined, undefined, undefined], 'a short PDF with bookmarks');
+  assert.deepEqual(await read(48, paper), [undefined, undefined, undefined], 'a long paper');
+  assert.deepEqual(await read(48), ['book', 3, 'Long RL Textbook'], 'a long PDF');
+  assert.deepEqual(await read(48, ['Abstract Algebra', 'Theory and Applications']), ['book', 3, 'Long RL Textbook'], 'a book about abstract algebra');
+  assert.deepEqual(await read(12, paper, 'book'), ['book', 4, 'Long RL Textbook'], 'added under Books, with the pages before the first section as a chapter');
+});
+
+test('one chapter never takes its own opening for a title page', () => {
+  const block = (id: string, type: 'heading' | 'paragraph' | 'footnote', text: string, page: number, level?: number): SourceDocument['blocks'][number] => ({ id, type, text, page, ...(level ? { level } : {}) });
+  const blocks = [
+    block('t', 'heading', 'Collected Essays', 1, 1), block('p', 'paragraph', 'About this collection.', 1),
+    block('c', 'heading', 'Reading Machines', 2, 1), block('a', 'paragraph', 'Ada Lovelace, University of London', 2), block('ab', 'heading', 'Abstract', 2, 2), block('b', 'paragraph', 'What machines read.', 2),
+  ];
+  const chapters = [{ id: 'ch-1', title: 'Collected Essays', startBlock: 0, endBlock: 2 }, { id: 'ch-2', title: 'Reading Machines', startBlock: 2, endBlock: 6 }];
+  assert.deepEqual(chapterProgress(blocks, chapters), { 'ch-1': { translated: 0, total: 2 }, 'ch-2': { translated: 0, total: 4 } });
+  assert.deepEqual(translatableBlocks(blocks, 2, 6).map(item => item.id), ['c', 'a', 'ab', 'b']);
+  // In a paper the authors stay out of the count.
+  const paper = [block('t', 'heading', 'A Paper', 1, 1), block('a', 'paragraph', 'Ada Lovelace', 1), block('ab', 'heading', 'Abstract', 1, 2), block('b', 'paragraph', 'We study.', 1)];
+  assert.deepEqual(chapterProgress(paper, [{ id: 'ch-1', title: 'A Paper', startBlock: 0, endBlock: 4 }]), { 'ch-1': { translated: 0, total: 3 } });
+});
+
+test('a chapter opened while the book is being translated still arrives when the translation is stopped', async () => {
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { base, requestedRanges, close } = await startBookApi(() => gate);
+  try {
+    const post = (path: string, body?: unknown) => fetch(`${base}/api/${path}`, { method: 'POST', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+    const { document } = await fetch(`${base}/api/documents`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'rlbook.pdf' },
+      body: new Uint8Array(longOutlinedPdf(45, [{ title: 'One', page: 1 }, { title: 'Two', page: 16 }, { title: 'Three', page: 31 }])),
+    }).then(r => r.json());
+    const { jobId } = await (await post(`documents/${document.id}/translate`, { targetLanguage: 'zh-Hans', resume: true })).json();
+    while (!requestedRanges.length) await delay(5);
+    // The reader asks for the chapter the translation is reading: one read serves both.
+    const opened = post(`documents/${document.id}/chapters/ch-1/parse?targetLanguage=zh-Hans`);
+    await delay(50);
+    assert.deepEqual(requestedRanges, ['1-15']);
+    await post(`jobs/${jobId}/cancel`);
+    while (requestedRanges.length < 2) await delay(5);
+    release();
+    const response = await opened;
+    assert.equal(response.status, 200);
+    const view = await response.json();
+    assert.equal(view.chapterId, 'ch-1');
+    assert.equal(view.document.blocks.length, 3);
+    assert.deepEqual(view.document.chapters.map((chapter: { parsed: boolean }) => chapter.parsed), [true, false, false]);
+  } finally { release(); await close(); }
 });

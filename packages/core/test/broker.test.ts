@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
+import { createHash } from 'node:crypto';
+import { MemoryCache, balanceBatches, peelInlineWrappers, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
 
 test('protected code, math, links and extension identities survive valid output', () => {
   const source = 'Read [[OIT_OPEN_0]]this[[OIT_CLOSE_0]] and `x=1`, $a+b$, https://example.test/a.';
@@ -8,6 +9,51 @@ test('protected code, math, links and extension identities survive valid output'
   assert.equal(restore(encoded.text, encoded), source);
   assert.throws(() => restore(encoded.text.replace('⟪OIT_0⟫', ''), encoded), /protected/);
   assert.throws(() => restore(`${encoded.text} ⟪OIT_0⟫`, encoded), /protected/);
+});
+
+test('dollar amounts are prose, so what lies between two of them is translated', () => {
+  const prose = [
+    'Terra cost \\$3.082 and matched 136 references. One Sol draw per question cost \\$1.061 in total.',
+    'The basic plan costs $5 a month and the team plan costs $12 a month.',
+    'A range of $5-$10, or US$5M–$10M.',
+    'It costs \\$5 for gpt\\_4o and \\$10 for its successor.',
+    'It costs $5 for gpt_4o and $10 for its successor.',
+    'Set $HOME and $PATH first.',
+  ];
+  for (const text of prose) assert.deepEqual(protect(text), { text, values: [] });
+  const math: Array<[string, string[]]> = [
+    ['Let $x$ and $2 ^ { 3 } ,$ hold.', ['$x$', '$2 ^ { 3 } ,$']],
+    ['Padded $ \\alpha + 1 $ and $ q _ { n l } $ too.', ['$ \\alpha + 1 $', '$ q _ { n l } $']],
+    ['Escaped by mistake: \\$\\hat{v}\\$ here.', ['\\$\\hat{v}\\$']],
+    ['Displayed $$\\sum_i x_i$$ here.', ['$$\\sum_i x_i$$']],
+    // An amount does not take the first dollar of a formula after it.
+    ['It costs \\$5 when $x > 0$ and \\$10 when $\\alpha$ grows.', ['$x > 0$', '$\\alpha$']],
+    ['It costs $5 when $x > 0$ holds.', ['$x > 0$']],
+  ];
+  for (const [text, values] of math) {
+    const encoded = protect(text);
+    assert.deepEqual(encoded.values, values);
+    assert.equal(restore(encoded.text, encoded), text);
+  }
+});
+
+test('translations cached while amounts counted as formulas are made again; all others are kept', async () => {
+  const cache = new MemoryCache();
+  const legacy = (text: string) => createHash('sha256').update(JSON.stringify(['v1', 'mock', 'm', 'auto', 'zh-Hans', text])).digest('hex');
+  const kept = ['Plain prose.', 'A formula $a+b$ and $c$.', 'One amount: \\$5.'];
+  const renewed = ['From \\$3.08 for Terra to \\$1.06 for Sol.', 'It costs $5 when $x$ holds.'];
+  for (const text of [...kept, ...renewed]) cache.set(legacy(text), 'cached');
+  const sent: string[] = [];
+  const broker = new TranslationBroker({
+    kind: 'mock', model: 'm', configured: true, batch: { maxSegments: 8, maxCharacters: 1000 },
+    async translate(segments) { sent.push(...segments.map(segment => segment.text)); return segments.map(segment => ({ id: segment.id, text: `译${segment.text}` })); },
+  }, cache);
+  const translate = () => broker.translate({ targetLanguage: 'zh-Hans', segments: [...kept, ...renewed].map((text, index) => ({ id: String(index), text })) });
+  assert.deepEqual((await translate()).results.map(result => result.text), ['cached', 'cached', 'cached', ...renewed.map(text => `译${text}`)]);
+  assert.deepEqual(sent, [renewed[0], 'It costs $5 when ⟪OIT_0⟫ holds.']);
+  // The new translations are cached in turn.
+  await translate();
+  assert.equal(sent.length, 2);
 });
 
 test('long strings split losslessly without cutting protected IDs or Unicode pairs', () => {
@@ -170,7 +216,7 @@ test('progress exposes cache hits and out-of-order completions with independent 
   const snapshots: TranslationResponse[] = [];
   const segments = [{ id: 'slow', text: 'Slow' }, { id: 'cache', text: 'Cached' }, { id: 'fast', text: 'Fast' }, { id: 'alias', text: 'Fast' }, { id: 'blank', text: ' ' }];
   const resultPromise = broker.translate({ segments, targetLanguage: 'fr' }, undefined, snapshot => { snapshots.push(snapshot); });
-  assert.deepEqual(snapshots.map(snapshot => snapshot.results.map(result => result.id)), [['cache'], ['cache', 'blank']]);
+  assert.deepEqual(snapshots.map(snapshot => snapshot.results.map(result => result.id)), [['cache', 'blank']]);
   snapshots[0]!.results[0]!.text = 'observer mutation';
   snapshots[0]!.results.push({ id: 'injected', text: 'injected' });
   pending.get('Fast')!.finish();
@@ -180,13 +226,13 @@ test('progress exposes cache hits and out-of-order completions with independent 
   assert.equal(partial.results[0]!.text, 'fr: Cached');
   assert.equal(partial.results[0]!.cached, true);
   assert.equal(partial.results[1]!.cached, false);
-  assert.notStrictEqual(partial.results[0], snapshots[1]!.results[0]);
+  assert.notStrictEqual(partial.results[0], snapshots[0]!.results[0]);
   pending.get('Slow')!.finish();
   const result = await resultPromise;
   assert.deepEqual(result.results.map(result => result.id), segments.map(segment => segment.id));
   assert.deepEqual(result.errors, []);
   assert.notStrictEqual(result.results, snapshots.at(-1)!.results);
-  assert.deepEqual(snapshots[1]!.results.map(result => result.id), ['cache', 'blank']);
+  assert.deepEqual(snapshots[0]!.results.map(result => result.id), ['cache', 'blank', 'injected']);
 });
 
 test('a marker-invalid batch member fails its aliases while valid peers alone enter cache', async () => {
@@ -539,4 +585,148 @@ test('broker skips non-prose literals locally and extracts Batch-0 joint glossar
   });
   assert.ok(rerun.results.every(r => r.cached));
   assert.equal(calls.length, 2);
+});
+
+test('outer inline wrappers are peeled locally, share cache with bare text, and re-wrap losslessly', async () => {
+  assert.deepEqual(peelInlineWrappers('[[OIT_OPEN_0]]Title[[OIT_CLOSE_0]]'), { prefix: '[[OIT_OPEN_0]]', core: 'Title', suffix: '[[OIT_CLOSE_0]]' });
+  assert.deepEqual(peelInlineWrappers('  [[OIT_OPEN_0]][[OIT_OPEN_1]]Bold link[[OIT_CLOSE_1]][[OIT_CLOSE_0]] '), {
+    prefix: '  [[OIT_OPEN_0]][[OIT_OPEN_1]]', core: 'Bold link', suffix: '[[OIT_CLOSE_1]][[OIT_CLOSE_0]] ',
+  });
+  // Two adjacent wrappers must never be peeled together.
+  const two = '[[OIT_OPEN_0]]A[[OIT_CLOSE_0]] and [[OIT_OPEN_1]]B[[OIT_CLOSE_1]]';
+  assert.deepEqual(peelInlineWrappers(two), { prefix: '', core: two, suffix: '' });
+
+  const sent: string[] = [];
+  const provider: Provider = {
+    kind: 'fixture', model: 'v1', configured: true, batch: { maxSegments: 8, maxCharacters: 4000 },
+    async translate(segments) {
+      sent.push(...segments.map(s => s.text));
+      return segments.map(s => ({ id: s.id, text: `译:${s.text}` }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const first = await broker.translate({
+    targetLanguage: 'zh-Hans',
+    segments: [
+      { id: 'link', text: '[[OIT_OPEN_0]]Read more[[OIT_CLOSE_0]]' },
+      { id: 'plain', text: 'Read more' },
+      { id: 'bold', text: '[[OIT_OPEN_3]]Read more[[OIT_CLOSE_3]]' },
+    ],
+  });
+  assert.deepEqual(sent, ['Read more'], 'all three variants deduplicate into one marker-free call');
+  assert.deepEqual(first.results.map(r => r.text), [
+    '[[OIT_OPEN_0]]译:Read more[[OIT_CLOSE_0]]',
+    '译:Read more',
+    '[[OIT_OPEN_3]]译:Read more[[OIT_CLOSE_3]]',
+  ]);
+  const second = await broker.translate({
+    targetLanguage: 'zh-Hans',
+    segments: [{ id: 'later', text: '[[OIT_OPEN_7]]Read more[[OIT_CLOSE_7]]' }],
+  });
+  assert.equal(second.results[0]!.cached, true);
+  assert.equal(second.results[0]!.text, '[[OIT_OPEN_7]]译:Read more[[OIT_CLOSE_7]]');
+  assert.equal(sent.length, 1);
+});
+
+test('broker streams partial onResult updates immediately and respects soft targetCharacters without chopping single paragraphs', async () => {
+  const sizes: number[][] = [];
+  const snapshots: Array<string[]> = [];
+  let releaseSecond!: () => void;
+  const gate = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const provider: Provider = {
+    kind: 'stream', model: 'v1', configured: true,
+    batch: { maxSegments: 10, maxCharacters: 400, targetCharacters: 80 },
+    concurrency: 4,
+    async translate(segments, _source, _target, _signal, _context, onResult) {
+      sizes.push(segments.map(s => s.text.length));
+      if (segments.length === 2) {
+        onResult?.({ id: segments[0]!.id, text: `T:${segments[0]!.text}` });
+        await gate;
+        onResult?.({ id: segments[1]!.id, text: `T:${segments[1]!.text}` });
+      }
+      return segments.map(s => ({ id: s.id, text: `T:${s.text}` }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const longPara = 'A single intact paragraph longer than targetCharacters. '.repeat(3).trim();
+  const pending = broker.translate({
+    targetLanguage: 'zh-Hans',
+    segments: [
+      { id: 's1', text: 'First short line.' },
+      { id: 's2', text: 'Second short line.' },
+      { id: 'long', text: longPara },
+    ],
+  }, undefined, snap => { snapshots.push(snap.results.map(r => r.id)); });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.ok(snapshots.some(ids => ids.includes('s1') && !ids.includes('s2')), 'first streamed segment emits before second finishes');
+  releaseSecond();
+  const result = await pending;
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.results.find(r => r.id === 'long')!.text, `T:${longPara}`);
+  assert.ok(sizes.some(batch => batch.length === 1 && batch[0] === longPara.length), 'single paragraph > targetCharacters stays unsplit');
+});
+
+test('balanceBatches evens out heavy-tail loads without adding extra batches or reordering segments', () => {
+  const skewed = [35, 35, 30, 5].map((len, i) => ({ id: `s${i}`, text: 'a'.repeat(len) }));
+  const balanced = balanceBatches(skewed, 4, 100);
+  assert.equal(balanced.length, 2, 'must keep exact minimum batch count');
+  assert.deepEqual(balanced.flat().map(c => c.id), skewed.map(c => c.id), 'must preserve exact order');
+  const weights = balanced.map(b => b.reduce((s, c) => s + c.text.length, 0));
+  assert.deepEqual(weights, [70, 35], 'reduces max batch weight from 100 to 70 with zero extra calls');
+
+  const realistic = [
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `a${i}`, text: 'x'.repeat(500) })),
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `b${i}`, text: 'y'.repeat(600) })),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, text: 'z'.repeat(1100) })),
+  ];
+  const out = balanceBatches(realistic, 16, 12_000);
+  assert.equal(out.length, 3, 'keeps exact 3 batches');
+  assert.ok(out.every(b => b.length <= 16));
+  const maxWeight = Math.max(...out.map(b => b.reduce((s, c) => s + c.text.length, 0)));
+  assert.ok(maxWeight <= 8500, `expected balanced max weight <= 8500, got ${maxWeight}`);
+  assert.deepEqual(out.flat().map(c => c.id), realistic.map(c => c.id));
+});
+
+test('cache keys isolate distinct contexts while keeping same-context hits', async () => {
+  let calls = 0;
+  const provider: Provider = {
+    kind: 'ctx', model: 'v1', configured: true,
+    async translate(segments, _source, _target, _signal, context) {
+      calls++;
+      return segments.map(segment => ({
+        id: segment.id,
+        text: context?.includes('geography') ? '河岸' : '银行',
+      }));
+    },
+  };
+  const broker = new TranslationBroker(provider);
+  const finance = await broker.translate({ segments: [{ id: '1', text: 'bank' }], targetLanguage: 'zh-Hans', context: 'finance' });
+  const geography = await broker.translate({ segments: [{ id: '1', text: 'bank' }], targetLanguage: 'zh-Hans', context: 'geography' });
+  const financeAgain = await broker.translate({ segments: [{ id: '1', text: 'bank' }], targetLanguage: 'zh-Hans', context: 'finance' });
+  assert.equal(finance.results[0]!.text, '银行');
+  assert.equal(geography.results[0]!.text, '河岸');
+  assert.equal(geography.results[0]!.cached, false);
+  assert.equal(financeAgain.results[0]!.text, '银行');
+  assert.equal(financeAgain.results[0]!.cached, true);
+  assert.equal(calls, 2);
+});
+
+test('cached pre-scan emits a single batched progress snapshot instead of O(n^2) callbacks', async () => {
+  const provider: Provider = {
+    kind: 'fast', model: 'v1', configured: true, batch: { maxSegments: 100, maxCharacters: 50_000 },
+    async translate(segments) { return segments.map(segment => ({ id: segment.id, text: `zh:${segment.text}` })); },
+  };
+  const broker = new TranslationBroker(provider);
+  const segments = Array.from({ length: 400 }, (_, i) => ({ id: `s${i}`, text: `Sentence number ${i}.` }));
+  await broker.translate({ segments, targetLanguage: 'zh-Hans' });
+  let callbacks = 0;
+  let totalRecords = 0;
+  const cached = await broker.translate({ segments, targetLanguage: 'zh-Hans' }, undefined, snapshot => {
+    callbacks++;
+    totalRecords += snapshot.results.length;
+  });
+  assert.equal(cached.results.length, 400);
+  assert.ok(cached.results.every(item => item.cached));
+  assert.equal(callbacks, 1);
+  assert.equal(totalRecords, 400);
 });

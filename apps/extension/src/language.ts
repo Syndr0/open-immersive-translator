@@ -17,6 +17,23 @@ export function sameLanguage(source: string, target: string): boolean {
   } catch { return false; }
 }
 
+/** Primary non-Latin scripts where absence of the script proves text cannot already be in targetLanguage. */
+const TARGET_SCRIPTS: Array<[RegExp, RegExp]> = [
+  [/^zh(?:-|$)/i, /\p{Script=Han}/u],
+  [/^ja(?:-|$)/i, /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u],
+  [/^ko(?:-|$)/i, /\p{Script=Hangul}/u],
+  [/^(?:ru|uk|bg|sr|be|mk)(?:-|$)/i, /\p{Script=Cyrillic}/u],
+  [/^(?:ar|fa|ur)(?:-|$)/i, /\p{Script=Arabic}/u],
+  [/^he(?:-|$)/i, /\p{Script=Hebrew}/u],
+  [/^th(?:-|$)/i, /\p{Script=Thai}/u],
+  [/^el(?:-|$)/i, /\p{Script=Greek}/u],
+  [/^(?:hi|mr|ne)(?:-|$)/i, /\p{Script=Devanagari}/u],
+];
+
+function requiredTargetScript(targetLanguage: string): RegExp | undefined {
+  return TARGET_SCRIPTS.find(([language]) => language.test(targetLanguage))?.[1];
+}
+
 const chromeDetect: Detect = text => typeof chrome !== 'undefined' && chrome.i18n?.detectLanguage
   ? chrome.i18n.detectLanguage(text) : Promise.resolve(undefined);
 
@@ -25,6 +42,18 @@ async function skippedInputs(input: TranslationInput, signal: AbortSignal, detec
   signal.throwIfAborted();
   if (sameLanguage(input.sourceLanguage, input.targetLanguage)) return input.segments.map(() => true);
   const skipped = input.segments.map(() => false);
+  const targetScript = requiredTargetScript(input.targetLanguage);
+  const toDetect: Array<{ index: number; text: string }> = [];
+  for (let index = 0; index < input.segments.length; index++) {
+    const text = input.segments[index]!.text.replace(/\[\[OIT_(?:OPEN|CLOSE|KEEP)_\d+\]\]/g, '').trim();
+    if (!/\p{L}/u.test(text)) { skipped[index] = true; continue; }
+    // Inspect the whole paragraph rather than truncating away another language.
+    if (text.length > 16_384) continue;
+    // Fast script check avoids Chrome IPC latency (up to 350 ms) on every English->CJK batch.
+    if (targetScript && !targetScript.test(text)) continue;
+    toDetect.push({ index, text });
+  }
+  if (!toDetect.length) return skipped;
   await new Promise<void>((resolve, reject) => {
     let done = false;
     const finish = (aborted = false) => {
@@ -35,11 +64,7 @@ async function skippedInputs(input: TranslationInput, signal: AbortSignal, detec
     const abort = () => finish(true);
     const timer = setTimeout(() => finish(), 350);
     signal.addEventListener('abort', abort, { once: true });
-    void Promise.all(input.segments.map(async (segment, index) => {
-      const text = segment.text.replace(/\[\[OIT_(?:OPEN|CLOSE|KEEP)_\d+\]\]/g, '').trim();
-      if (!/\p{L}/u.test(text)) { if (!done) skipped[index] = true; return; }
-      // Inspect the whole paragraph rather than truncating away another language.
-      if (text.length > 16_384) return;
+    void Promise.all(toDetect.map(async ({ index, text }) => {
       try {
         const result = await detect(text);
         const languages = result?.languages.filter(value => value.percentage > 0) || [];

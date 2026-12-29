@@ -7,7 +7,7 @@ The document reader as a Mac app, with an icon in the menu bar at the top of the
 - **Translating:** PDF, DOCX, Markdown, TXT and HTML files up to 25 MB are uploaded and translated three at a time; the others show Waiting until a slot is free. When one is done, a notification says so; click it, or the file in the panel, to open the translation. Progress shows in the panel and as a percentage next to the icon.
 - **Dragging:** drop files on the panel's drop area, or on the icon itself. Dragging a file over the icon opens the panel, so you can carry on into the drop area.
 - **Translate Into** chooses the target language. The app remembers it.
-- **The service row** switches between the translation services that are already set up and the models the active one lists, as the reader's sidebar does. Adding a service or entering a key stays in the reader's **Translation settings**.
+- **The service row** switches between the translation services that are already set up and the models the active one lists, as the reader's sidebar does; the others are listed as not configured. Adding a service or entering a key stays in the reader's **Translation settings**.
 - **Open Documents** shows the reader window. Closing the window keeps the app in the menu bar; **Quit** ends it.
 
 ## Run and package

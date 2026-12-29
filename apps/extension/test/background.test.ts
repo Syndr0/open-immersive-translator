@@ -150,11 +150,11 @@ test('the popup shows and switches the website service, which is never a CLI', a
   assert.equal(health.provider.kind, 'microsoft-free');
   await worker.send({ type: 'oit:services' }, {});
   assert.match(requests.at(-1)!.url, /\/api\/settings\/services\?for=website$/);
-  await worker.send({ type: 'oit:switch-service', kind: 'ollama' }, {});
-  assert.deepEqual(JSON.parse(requests.at(-1)!.body!), { kind: 'ollama', for: 'website' });
+  await worker.send({ type: 'oit:switch-service', kind: 'compatible' }, {});
+  assert.deepEqual(JSON.parse(requests.at(-1)!.body!), { kind: 'compatible', for: 'website' });
   // A server older than the extension reports one service for everything.
-  const older = background(async () => ({ ok: true, provider: { configured: true, kind: 'ollama' } }));
-  assert.equal((await older.send({ type: 'oit:health' }, {}) as unknown as { provider: { kind: string } }).provider.kind, 'ollama');
+  const older = background(async () => ({ ok: true, provider: { configured: true, kind: 'compatible' } }));
+  assert.equal((await older.send({ type: 'oit:health' }, {}) as unknown as { provider: { kind: string } }).provider.kind, 'compatible');
 });
 
 test('the first valid health reply is remembered so the popup can tell "stopped" from "never set up"', async () => {

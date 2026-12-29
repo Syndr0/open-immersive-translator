@@ -22,12 +22,12 @@ test('an agent result link selects the right document and language without chang
   });
   await page.goto(`/?document=${desired.id}&targetLanguage=es`);
   await expect(page.getByRole('heading', { name: 'agent-result.md', exact: true })).toBeVisible();
-  await expect(page.locator('.language-group select')).toHaveValue('es');
+  await expect(page).toHaveURL(/targetLanguage=es/);
   await expect(page.locator('.translated-content')).toHaveCount(2);
   const translations = await page.locator('.translated-content').allTextContents();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'agent-result.md', exact: true })).toBeVisible();
-  await expect(page.locator('.language-group select')).toHaveValue('es');
+  await expect(page).toHaveURL(/targetLanguage=es/);
   await expect(page.locator('.translated-content')).toHaveText(translations);
   expect(translationPosts).toBe(0);
 });

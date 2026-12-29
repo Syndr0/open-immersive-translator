@@ -9,7 +9,8 @@ import {
   type SourceDocument, type DocumentBlock, type DocumentChapter, type DocumentKind, type DocumentMetadata, type BlockType, type PdfOutlineEntry,
 } from '@oit/core';
 import { layoutBlocks, type PdfPage } from './pdf-text.ts';
-import { createMineruAccumulator, type MineruOutput, type MineruService, type OcrMode } from './mineru.ts';
+import { arrangeBlocks } from './arrange.ts';
+import { createMineruAccumulator, type MineruBlocks, type MineruOutput, type MineruService, type OcrMode, type PageSizes } from './mineru.ts';
 import { parseEpub } from './epub.ts';
 import { ASSET_NAME, type DocumentAsset } from './store.ts';
 import { ClientError } from './errors.ts';
@@ -27,6 +28,8 @@ const supported = ['.pdf', '.epub', '.txt', '.md', '.markdown', '.html', '.htm',
 export const MAX_DOCUMENT_BYTES = 150 * 1024 * 1024;
 export const MAX_PAGES = 2000;
 export const MAX_BLOCKS = 50_000;
+/** A PDF this long that is not a paper is read as a book, by chapter. */
+const BOOK_PAGES = 40;
 
 /** Bound declared ZIP expansion before handing DOCX data to the parser. */
 export function validateDocxArchive(input: Buffer): void {
@@ -80,8 +83,14 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v7';
+const PARSER_VERSION = 'parser-v10';
 export const sourceHash = (input: Buffer) => hash(input);
+
+function basicFormat(extension: string): string {
+  if (extension === '.htm') return 'html';
+  if (extension === '.markdown') return 'md';
+  return extension.slice(1) || 'txt';
+}
 
 /**
  * The parser and settings a file would be read with. Two uploads of the same file
@@ -90,11 +99,11 @@ export const sourceHash = (input: Buffer) => hash(input);
 export function parserKey(name: string, env: NodeJS.ProcessEnv = process.env, kind?: DocumentKind): string {
   const extension = extname(name).toLowerCase();
   if (extension === '.epub') return `epub:${PARSER_VERSION}`;
-  const suffix = kind === 'book' ? ':book' : '';
-  if (extension !== '.pdf') return `basic:${PARSER_VERSION}${suffix}`;
-  if (env.PARSER === 'mineru') return `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}${suffix}`;
-  if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}${suffix}`;
-  return `basic:${PARSER_VERSION}${suffix}`;
+  const book = kind === 'book' ? ':book' : '';
+  if (extension !== '.pdf') return `basic:${basicFormat(extension)}:${PARSER_VERSION}${book}`;
+  if (env.PARSER === 'mineru') return `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}${book}`;
+  if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'images'}:${PARSER_VERSION}${book}`;
+  return `basic:pdf:${PARSER_VERSION}${book}`;
 }
 
 export interface ParseOptions {
@@ -120,8 +129,32 @@ async function loadPdf(input: Buffer) {
   return { pdf, close: () => task.destroy() };
 }
 
-/** Reads PDF document metadata (title/author) and hierarchical bookmarks as 1-based page anchors. */
-async function extractPdfMetaAndOutline(pdf: Awaited<ReturnType<typeof loadPdf>>['pdf']): Promise<{ metadata?: DocumentMetadata; outline: PdfOutlineEntry[] }> {
+type OpenPdf = Awaited<ReturnType<typeof loadPdf>>['pdf'];
+
+/** What a PDF says about itself: title and author, bookmarks, and whether it opens like a paper. */
+interface PdfInfo { metadata?: DocumentMetadata; outline: PdfOutlineEntry[]; paper: boolean }
+const NO_INFO: PdfInfo = { outline: [], paper: false };
+
+async function pdfPageSizes(pdf: OpenPdf, fromPage = 1, toPage = pdf.numPages): Promise<PageSizes> {
+  const sizes = new Map<number, [number, number]>();
+  for (let number = fromPage; number <= Math.min(toPage, pdf.numPages); number++) {
+    const { width, height } = (await pdf.getPage(number)).getViewport({ scale: 1 });
+    sizes.set(number, [width, height]);
+  }
+  return sizes;
+}
+
+/** Whether the first page has an `Abstract` line with an abstract's worth of text after it. */
+async function opensWithAbstract(pdf: OpenPdf): Promise<boolean> {
+  const { items } = await (await pdf.getPage(1)).getTextContent();
+  const lines = items.map(item => 'str' in item ? `${item.str}${item.hasEOL ? '\n' : ''}` : '').join('').split('\n');
+  // Some journals space the word out: `A B S T R A C T`.
+  const at = lines.findIndex(line => /^(?:abstract|摘要)(?:$|[.:：—–-])/i.test(line.replace(/\s+/g, '')));
+  return at >= 0 && lines.slice(at).join(' ').length >= 200;
+}
+
+/** Bookmarks come as 1-based page anchors with their depth. */
+async function pdfInfo(pdf: OpenPdf): Promise<PdfInfo> {
   let metadata: DocumentMetadata | undefined;
   try {
     const info = (await pdf.getMetadata()).info as Record<string, unknown> | undefined;
@@ -165,14 +198,14 @@ async function extractPdfMetaAndOutline(pdf: Awaited<ReturnType<typeof loadPdf>>
       await walk(raw, 1);
     }
   } catch { /* Outline is optional. */ }
-  return { metadata, outline };
+  return { metadata, outline, paper: await opensWithAbstract(pdf).catch(() => false) };
 }
 
 /** Text-layer extraction for a 1-based page range `[fromPage, toPage]`. */
-async function pdfTextBlocks(input: Buffer, fromPage = 1, toPage?: number): Promise<{ blocks: RawBlock[]; pageCount: number; metadata?: DocumentMetadata; outline: PdfOutlineEntry[] }> {
+async function pdfTextBlocks(input: Buffer, fromPage = 1, toPage?: number): Promise<{ blocks: RawBlock[]; pageCount: number; info: PdfInfo }> {
   const { pdf, close } = await loadPdf(input);
   try {
-    const info = fromPage === 1 && toPage === undefined ? await extractPdfMetaAndOutline(pdf) : { outline: [] as PdfOutlineEntry[] };
+    const info = fromPage === 1 && toPage === undefined ? await pdfInfo(pdf) : NO_INFO;
     const last = Math.min(pdf.numPages, toPage ?? pdf.numPages);
     const pages: PdfPage[] = [];
     for (let number = 1; number <= last; number++) {
@@ -185,7 +218,7 @@ async function pdfTextBlocks(input: Buffer, fromPage = 1, toPage?: number): Prom
       const items = content.items.filter(item => 'str' in item).map(item => ({ ...item, mono: content.styles[item.fontName]?.fontFamily === 'monospace' }));
       pages.push({ width, height, items });
     }
-    return { blocks: layoutBlocks(pages), pageCount: pdf.numPages, ...info };
+    return { blocks: layoutBlocks(pages), pageCount: pdf.numPages, info };
   } finally { await close(); }
 }
 
@@ -201,19 +234,15 @@ async function mineruInParts(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal | undefined,
   streaming: boolean,
-  onPages: (parsed: { blocks: RawBlock[]; assets: DocumentAsset[]; pageCount: number }, pages: number, total: number, info: { metadata?: DocumentMetadata; outline: PdfOutlineEntry[] }) => Promise<void>,
-): Promise<{ blocks: RawBlock[]; assets: DocumentAsset[]; pageCount: number; metadata?: DocumentMetadata; outline: PdfOutlineEntry[]; stoppedAt?: number; error?: unknown }> {
-  const [pdfMeta, whole] = await Promise.all([
+  onPages: (parsed: MineruBlocks, pages: number, total: number, info: PdfInfo) => Promise<void>,
+): Promise<MineruBlocks & { info: PdfInfo; stoppedAt?: number; error?: unknown }> {
+  const [{ total, pageSizes, info }, whole] = await Promise.all([
     loadPdf(input).then(async ({ pdf, close }) => {
-      try {
-        const info = await extractPdfMetaAndOutline(pdf);
-        return { pages: pdf.numPages, ...info };
-      } finally { await close(); }
+      try { return { total: pdf.numPages, pageSizes: await pdfPageSizes(pdf), info: await pdfInfo(pdf) }; }
+      finally { await close(); }
     }),
     mineru.classify(input, signal),
   ]);
-  const total = pdfMeta.pages;
-  const info = { metadata: pdfMeta.metadata, outline: pdfMeta.outline };
   // A file whose text layer MinerU trusts is read from it throughout, as MinerU reads it in
   // one go; otherwise each part is left to MinerU, whose verdict can differ page to page.
   const ocrMode = whole === 'txt' ? 'txt' : 'auto';
@@ -223,18 +252,22 @@ async function mineruInParts(
   const ranges: Array<[number, number]> = [];
   for (let start = 1; start <= total; start = ranges.at(-1)![1] + 1) ranges.push([start, Math.min(total, start + (start === 1 ? first : size) - 1)]);
 
-  const accumulator = createMineruAccumulator();
+  const accumulator = createMineruAccumulator('', pageSizes);
   const retainedAssets: DocumentAsset[] = [];
 
   // Read the opening pages first so the reader shows them in seconds and MinerU caches the PDF blob.
   const [firstStart, firstEnd] = ranges[0]!;
   signal?.throwIfAborted();
   const outputs: Array<MineruOutput | undefined> = new Array(ranges.length);
-  const firstOutput = await mineru.read(name, input, ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`, signal, ocrMode, digest);
+  const readPart = async (range: string) => {
+    const part = await mineru.read(name, input, range, signal, ocrMode, digest);
+    return mineru.padTableImages(input, part, signal);
+  };
+  const firstOutput = await readPart(ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`);
   const firstChunk = accumulator.push(firstOutput.result, firstOutput.files);
   if (!streaming) retainedAssets.push(...firstChunk.assets);
-  if (ranges.length === 1) return { blocks: firstChunk.blocks, assets: firstChunk.assets, pageCount: total, ...info };
-  await onPages({ blocks: firstChunk.blocks, assets: firstChunk.assets, pageCount: total }, firstEnd, total, info);
+  if (ranges.length === 1) return { ...firstChunk, pageCount: total, info };
+  await onPages({ ...firstChunk, pageCount: total }, firstEnd, total, info);
 
   // Remaining chunks overlap while emitting progress strictly in contiguous page order.
   const parseConcurrency = Math.max(1, Math.min(4, Number(env.MINERU_PARSE_CONCURRENCY) || 2));
@@ -253,7 +286,7 @@ async function mineruInParts(
         const step = accumulator.push(next.result, next.files);
         if (!streaming) retainedAssets.push(...step.assets);
         if (emitted < ranges.length - 1) {
-          await onPages({ blocks: step.blocks, assets: step.assets, pageCount: total }, ranges[emitted]![1], total, info);
+          await onPages({ ...step, pageCount: total }, ranges[emitted]![1], total, info);
         } else {
           finalAssets = step.assets;
         }
@@ -269,7 +302,7 @@ async function mineruInParts(
       signal?.throwIfAborted();
       const [start, end] = ranges[index]!;
       try {
-        outputs[index] = await mineru.read(name, input, `${start}-${end}`, signal, ocrMode, digest);
+        outputs[index] = await readPart(`${start}-${end}`);
         await flushReady();
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -281,17 +314,19 @@ async function mineruInParts(
   await emitChain;
   const snapshot = accumulator.snapshot();
   if (failure) {
-    return { blocks: snapshot.blocks, assets: streaming ? finalAssets : retainedAssets, pageCount: total, ...info, stoppedAt: ranges[failure.index]![0], error: failure.error };
+    return { blocks: snapshot.blocks, assets: streaming ? finalAssets : retainedAssets, pageCount: total, info, stoppedAt: ranges[failure.index]![0], error: failure.error };
   }
-  return { blocks: snapshot.blocks, assets: streaming ? finalAssets : retainedAssets, pageCount: total, ...info };
+  return { blocks: snapshot.blocks, assets: streaming ? finalAssets : retainedAssets, pageCount: total, info };
 }
 
+/** Chapters by the PDF's bookmarks, or else by its headings. A figure moved to its text says nothing about where a page starts. */
 function buildChapters(
   blocks: RawBlock[],
   outline: PdfOutlineEntry[],
   options: { forceBook: boolean; pageCount?: number; name: string },
 ): DocumentChapter[] | undefined {
-  return chaptersFromOutline(blocks, outline) ?? inferChapters(blocks, { force: options.forceBook, pageCount: options.pageCount, name: options.name });
+  const flow = blocks.map(({ page, ...block }) => page === undefined || ['figure', 'table', 'caption'].includes(block.type) ? block : { ...block, page });
+  return chaptersFromOutline(flow, outline) ?? inferChapters(flow, { force: options.forceBook, pageCount: options.pageCount, name: options.name });
 }
 
 export async function parseDocument(name: string, input: Buffer, env: NodeJS.ProcessEnv = process.env, options: ParseOptions = {}): Promise<ParsedDocument> {
@@ -308,20 +343,32 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
   let pageCount: number | undefined;
   let metadata: DocumentMetadata | undefined;
   let chapters: DocumentChapter[] | undefined;
-  let outline: PdfOutlineEntry[] = [];
+  let info = NO_INFO;
   let parser = 'basic';
   const requestedBook = options.kind === 'book' || extension === '.epub';
 
-  const assemble = (blocks: RawBlock[], engine: string, chunkAssets: DocumentAsset[], currentChapters?: DocumentChapter[], currentMeta?: DocumentMetadata): ParsedDocument => {
-    const isBook = requestedBook || (extension === '.pdf' && (pageCount ?? 0) >= 40 && (currentChapters?.length ?? 0) >= 2);
+  // IDs come from the order the parser read the blocks in, so they hold while later pages
+  // arrive and move a figure or complete a paragraph.
+  const identify = (blocks: RawBlock[], engine: string): DocumentBlock[] => {
+    const identified = blocks.map((block, index) => ({ ...block, id: hash(`${digest}:${PARSER_VERSION}:${engine}:${index}`).slice(0, 24) }));
+    return extension === '.pdf' ? arrangeBlocks(identified) : identified;
+  };
+  // Papers have bookmarks too. A PDF is split into chapters only when it is a book: added as
+  // one, or of a book's length and without an abstract on its first page.
+  const pdfChapters = (blocks: RawBlock[], info: PdfInfo) => {
+    if (!requestedBook && ((pageCount ?? 0) < BOOK_PAGES || info.paper)) return undefined;
+    const found = buildChapters(blocks, info.outline, { forceBook: requestedBook, pageCount, name });
+    return requestedBook || (found?.length ?? 0) >= 2 ? found : undefined;
+  };
+  const assemble = (blocks: DocumentBlock[], chunkAssets: DocumentAsset[], currentChapters?: DocumentChapter[], currentMeta?: DocumentMetadata): ParsedDocument => {
+    const book = requestedBook || (extension === '.pdf' && Boolean(currentChapters?.length));
     return {
       id, name, format: extension.slice(1),
-      ...(isBook ? { kind: 'book' as const } : {}),
+      ...(book ? { kind: 'book' as const } : {}),
       sourceHash: digest, pageCount,
-      ...(currentMeta && Object.keys(currentMeta).length ? { metadata: currentMeta } : {}),
+      ...(book && currentMeta && Object.keys(currentMeta).length ? { metadata: currentMeta } : {}),
       ...(currentChapters?.length ? { chapters: currentChapters } : {}),
-      blocks: blocks.map((block, index) => ({ ...block, id: hash(`${digest}:${PARSER_VERSION}:${engine}:${index}`).slice(0, 24) })),
-      warnings: [...warnings], createdAt, assets: chunkAssets,
+      blocks, warnings: [...warnings], createdAt, assets: chunkAssets,
     };
   };
 
@@ -339,14 +386,13 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
     if (extension === '.pdf' && env.PARSER === 'mineru' && options.mineru) {
       try {
         const pdfMeta = await loadPdf(input).then(async ({ pdf, close }) => {
-          try { return { pages: pdf.numPages, ...(await extractPdfMetaAndOutline(pdf)) }; }
+          try { return { pages: pdf.numPages, ...(await pdfInfo(pdf)) }; }
           finally { await close(); }
         });
-        const deferredChapters = pdfMeta.pages >= 40 ? outlineChaptersByPage(pdfMeta.outline, pdfMeta.pages) : undefined;
+        const deferredChapters = pdfMeta.pages >= BOOK_PAGES && (requestedBook || !pdfMeta.paper) ? outlineChaptersByPage(pdfMeta.outline, pdfMeta.pages) : undefined;
         if (deferredChapters && deferredChapters.length >= 2) {
           const whole = await options.mineru.classify(input, options.signal);
           const ocrMode: OcrMode = whole === 'txt' ? 'txt' : 'auto';
-          const used = `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}${options.kind === 'book' ? ':book' : ''}`;
           return {
             id, name, format: 'pdf', kind: 'book', sourceHash: digest, pageCount: pdfMeta.pages,
             ...(pdfMeta.metadata && Object.keys(pdfMeta.metadata).length ? { metadata: pdfMeta.metadata } : {}),
@@ -356,7 +402,7 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
             createdAt,
             assets: [],
             pdfOcrMode: ocrMode,
-            ...(used === parserKey(name, env, options.kind) ? { parserKey: used } : {}),
+            parserKey: parserKey(name, env, options.kind),
           };
         }
       } catch (error) {
@@ -371,25 +417,23 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
       try {
         if (engine === 'mineru') {
           if (!options.mineru) throw new Error('the MinerU service is not available');
-          const result = await mineruInParts(name, input, options.mineru, env, options.signal, Boolean(options.onProgress), async (partial, pages, total, info) => {
+          const result = await mineruInParts(name, input, options.mineru, env, options.signal, Boolean(options.onProgress), async (partial, pages, total, partialInfo) => {
             pageCount = total;
-            metadata = info.metadata;
-            outline = info.outline;
-            const partialChapters = buildChapters(partial.blocks, info.outline, { forceBook: requestedBook, pageCount: total, name });
-            await options.onProgress?.({ ...assemble(partial.blocks, 'mineru', partial.assets, partialChapters, info.metadata), parsing: { pages, total } });
+            const arranged = identify(partial.blocks, 'mineru');
+            await options.onProgress?.({ ...assemble(arranged, partial.assets, pdfChapters(arranged, partialInfo), partialInfo.metadata), parsing: { pages, total } });
           });
-          raw = result.blocks; pageCount = result.pageCount; assets = result.assets; metadata = result.metadata; outline = result.outline; parser = engine;
+          raw = result.blocks; pageCount = result.pageCount; assets = result.assets; info = result.info; parser = engine;
           if (result.stoppedAt) {
             // Pages MinerU could not finish come from the text layer instead.
             raw = [...raw, ...(await pdfTextBlocks(input, result.stoppedAt)).blocks];
             warnings.push(`MinerU stopped at page ${result.stoppedAt} (${result.error instanceof Error ? result.error.message : 'unknown error'}), so pages ${result.stoppedAt}–${result.pageCount} were read from the text layer without formulas.`);
           }
         } else {
-          const [result, pdfInfo] = await Promise.all([
+          const [result, found] = await Promise.all([
             docling(input, env),
-            loadPdf(input).then(async ({ pdf, close }) => { try { return await extractPdfMetaAndOutline(pdf); } finally { await close(); } }).catch(() => ({ metadata: undefined, outline: [] as PdfOutlineEntry[] })),
+            loadPdf(input).then(async ({ pdf, close }) => { try { return await pdfInfo(pdf); } finally { await close(); } }).catch(() => NO_INFO),
           ]);
-          raw = result.blocks; pageCount = result.pageCount; assets = result.assets; metadata = pdfInfo.metadata; outline = pdfInfo.outline; parser = engine;
+          raw = result.blocks; pageCount = result.pageCount; assets = result.assets; info = found; parser = engine;
         }
         break;
       } catch (error) {
@@ -400,10 +444,10 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
     if (extension === '.pdf') {
       if (parser === 'basic') {
         const result = await pdfTextBlocks(input);
-        raw = result.blocks; pageCount = result.pageCount; metadata = result.metadata; outline = result.outline;
+        raw = result.blocks; pageCount = result.pageCount; info = result.info;
         warnings.push('Built-in PDF extraction reads the text layer only: figures, formulas and table grids need the MinerU or Docling parser.');
       }
-      chapters = buildChapters(raw, outline, { forceBook: requestedBook, pageCount, name });
+      metadata = info.metadata;
     } else if (extension === '.docx') {
       validateDocxArchive(input);
       const mammoth = await import('mammoth');
@@ -426,14 +470,13 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
 
   if (!raw.some(block => block.text.trim() || block.asset)) throw new ClientError('No readable text found. For scanned PDFs, enable the optional Docling OCR adapter.', 422);
   if (raw.length > MAX_BLOCKS) throw new ClientError(`Document exceeds ${MAX_BLOCKS}-block limit`, 422);
+  const blocks = identify(raw, parser);
+  if (extension === '.pdf') chapters = pdfChapters(blocks, info);
   // Reusable only when the configured parser did the whole job; a fallback is not cached.
-  const suffix = options.kind === 'book' && extension !== '.epub' ? ':book' : '';
-  const used = parser === 'epub' ? `epub:${PARSER_VERSION}`
-    : parser === 'mineru' ? `mineru:${env.MINERU_TIER || 'basic'}:${PARSER_VERSION}${suffix}`
-    : parser === 'docling' ? `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent'}:${PARSER_VERSION}${suffix}`
-    : `basic:${PARSER_VERSION}${suffix}`;
-  const complete = used === parserKey(name, env, options.kind) && !warnings.some(warning => warning.startsWith('MinerU stopped'));
-  return { ...assemble(raw, parser, assets, chapters, metadata), ...(complete ? { parserKey: used } : {}) };
+  const configured = extension === '.epub' ? 'epub' : extension === '.pdf' && (env.PARSER === 'mineru' || env.PARSER === 'docling') ? env.PARSER : 'basic';
+  const used = parser === configured ? parserKey(name, env, options.kind) : undefined;
+  const complete = used && !warnings.some(warning => warning.startsWith('MinerU stopped'));
+  return { ...assemble(blocks, assets, chapters, metadata), ...(complete ? { parserKey: used } : {}) };
 }
 
 /**
@@ -476,10 +519,11 @@ export async function parsePdfChapter(
           if (index >= ranges.length) return;
           signal?.throwIfAborted();
           const [s, e] = ranges[index]!;
-          outputs[index] = await mineru.read(document.name, input, `${s}-${e}`, signal, ocrMode, document.sourceHash);
+          outputs[index] = await mineru.padTableImages(input, await mineru.read(document.name, input, `${s}-${e}`, signal, ocrMode, document.sourceHash), signal);
         }
       }));
-      const accumulator = createMineruAccumulator(`${chapter.id}-`);
+      const pageSizes = await loadPdf(input).then(async ({ pdf, close }) => { try { return await pdfPageSizes(pdf, startPage, endPage); } finally { await close(); } });
+      const accumulator = createMineruAccumulator(`${chapter.id}-`, pageSizes);
       for (let i = 0; i < outputs.length; i++) {
         const output = outputs[i]!;
         outputs[i] = undefined;
@@ -497,10 +541,10 @@ export async function parsePdfChapter(
     const fallback = await pdfTextBlocks(input, startPage, endPage);
     raw = fallback.blocks;
   }
-  const blocks: DocumentBlock[] = raw.map((block, index) => ({
+  const blocks: DocumentBlock[] = arrangeBlocks(raw.map((block, index) => ({
     ...block,
     id: hash(`${document.sourceHash}:${PARSER_VERSION}:${engine}:${chapter.id}:${index}`).slice(0, 24),
-  }));
+  })));
   return { blocks, assets, ...(warning ? { warning } : {}) };
 }
 
@@ -549,7 +593,7 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
     const root = fileURLToPath(new URL('../../../', import.meta.url));
     const worker = fileURLToPath(new URL('../../../workers/docling/parse.py', import.meta.url));
     const output = await new Promise<string>((resolveOutput, reject) => {
-      const formulas = env.DOCLING_FORMULAS === 'local' ? 'local' : 'agent';
+      const formulas = env.DOCLING_FORMULAS === 'local' ? 'local' : 'images';
       const child = spawn(resolve(root, env.DOCLING_PYTHON || 'python3'), [worker, path, assetDirectory, formulas], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
       let stdout = '', stderr = '', finished = false;
       const timeout = setTimeout(() => { finished = true; child.kill('SIGTERM'); reject(new Error('Docling recognition timed out after 10 minutes')); }, 600_000);
@@ -572,11 +616,12 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
       const asset = typeof value.asset === 'string' && names.has(value.asset) ? value.asset : undefined;
       if (type === 'figure' && !asset) continue;
       if ((type === 'formula' || type === 'table') && !value.text.trim() && !asset) continue;
+      const widthPt = typeof value.widthPt === 'number' && Number.isFinite(value.widthPt) && value.widthPt > 0 ? Math.round(value.widthPt * 10) / 10 : undefined;
       blocks.push({ type, text: value.text,
         ...(Number.isInteger(value.page) ? { page: value.page as number } : {}),
         ...(type === 'heading' && Number.isInteger(value.level) ? { level: Math.min(6, Math.max(1, value.level as number)) } : {}),
         ...(type === 'list' && typeof value.marker === 'string' ? { marker: value.marker.slice(0, 16) } : {}),
-        ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset } : {}),
+        ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset, ...(widthPt ? { widthPt } : {}) } : {}),
         ...(type === 'formula' && asset && typeof value.hint === 'string' && value.hint.trim() ? { hint: value.hint.trim().slice(0, 2000) } : {}) });
     }
     const used = new Set(blocks.flatMap(block => block.asset ? [block.asset] : []));

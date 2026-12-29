@@ -23,6 +23,7 @@ const STRINGS = {
     service: 'Service',
     model: 'Model',
     noOtherModels: 'No other models',
+    notConfigured: 'Not configured',
     openDocuments: 'Open Documents',
     open: (name: string) => `Open ${name}`,
     clearFinished: 'Clear Finished',
@@ -41,7 +42,7 @@ const STRINGS = {
     startFailed: 'The local service did not start',
     startFailedDetail: (log: string) => `See ${log} for details, or start it with npm start in the project folder.`,
     services: {
-      'microsoft-free': 'Microsoft Translator (free)', google: 'Google Cloud Translation', ollama: 'Ollama (local model)',
+      'microsoft-free': 'Microsoft Translator (free)',
       compatible: 'OpenAI-compatible API', codex: 'Codex CLI', antigravity: 'Antigravity CLI', demo: 'Demo provider',
     } as Record<string, string>,
   },
@@ -60,6 +61,7 @@ const STRINGS = {
     service: '翻译服务',
     model: '模型',
     noOtherModels: '没有其他模型',
+    notConfigured: '未配置',
     openDocuments: '打开文档',
     open: (name: string) => `打开 ${name}`,
     clearFinished: '清除已完成',
@@ -78,7 +80,7 @@ const STRINGS = {
     startFailed: '本地服务未能启动',
     startFailedDetail: (log: string) => `详情见 ${log}，或在项目文件夹中运行 npm start。`,
     services: {
-      'microsoft-free': '微软翻译（免费）', google: 'Google 云翻译', ollama: 'Ollama（本地模型）',
+      'microsoft-free': '微软翻译（免费）',
       compatible: 'OpenAI 兼容接口', codex: 'Codex CLI', antigravity: 'Antigravity CLI', demo: '演示翻译服务',
     } as Record<string, string>,
   },

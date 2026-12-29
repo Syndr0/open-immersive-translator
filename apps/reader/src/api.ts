@@ -37,12 +37,13 @@ export interface DocumentResponse {
   chapterId?: string;
   totalBlocks?: number;
   chapterProgress?: Record<string, ChapterProgress>;
+  activeJob?: TranslationJob;
 }
 
 export interface Health {
   ok: boolean;
   version: string;
-  provider: { kind: string; model: string; configured: boolean };
+  provider: { kind: string; name?: string; model: string; configured: boolean };
 }
 
 export interface TranslationJob {
@@ -66,7 +67,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       const error = JSON.parse(body);
       message = typeof error.error === 'string' ? error.error : error.error?.message ?? error.message ?? message;
     } catch { /* Never render a server HTML error as markup. */ }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

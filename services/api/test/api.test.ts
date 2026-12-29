@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
-import { protect, type Provider } from '@oit/core';
+import type { Provider } from '@oit/core';
 import { createApp } from '../src/app.ts';
 import { parseDocument, htmlToText, validateDocxArchive } from '../src/parser.ts';
 import { providerFromEnv } from '../src/provider.ts';
@@ -48,14 +48,40 @@ test('API imports, translates, edits, exports escaped HTML and survives reload',
     assert.equal(Object.keys(translated.translations.units).length, 2);
     const html = await fetch(`${base}/api/documents/${document.id}/export?format=html`).then(r => r.text());
     assert.ok(html.includes('&lt;script&gt;')); assert.ok(!html.includes('<script>'));
-    await fetch(`${base}/api/documents/${document.id}/blocks/${document.blocks[1].id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Manual translation', targetLanguage: 'fr' }) });
+    const edit = await fetch(`${base}/api/documents/${document.id}/blocks/${document.blocks[1].id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Manual translation', targetLanguage: 'fr' }) });
+    assert.equal(edit.status, 404);
     const reloaded = await createApp({ dataDir, provider: fixture });
     const record = await reloaded.store.load(document.id);
-    assert.equal(record?.translations.fr?.units[document.blocks[1].id], 'Manual translation');
+    assert.equal(record?.translations.fr?.units[document.blocks[1].id], translated.translations.units[document.blocks[1].id]);
     assert.equal(record?.document.blocks[1].text, document.blocks[1].text);
     const denied = await fetch(`${base}/api/health`, { headers: { Origin: 'https://untrusted.example' } });
     assert.equal(denied.status, 403);
     const source = await fetch(`${base}/api/documents/${document.id}/source`).then(r => r.text()); assert.ok(source.includes('# Title'));
+  } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('authors and affiliations are never sent to the provider, and the job and export count as complete without them', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-api-test-`);
+  const seen: string[] = [];
+  const api = await createApp({ dataDir, provider: { ...fixture, async translate(segments, source, target, ...rest) { seen.push(...segments.map(segment => segment.text)); return fixture.translate(segments, source, target, ...rest); } } });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const paper = '# Cheap but Correct?\n\n**Yang Han** Johns Hopkins University\n\n## Abstract\n\nWe compare two models.';
+    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'paper.md' }, body: paper }).then(r => r.json());
+    const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) }).then(r => r.json());
+    let job;
+    for (let i = 0; i < 100; i++) { job = await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json()); if (job.status === 'completed' || job.status === 'failed') break; await new Promise(resolve => setTimeout(resolve, 5)); }
+    assert.deepEqual([job.status, job.completed, job.total], ['completed', 3, 3]);
+    assert.deepEqual(seen, ['Cheap but Correct?', 'Abstract', 'We compare two models.']);
+    for (const format of ['html', 'md']) {
+      const exported = await fetch(`${base}/api/documents/${document.id}/export?format=${format}&targetLanguage=fr`);
+      assert.equal(exported.status, 200);
+      const text = await exported.text();
+      assert.equal(text.match(/Johns Hopkins University/g)?.length, 1);
+      assert.doesNotMatch(text, /Untranslated source/);
+    }
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
@@ -76,15 +102,21 @@ test('cancelled document job never saves late provider output', async () => {
 });
 
 test('demo is explicit and real provider does not silently return fixture translations', () => {
-  assert.equal(providerFromEnv({}).kind, 'ollama');
+  assert.equal(providerFromEnv({}).kind, 'microsoft-free');
   assert.equal(providerFromEnv({ TRANSLATION_PROVIDER: 'demo' }).kind, 'demo');
   assert.throws(() => providerFromEnv({ TRANSLATION_PROVIDER: 'unknown' }), /must be/);
 });
 
-test('Google health reports configuration without returning the server API key', async () => {
-  for (const key of [undefined, 'test-only-google-health-key']) {
-    const dataDir = await mkdtemp(`${tmpdir()}/oit-google-health-`);
-    const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'google', GOOGLE_TRANSLATE_API_KEY: key } });
+test('OpenAI-compatible health reports configuration without returning the server API key', async () => {
+  for (const configured of [false, true]) {
+    const key = configured ? 'test-only-compatible-health-key' : undefined;
+    const dataDir = await mkdtemp(`${tmpdir()}/oit-compatible-health-`);
+    const api = await createApp({
+      dataDir,
+      env: configured
+        ? { TRANSLATION_PROVIDER: 'compatible', COMPATIBLE_BASE_URL: 'https://api.deepseek.com/v1', COMPATIBLE_MODEL: 'deepseek-flash', COMPATIBLE_API_KEY: key }
+        : { TRANSLATION_PROVIDER: 'compatible' },
+    });
     const server = api.app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server.once('listening', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -92,8 +124,8 @@ test('Google health reports configuration without returning the server API key',
       const response = await fetch(`${base}/api/health`);
       assert.equal(response.status, 200);
       const body = await response.text();
-      assert.deepEqual(JSON.parse(body).provider, { kind: 'google', model: 'nmt', configured: Boolean(key) });
-      assert.equal(body.includes('GOOGLE_TRANSLATE_API_KEY'), false);
+      assert.deepEqual(JSON.parse(body).provider, { kind: 'compatible', model: configured ? 'deepseek-flash' : '', configured });
+      assert.equal(body.includes('COMPATIBLE_API_KEY'), false);
       if (key) assert.equal(body.includes(key), false);
     } finally {
       api.close(); await new Promise<void>(resolve => server.close(() => resolve()));
@@ -102,68 +134,37 @@ test('Google health reports configuration without returning the server API key',
   }
 });
 
-test('agent translation batches validate protected text atomically and export without a provider', async () => {
-  const dataDir = await mkdtemp(`${tmpdir()}/oit-agent-save-`);
-  const api = await createApp({ dataDir, env: { TRANSLATION_PROVIDER: 'google' } });
+test('removed MCP batch-translation and formula-repair routes return 404, and HTML export escapes markup while keeping MathML LaTeX', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-removed-mcp-`);
+  const xssProvider: Provider = {
+    kind: 'fixture', model: 'test', configured: true,
+    async translate(segments) { return segments.map(segment => ({ ...segment, text: `研究 <script>alert(1)</script> ${segment.text}` })); },
+  };
+  const api = await createApp({ dataDir, provider: xssProvider });
   const server = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
     const source = '# Research\n\nKeep $E=mc^2$, `code()` and https://example.com.\n\n```js\nconst source = 1;\n```';
-    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'agent-notes.md' }, body: source }).then(response => response.json());
+    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'notes.md' }, body: source }).then(response => response.json());
     const [heading, prose, code] = document.blocks;
-    const save = (segments: Array<{ id: string; text: string }>) => fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans', segments }) });
-    assert.equal((await save([{ id: heading.id, text: '研究' }, { id: prose.id, text: 'Missing required markers' }])).status, 400);
-    assert.equal((await fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: '__proto__', segments: [{ id: heading.id, text: 'Invalid language key' }] }) })).status, 400);
-    assert.deepEqual((await api.store.load(document.id))!.translations, {});
-    const translated = protect(prose.text).text.replace('Keep', '保留');
-    const result = await save([{ id: heading.id, text: '研究 <script>alert(1)</script>' }, { id: prose.id, text: translated }]);
-    assert.equal(result.status, 200);
-    assert.deepEqual(await result.json(), { documentId: document.id, targetLanguage: 'zh-Hans', method: 'agent', saved: 2, translated: 2, total: 2, complete: true });
+    assert.equal((await fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans', segments: [{ id: heading.id, text: '研究' }] }) })).status, 404);
+    assert.equal((await fetch(`${base}/api/documents/${document.id}/formulas`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formulas: [{ id: heading.id, latex: 'x' }] }) })).status, 404);
+    const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans' }) }).then(response => response.json());
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const job = await fetch(`${base}/api/jobs/${jobId}`).then(response => response.json());
+      if (job.status === 'completed') break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
     const record = (await api.store.load(document.id))!;
     assert.equal(record.document.blocks[1]!.text, prose.text);
-    assert.equal(record.translations['zh-Hans']!.units[prose.id], prose.text.replace('Keep', '保留'));
     assert.equal(record.translations['zh-Hans']!.units[code.id], undefined);
     const exported = await fetch(`${base}/api/documents/${document.id}/export?format=html&targetLanguage=zh-Hans`).then(response => response.text());
     assert.ok(exported.includes('研究 &lt;script&gt;'));
-    // Formulas are exported as MathML that keeps the original LaTeX as an annotation.
     assert.ok(exported.includes('<annotation encoding="application/x-tex">E=mc^2</annotation>'));
     assert.ok(exported.includes('const source = 1;'));
     assert.ok(!exported.includes('<script>'));
-    for (const invalid of [
-      [{ id: heading.id, text: 'overwrite' }, { id: heading.id, text: 'duplicate' }],
-      [{ id: 'unknown', text: 'unknown' }], [{ id: code.id, text: 'change code' }], [{ id: heading.id, text: '   ' }],
-    ]) assert.equal((await save(invalid)).status, 400);
-    assert.equal((await api.store.load(document.id))!.translations['zh-Hans']!.units[heading.id], '研究 <script>alert(1)</script>');
-    assert.equal((await fetch(`${base}/api/health`).then(response => response.json())).provider.configured, false);
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
-});
-
-test('saving agent translations cancels a pending provider job and preserves the supplied result', async () => {
-  const dataDir = await mkdtemp(`${tmpdir()}/oit-agent-conflict-`);
-  let release!: () => void;
-  let start!: () => void;
-  const started = new Promise<void>(resolve => { start = resolve; });
-  const api = await createApp({ dataDir, provider: { ...fixture, async translate(segments) {
-    start(); await new Promise<void>(resolve => { release = resolve; });
-    return segments.map(segment => ({ ...segment, text: 'Late provider output' }));
-  } } });
-  const server = api.app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  try {
-    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'agent.txt' }, body: 'Original source' }).then(response => response.json());
-    const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) }).then(response => response.json());
-    await started;
-    const saved = await fetch(`${base}/api/documents/${document.id}/translations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr', segments: [{ id: document.blocks[0].id, text: 'Texte fourni par l’agent' }] }) });
-    assert.equal(saved.status, 200); release();
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const job = await fetch(`${base}/api/jobs/${jobId}`).then(response => response.json());
-      if (job.status === 'cancelled') break;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    assert.equal((await fetch(`${base}/api/jobs/${jobId}`).then(response => response.json())).status, 'cancelled');
-    assert.equal((await api.store.load(document.id))!.translations.fr!.units[document.blocks[0].id], 'Texte fourni par l’agent');
-  } finally { release?.(); api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
 test('partial job failure preserves successful blocks and requires explicit partial export', async () => {
@@ -456,10 +457,10 @@ test('multi-batch document translation extracts a cached glossary once and fails
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
-test('formulas kept as images are filled in with validated LaTeX from an agent', async () => {
+test('Docling keeps display formulas as images by default and supports local formula enrichment', async () => {
   const root = await mkdtemp(`${tmpdir()}/oit-formula-test-`), dataDir = `${root}/.data`;
   const worker = `${root}/fake-docling.sh`;
-  // Records the formula mode it was started with, and returns one unread and one read formula.
+  // Records the formula mode it was started with, and returns one image and one LaTeX formula.
   await writeFile(worker, `#!/bin/sh\nprintf '%s' "$4" > "${root}/mode.txt"\nprintf 'FORMULAPNG' > "$3/formula-1.png"\ncat <<'JSON'\n${JSON.stringify({ pageCount: 1, blocks: [
     { type: 'paragraph', text: 'The return is defined as follows.', page: 1 },
     { type: 'formula', text: '', asset: 'formula-1.png', hint: 'Gt := ∞∑ k=0 γ kRt+k+1', page: 1 },
@@ -469,34 +470,18 @@ test('formulas kept as images are filled in with validated LaTeX from an agent',
   const api = await createApp({ dataDir, provider: fixture, env: { PARSER: 'docling', DOCLING_PYTHON: worker } });
   const server = api.app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const put = (id: string, formulas: unknown) => fetch(`${base}/api/documents/${id}/formulas`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formulas }) });
   try {
     const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'lecture.pdf' }, body: '%PDF-1.7 fake' }).then(r => r.json());
-    assert.equal(await readFile(`${root}/mode.txt`, 'utf8'), 'agent', 'the slow formula model is off by default');
+    assert.equal(await readFile(`${root}/mode.txt`, 'utf8'), 'images', 'the slow formula model is off by default');
     const formulas = document.blocks.filter((block: { type: string }) => block.type === 'formula');
     assert.equal(formulas.length, 2, 'a formula with neither LaTeX nor a stored image is dropped');
-    const [pending, read] = formulas;
-    assert.deepEqual([pending.text, pending.asset, pending.hint], ['', 'formula-1.png', 'Gt := ∞∑ k=0 γ kRt+k+1']);
+    const [imageFormula, latexFormula] = formulas;
+    assert.deepEqual([imageFormula.text, imageFormula.asset, imageFormula.hint], ['', 'formula-1.png', 'Gt := ∞∑ k=0 γ kRt+k+1']);
+    assert.equal(latexFormula.text, 'E = mc^2');
     assert.equal(await fetch(`${base}/api/documents/${document.id}/assets/formula-1.png`).then(r => r.text()), 'FORMULAPNG');
-    assert.ok((await fetch(`${base}/api/documents/${document.id}/export?format=html&allowPartial=true`).then(r => r.text())).includes(`<img src="data:image/png;base64,${Buffer.from('FORMULAPNG').toString('base64')}"`));
-
-    const latex = 'G_t := \\sum_{k=0}^{\\infty} \\gamma^k R_{t+k+1}';
-    const invalid = await put(document.id, [{ id: pending.id, latex }, { id: read.id, latex: '\\frac{1}{' }]);
-    assert.equal(invalid.status, 400);
-    assert.match((await invalid.json()).error, new RegExp(`No formulas were saved.*${read.id}`));
-    for (const formulasInput of [[{ id: document.blocks[0].id, latex: 'x' }], [{ id: pending.id, latex: 'x' }, { id: pending.id, latex: 'y' }], [{ id: pending.id, latex: '\\href{javascript:alert(1)}{x}' }]]) {
-      assert.equal((await put(document.id, formulasInput)).status, 400);
-    }
-    assert.equal((await fetch(`${base}/api/documents/${document.id}`).then(r => r.json())).document.blocks[1].text, '', 'a rejected batch changes nothing');
-
-    const saved = await put(document.id, [{ id: pending.id, latex: `  ${latex}  ` }]);
-    assert.equal(saved.status, 200);
-    assert.deepEqual(await saved.json(), { documentId: document.id, saved: 1, pending: 0, total: 2 });
-    const reloaded = await createApp({ dataDir, provider: fixture });
-    assert.equal((await reloaded.store.load(document.id))!.document.blocks[1]!.text, latex);
     const html = await fetch(`${base}/api/documents/${document.id}/export?format=html&allowPartial=true`).then(r => r.text());
-    assert.ok(html.includes('<annotation encoding="application/x-tex">G_t := \\sum_{k=0}^{\\infty} \\gamma^k R_{t+k+1}</annotation>'));
-    assert.equal((await put('00000000-0000-4000-8000-000000000000', [{ id: pending.id, latex }])).status, 404);
+    assert.ok(html.includes(`<img src="data:image/png;base64,${Buffer.from('FORMULAPNG').toString('base64')}"`));
+    assert.ok(html.includes('<annotation encoding="application/x-tex">E = mc^2</annotation>'));
 
     const local = await createApp({ dataDir: `${root}/local`, provider: fixture, env: { PARSER: 'docling', DOCLING_PYTHON: worker, DOCLING_FORMULAS: 'local' } });
     const localServer = local.app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => localServer.once('listening', resolve));
@@ -504,4 +489,133 @@ test('formulas kept as images are filled in with validated LaTeX from an agent',
     await new Promise<void>(resolve => localServer.close(() => resolve()));
     assert.equal(await readFile(`${root}/mode.txt`, 'utf8'), 'local');
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
+});
+
+test('website job status long-poll wakes immediately when streamed progress arrives', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-longpoll-test-`);
+  let releaseFirst!: () => void;
+  let releaseSecond!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const secondGate = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const provider: Provider = {
+    kind: 'stream-fixture', model: 'test', configured: true, batch: { maxSegments: 4, maxCharacters: 4000 },
+    async translate(segments, _source, _target, _signal, _context, onResult) {
+      await firstGate;
+      onResult?.({ id: segments[0]!.id, text: 'First streamed' });
+      await secondGate;
+      onResult?.({ id: segments[1]!.id, text: 'Second streamed' });
+      return [
+        { id: segments[0]!.id, text: 'First streamed' },
+        { id: segments[1]!.id, text: 'Second streamed' },
+      ];
+    },
+  };
+  const api = await createApp({ dataDir, provider });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const { jobId } = await fetch(`${base}/api/translation-jobs`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLanguage: 'zh-Hans', segments: [{ id: 's1', text: 'One' }, { id: 's2', text: 'Two' }] }),
+    }).then(r => r.json());
+    const t0 = Date.now();
+    const waitOne = fetch(`${base}/api/jobs/${jobId}?after=0&wait=3000`).then(r => r.json());
+    setTimeout(releaseFirst, 30);
+    const snap1 = await waitOne;
+    assert.equal(snap1.completed, 1);
+    assert.equal(snap1.result.results[0].text, 'First streamed');
+    assert.ok(Date.now() - t0 < 500, 'woke right after first segment instead of waiting full timeout');
+    const waitTwo = fetch(`${base}/api/jobs/${jobId}?after=1&wait=3000`).then(r => r.json());
+    setTimeout(releaseSecond, 30);
+    const snap2 = await waitTwo;
+    assert.equal(snap2.completed, 2);
+    assert.equal(snap2.result.results[1].text, 'Second streamed');
+    const finalSnap = snap2.status === 'completed'
+      ? snap2
+      : await fetch(`${base}/api/jobs/${jobId}?after=2&wait=3000`).then(r => r.json());
+    assert.equal(finalSnap.status, 'completed');
+    assert.equal(finalSnap.completed, 2);
+  } finally { releaseFirst(); releaseSecond(); api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('identical content uploaded as TXT then HTML parses with format-isolated cache keys and supports source export', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-format-cache-`);
+  const api = await createApp({ dataDir, provider: fixture });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const content = '<h1>Title</h1><p>Paragraph</p>';
+    const txt = (await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'notes.txt' }, body: content }).then(r => r.json())).document;
+    const html = (await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'notes.html' }, body: content }).then(r => r.json())).document;
+    assert.equal(txt.format, 'txt');
+    assert.deepEqual(txt.blocks.map((b: { text: string }) => b.text), [content]);
+    assert.equal(html.format, 'html');
+    assert.deepEqual(html.blocks.map((b: { type: string; text: string }) => [b.type, b.text]), [['heading', 'Title'], ['paragraph', 'Paragraph']]);
+
+    // Source-only export works before translating and omits translations; bilingual export returns 409 with structured code.
+    const sourceMd = await fetch(`${base}/api/documents/${html.id}/export?format=md&mode=source&targetLanguage=zh-Hans`);
+    assert.equal(sourceMd.status, 200);
+    assert.match(sourceMd.headers.get('content-disposition') ?? '', /notes-source\.md/);
+    const mdText = await sourceMd.text();
+    assert.match(mdText, /# Title[\s\S]*Paragraph/);
+    assert.doesNotMatch(mdText, /Untranslated/);
+    const bilingual = await fetch(`${base}/api/documents/${html.id}/export?format=md&mode=bilingual&targetLanguage=zh-Hans`);
+    assert.equal(bilingual.status, 409);
+    const conflict = await bilingual.json();
+    assert.equal(conflict.code, 'translation_incomplete');
+    assert.equal(conflict.missing, 2);
+  } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('document endpoint reports activeJob while translating and supports full-text search across names, source, and translations', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-search-activejob-`);
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const running = new Promise<void>(resolve => { started = resolve; });
+  const slowProvider: Provider = {
+    kind: 'fixture', model: 'test', configured: true,
+    async translate(segments) {
+      started();
+      await gate;
+      return segments.map(segment => ({ ...segment, text: segment.text.includes('coastal') ? '海岸生态研究' : `译文: ${segment.text}` }));
+    },
+  };
+  const api = await createApp({ dataDir, provider: slowProvider });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const docA = (await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'botany.md' }, body: '# Flora\n\nA study of coastal plants.\n' }).then(r => r.json())).document;
+    const docB = (await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'physics.md' }, body: '# Quantum\n\nWavefunction collapse.\n' }).then(r => r.json())).document;
+
+    const { jobId } = await fetch(`${base}/api/documents/${docA.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans' }) }).then(r => r.json());
+    await running;
+    const mid = await fetch(`${base}/api/documents/${docA.id}?targetLanguage=zh-Hans`).then(r => r.json());
+    assert.equal(mid.activeJob?.id, jobId);
+    assert.equal(mid.activeJob?.status, 'running');
+    const otherLang = await fetch(`${base}/api/documents/${docA.id}?targetLanguage=ja`).then(r => r.json());
+    assert.equal(otherLang.activeJob, undefined);
+
+    release();
+    for (let i = 0; i < 100; i++) {
+      const status = (await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json())).status;
+      if (status === 'completed') break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const after = await fetch(`${base}/api/documents/${docA.id}?targetLanguage=zh-Hans`).then(r => r.json());
+    assert.equal(after.activeJob, undefined);
+
+    // Search matches filename, source block text, and translated text, but not raw JSON schema keys.
+    const byName = await fetch(`${base}/api/documents?q=physics`).then(r => r.json());
+    assert.deepEqual(byName.documents.map((d: { id: string }) => d.id), [docB.id]);
+    const bySource = await fetch(`${base}/api/documents?q=Wavefunction`).then(r => r.json());
+    assert.deepEqual(bySource.documents.map((d: { id: string }) => d.id), [docB.id]);
+    const byTranslation = await fetch(`${base}/api/documents?q=${encodeURIComponent('海岸生态')}`).then(r => r.json());
+    assert.deepEqual(byTranslation.documents.map((d: { id: string }) => d.id), [docA.id]);
+    const byJsonKey = await fetch(`${base}/api/documents?q=sourceHash`).then(r => r.json());
+    assert.deepEqual(byJsonKey.documents, []);
+  } finally { release?.(); api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });

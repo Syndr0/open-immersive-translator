@@ -5,8 +5,8 @@ import { useLayoutEffect, useRef } from 'react';
  * the switches' knobs slide. The selection is measured from the chosen button, so it follows
  * labels of any length and language.
  */
-export function Segmented<T extends string>({ label, value, options, onChange }: {
-  label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (value: T) => void;
+export function Segmented<T extends string>({ label, value, options, onChange, className = '' }: {
+  label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (value: T) => void; className?: string;
 }) {
   const group = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -26,7 +26,7 @@ export function Segmented<T extends string>({ label, value, options, onChange }:
     return () => observer.disconnect();
   }, [value, options]);
 
-  return <div ref={group} className="segmented-control" role="group" aria-label={label}>
+  return <div ref={group} className={className ? `segmented-control ${className}` : 'segmented-control'} role="group" aria-label={label}>
     <span className="segment-indicator" aria-hidden="true" />
     {options.map(([option, text]) => <button key={option} type="button" className={value === option ? 'selected' : ''} aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>)}
   </div>;

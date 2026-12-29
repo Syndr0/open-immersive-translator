@@ -59,7 +59,7 @@ test('free Microsoft broker batches many identified segments and restores code/m
   const source = 'Keep $E=mc^2$, `code()` and https://example.com. [[OIT_OPEN_0]]Read[[OIT_CLOSE_0]] [[OIT_KEEP_1]]';
   const segments = Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, text: `${i}: ${source}` }));
   const result = await new TranslationBroker(provider()).translate({ segments, targetLanguage: 'fr' });
-  assert.deepEqual(batches.map(batch => batch.length), [50, 30]);
+  assert.deepEqual(batches.map(batch => batch.length), [40, 40]);
   assert.deepEqual(result.errors, []);
   assert.equal(result.results.length, 80);
   assert.equal(result.results[0]!.text, `Traduit: 0: ${source}`);

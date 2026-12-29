@@ -14,6 +14,8 @@ type Hook = {
   clickNotification(index: number): void;
   togglePanel(): void;
   panelUrl(): string | undefined;
+  setPdfDestination(path: string | undefined): void;
+  lastPdfFilename(): string | undefined;
 };
 declare global { var __oitDesktop: Hook | undefined; }
 
@@ -60,6 +62,18 @@ test('the desktop app shows the reader, translates a file dropped on the menu-ba
     await expect(window.locator('.translated-content').first()).toContainText('[Demo · zh-Hans]');
     expect(await app.evaluate(() => globalThis.__oitDesktop!.title())).toBe('');
     expect((await menu()).some(item => item.label === 'menu-bar-drop.md  Done')).toBe(true);
+
+    // Exporting PDF in the desktop app uses Electron's native Skia webContents.printToPDF()
+    // with Immersive Translate's `<name>-zh-CN-dual.pdf` naming convention.
+    const pdfPath = join(dir, 'exported.pdf');
+    await app.evaluate((_electron, dest) => globalThis.__oitDesktop!.setPdfDestination(dest), pdfPath);
+    await window.getByRole('button', { name: 'PDF / Print', exact: true }).click();
+    await expect.poll(() => existsSync(pdfPath)).toBe(true);
+    expect(await app.evaluate(() => globalThis.__oitDesktop!.lastPdfFilename())).toBe('menu-bar-drop-zh-CN-dual.pdf');
+    const pdfBytes = await readFile(pdfPath);
+    expect(pdfBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    expect(pdfBytes.length).toBeGreaterThan(2_000);
+    expect(pdfBytes.length).toBeLessThan(500_000);
 
     // The target language and the service are chosen from the menu.
     await app.evaluate(() => globalThis.__oitDesktop!.actions.setLanguage('ja'));

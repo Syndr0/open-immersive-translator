@@ -380,3 +380,89 @@ test('a positioned app shell taller than the window is not mistaken for an off-s
   document.querySelector('#skip')!.getBoundingClientRect = () => new window.DOMRect(-10000, 0, 120, 20);
   assert.deepEqual(scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText), ['Let us build a model from scratch']);
 });
+
+test('pretty-printed HTML indentation collapses, empty inline wrappers drop, and pure code/unit tokens skip translation', () => {
+  const document = documentFor('<p>\n    Read   \n    <a href="#empty"></a><a href="/x">\n      this   guide\n    </a>\n    today.<br>Next line.\n  </p>');
+  const serialized = serializeParagraph(document.querySelector('p')!);
+  assert.equal(serialized.text, 'Read [[OIT_OPEN_0]] this guide [[OIT_CLOSE_0]] today.\nNext line.');
+  assert.doesNotMatch(serialized.text, /\t| {2,}/);
+  assert.equal(serialized.sourceText.replace(/ {2,}/g, ' '), 'Read this guide today.\nNext line.');
+  for (const skip of ['src/components/App.tsx', '--max-tokens', 'v2.4.1-beta.1', 'a3f9c2d1e4', 'snake_case_var', 'camelCaseFn', '120ms', '4.5GB', '60fps']) {
+    assert.equal(translatable(skip), false, skip);
+  }
+  assert.equal(translatable('Use camelCaseFn in src/app.ts today'), true);
+});
+
+test('expanded site and CMS rules focus on reading content on Substack, BBC, Nature, Mintlify and Ghost', () => {
+  assert.deepEqual(texts(`
+    <header><nav><a href="/">Home</a></nav></header>
+    <h1 class="post-title">DeepSeek Flash Architecture</h1>
+    <div class="body markup"><p>Sparse attention cuts memory traffic.</p><div class="subscribe-widget"><p>Subscribe now</p></div></div>`,
+    'https://newsletter.substack.com/p/deepseek'), ['DeepSeek Flash Architecture', 'Sparse attention cuts memory traffic.']);
+  assert.deepEqual(texts(`
+    <meta name="generator" content="Ghost 5.90">
+    <nav><a href="/about">About</a></nav>
+    <h1 class="gh-article-title">Fast Browser Translation</h1>
+    <section class="gh-content"><p>Stream lines as they arrive.</p><div class="gh-post-upgrade-cta"><p>Upgrade membership</p></div></section>`,
+    'https://engineering.example.org/fast-translation/'), ['Fast Browser Translation', 'Stream lines as they arrive.']);
+  assert.deepEqual(texts(`
+    <nav><a href="/news">News</a></nav>
+    <article><div data-component="headline-block"><h1>Global Chips Summit</h1></div><div data-component="text-block"><p>Engineers gathered in Tokyo.</p></div><div data-component="tag-list"><a href="/t">Technology</a></div></article>`,
+    'https://www.bbc.com/news/articles/c123'), ['Global Chips Summit', 'Engineers gathered in Tokyo.']);
+});
+
+test('translate="no" on <html> or <body> blocks only browser auto-translate; opt-outs inside the page still count', () => {
+  const read = (html: string) => {
+    const document = new JSDOM(`<!DOCTYPE html>${html}`, { url: 'https://example.com/post' }).window.document;
+    return scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText.trim());
+  };
+  // LinkedIn, for one, marks the whole page this way to keep Chrome's translator off it.
+  assert.deepEqual(read('<html lang="en" translate="no"><body><main><p>A post about reproducible research tools.</p><p translate="no">Brand Name Inc.</p></main></body></html>'), ['A post about reproducible research tools.']);
+  assert.deepEqual(read('<html class="notranslate"><body class="notranslate"><p>Readers still choose to translate this.</p><p class="notranslate">Keep this as is, please.</p></body></html>'), ['Readers still choose to translate this.']);
+});
+
+test('LinkedIn translates post, comment and job text, not names, headlines or the sidebar', () => {
+  const document = new JSDOM(`<!DOCTYPE html><html lang="en" translate="no"><body><main>
+    <aside><p>Sichuan University Alumni</p><p>Try Premium for HK$0 and access exclusive tools</p></aside>
+    <div role="list"><div role="listitem">
+      <p>Jane Researcher</p><p>Senior scientist working on reproducible machine learning</p>
+      <p><span data-testid="expandable-text-box">We released an open benchmark for evaluating long-document reading.</span></p>
+      <button data-testid="expandable-text-button">…more</button>
+      <div data-testid="commentListAbc"><p><span data-testid="expandable-text-box">Congratulations, this looks really useful for our lab.</span></p></div>
+    </div></div>
+  </main></body></html>`, { url: 'https://www.linkedin.com/feed/' }).window.document;
+  assert.deepEqual(scanParagraphs(document.body).map(node => serializeParagraph(node).sourceText.trim()), [
+    'We released an open benchmark for evaluating long-document reading.',
+    'Congratulations, this looks really useful for our lab.',
+  ]);
+});
+
+test('forum software is recognized on any domain: titles and posts, not names, signatures or quote headers', () => {
+  const read = (html: string, url: string) => scanParagraphs(new JSDOM(html, { url }).window.document.body).map(node => serializeParagraph(node).sourceText.replace(/\s+/g, ' ').trim());
+  // XenForo (Physics Forums and thousands more).
+  assert.deepEqual(read(`<!DOCTYPE html><html id="XF" data-app="public"><body>
+    <nav><a>Forums</a><a>Quantum Physics</a></nav><h1 class="p-title-value">Do any Bell papers plot raw data for controls?</h1>
+    <article class="message"><h4 class="message-name">renormalize</h4><div class="message-body"><div class="bbWrapper">
+      <blockquote class="bbCodeBlock bbCodeBlock--quote"><div class="bbCodeBlock-title">Scott said:</div><div class="bbCodeBlock-content">Raw data shows the correlation clearly.</div></blockquote>
+      I would like to see the uncorrected coincidence counts first.</div></div>
+      <aside class="message-signature"><div class="bbWrapper">Physics is fun, mostly.</div></aside></article></body></html>`, 'https://www.physicsforums.com/threads/x.1/'), [
+    'Do any Bell papers plot raw data for controls?', 'Raw data shows the correlation clearly.', 'I would like to see the uncorrected coincidence counts first.',
+  ]);
+  // vBulletin 3: the "Originally Posted by" line inside a quote stays original.
+  assert.deepEqual(read(`<!DOCTYPE html><html><head><meta name="generator" content="vBulletin 3.8.9"></head><body>
+    <div id="post_message_1"><div class="smallfont">Quote:</div><table><tr><td class="alt2"><div>Originally Posted by <strong>MangoNrFive</strong> <a href="#p">View Post</a></div><div>Your boundary condition is zero at the wall.</div></td></tr></table>
+    Would you change the boundary condition at the next step?</div></body></html>`, 'https://www.cfd-online.com/Forums/main/1-x.html'), [
+    'Your boundary condition is zero at the wall.', 'Would you change the boundary condition at the next step?',
+  ]);
+});
+
+test('job boards translate titles and descriptions, not filters, locations or Apply buttons', () => {
+  const read = (html: string, url: string) => scanParagraphs(new JSDOM(`<!DOCTYPE html>${html}`, { url }).window.document.body).map(node => serializeParagraph(node).sourceText.replace(/\s+/g, ' ').trim());
+  // Lever's job list: one section holds the filters and every posting.
+  assert.deepEqual(read(`<div class="section-wrapper"><div class="section page-centered"><div class="filter-bar">Location Team Work type</div>
+    <div class="postings-wrapper"><div class="posting"><a class="posting-btn-submit">Apply</a><a class="posting-title"><h5 data-qa="posting-name">Administrative Business Partner</h5>
+    <div class="posting-categories">On-site — Full-time London, United Kingdom</div></a></div></div></div></div>`, 'https://jobs.lever.co/palantir'), ['Administrative Business Partner']);
+  assert.deepEqual(read(`<h2 data-automation-id="jobPostingHeader">Senior Software Engineer - Networking</h2><div data-automation-id="locations">US, CA, Santa Clara</div>
+    <div data-automation-id="jobPostingDescription"><p>Build the industry's most open network operating system.</p></div><a data-automation-id="adventureButton">Apply</a>`,
+  'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/x'), ['Senior Software Engineer - Networking', "Build the industry's most open network operating system."]);
+});

@@ -6,8 +6,11 @@ import { tmpdir } from 'node:os';
 import type { Provider, ProviderResult, Segment } from '@oit/core';
 import { CliProviderError as CodexProviderError, GLOSSARY_INSTRUCTIONS, JOINT_GLOSSARY_BRIEF, TRANSLATION_BRIEF, childEnvironment, executablePath, extractJsonObject, formatGlossary, runCli, toIndexedMap, translateWithHalving, validateJointOutput, validateMapOutput, type CliMessages } from './cli-process.ts';
 
+export const DEFAULT_CODEX_MODEL = 'gpt-6.1-terra';
 const INSTRUCTION_VERSION = 'codex-translation-v5';
 const DATA_MARKER = 'TRANSLATION_INPUT_JSON\n';
+// Models whose Codex Fast tier carries no increased-usage surcharge and empirically delivers >2x decode speed.
+const NO_SURCHARGE_FAST_MODELS = new Set(['gpt-6.1-terra']);
 // Tools and extras a translation never needs; disabling them trims CLI startup & hidden prompt tokens.
 const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'apps', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access',
@@ -41,12 +44,16 @@ interface RuntimeOptions { timeoutMs?: number; maximumOutputBytes?: number }
 export function codexProvider(environment: NodeJS.ProcessEnv = process.env, runtime: RuntimeOptions = {}): Provider {
   const env = { ...process.env, ...environment };
   const executable = executablePath(environment.CODEX_CLI_PATH || 'codex', env);
-  const model = environment.CODEX_MODEL?.trim() || 'gpt-6.1-sol';
-  // Default "low" works across all Codex reasoning models (gpt-6.1-sol rejects "none"); still produces 0 reasoning tokens on gpt-6-luna.
+  const model = environment.CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL;
+  // Default "low" works across all Codex reasoning models (gpt-6.1-sol rejects "none"); still produces 0 reasoning tokens on terra/luna.
   const reasoningEffort = environment.CODEX_REASONING_EFFORT?.trim() || 'low';
+  const rawTier = environment.CODEX_SERVICE_TIER?.trim().toLowerCase();
+  const serviceTier = rawTier === 'fast' || rawTier === 'flex' ? rawTier
+    : rawTier === 'standard' || rawTier === 'default' || rawTier === 'none' ? undefined
+    : NO_SURCHARGE_FAST_MODELS.has(model) ? 'fast' : undefined;
   const timeoutMs = Math.min(120_000, Math.max(1, runtime.timeoutMs ?? 120_000));
   const maximumOutputBytes = Math.min(2 * 1024 * 1024, Math.max(1, runtime.maximumOutputBytes ?? 2 * 1024 * 1024));
-  const concurrency = Math.max(1, Math.min(6, Number(env.TRANSLATION_CONCURRENCY) || 4));
+  const concurrency = Math.max(1, Math.min(12, Number(env.TRANSLATION_CONCURRENCY) || 8));
   const binaryStamp = executable ? `${statSync(executable).size}:${statSync(executable).mtimeMs}` : 'unavailable';
 
   async function execJson(instructions: string, prompt: string, signal: AbortSignal): Promise<unknown> {
@@ -58,6 +65,7 @@ export function codexProvider(environment: NodeJS.ProcessEnv = process.env, runt
       const args = ['exec', '--ignore-user-config', '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check', '--model', model,
         ...DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
         '--config', 'web_search="disabled"', '--config', 'project_doc_max_bytes=0', '--config', 'mcp_servers={}', '--config', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`,
+        ...(serviceTier ? ['--config', `service_tier=${JSON.stringify(serviceTier)}`] : []),
         '--config', `model_instructions_file=${JSON.stringify(instructionsPath)}`, ...OMITTED_SECTIONS.flatMap(section => ['--config', `${section}=false`]),
         '--color', 'never', '--json', '--output-last-message', outputPath, '-'];
       await runCli({ executable, args, cwd: directory, env: childEnvironment(env, ['CODEX_HOME']), input: prompt, signal, timeoutMs, maximumOutputBytes, messages: MESSAGES });
@@ -88,9 +96,9 @@ export function codexProvider(environment: NodeJS.ProcessEnv = process.env, runt
     return validateMapOutput(parsed, segments, LABEL);
   }
 
-  // Batches cap at 16 segments / 12k chars and 4 run at once (configurable via
-  // TRANSLATION_CONCURRENCY, capped at 6). Larger batches (20+) slow down due to single-batch
-  // decode tail latency; validation-only halving still isolates any occasional bad segment.
+  // Batches cap at 16 segments / 12k chars (minimizing fixed per-call CLI overhead) and 8 run
+  // at once (configurable via TRANSLATION_CONCURRENCY, capped at 12); broker min-max balancing
+  // evens out batch character loads without adding extra calls.
   return {
     kind: 'codex', model, configured: Boolean(executable), batch: { maxSegments: 16, maxCharacters: 12_000 }, concurrency,
     cacheNamespace: createHash('sha256').update(JSON.stringify(['codex-cli', executable, binaryStamp, model, INSTRUCTION_VERSION, `isolated-read-only:${reasoningEffort}`])).digest('hex'),

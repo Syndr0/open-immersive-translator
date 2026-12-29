@@ -36,10 +36,10 @@ export function BookToc({
   );
 
   return (
-    <aside className="book-toc" aria-label={t('contents')}>
+    <aside className="book-toc" aria-label={t('chapters')}>
       <div className="book-toc-head">
-        <span>{t('contents')}</span>
-        <button className="icon-button" aria-label={t('closeContents')} title={t('closeContents')} onClick={onClose}>
+        <span>{t('chapters')}</span>
+        <button className="icon-button" aria-label={t('closeChapters')} title={t('closeChapters')} onClick={onClose}>
           <X size={16} />
         </button>
       </div>

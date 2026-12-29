@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, screen, shell } from 'electron';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { LocalApi, type ServiceChoices } from './api.ts';
 import { trayMenu, trayTitle, type MenuActions } from './menu.ts';
@@ -81,7 +81,7 @@ function showWindow(path?: string) {
     created = true;
     window = new BrowserWindow({
       width: 1280, height: 840, minWidth: 760, minHeight: 520, show: false, title: strings.appName, ...(TESTING ? { paintWhenInitiallyHidden: true } : {}),
-      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+      webPreferences: { preload: join(__dirname, 'reader-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     if (!TESTING) window.once('ready-to-show', () => window?.show());
     window.on('closed', () => { window = undefined; });
@@ -206,6 +206,39 @@ ipcMain.handle('oit:panel', (event, action: unknown, ...args: unknown[]) => {
   }
 });
 
+let testPdfDestination: string | undefined;
+let lastPdfFilename: string | undefined;
+ipcMain.handle('oit:export-pdf', async (event, rawFilename: unknown) => {
+  // Only the reader window may invoke native Skia PDF export.
+  if (!window || window.isDestroyed() || event.sender !== window.webContents) return { saved: false, cancelled: true };
+  const cleaned = typeof rawFilename === 'string'
+    ? rawFilename.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/^\.+/, '').trim()
+    : '';
+  const filename = cleaned ? (cleaned.toLowerCase().endsWith('.pdf') ? cleaned : `${cleaned}.pdf`) : 'document-dual.pdf';
+  lastPdfFilename = filename;
+  let targetPath: string | undefined;
+  if (TESTING && testPdfDestination) {
+    targetPath = testPdfDestination;
+  } else {
+    const result = await dialog.showSaveDialog(window, {
+      defaultPath: join(app.getPath('downloads'), filename),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (result.canceled || !result.filePath) return { saved: false, cancelled: true };
+    targetPath = result.filePath;
+  }
+  // Uses Chromium's native Skia/PDF backend directly (real embedded fonts, selectable text,
+  // compact file size), avoiding macOS Quartz PDFContext outlining system fonts into curves.
+  const pdf = await event.sender.printToPDF({
+    printBackground: true,
+    preferCSSPageSize: true,
+    pageSize: 'A4',
+    generateDocumentOutline: true,
+  });
+  await writeFile(targetPath, pdf);
+  return { saved: true, path: targetPath };
+});
+
 async function start() {
   strings = stringsFor(localeOf(app.getLocale()));
   loadSettings();
@@ -259,6 +292,8 @@ if (TESTING) Object.assign(globalThis, {
     url: () => window?.webContents.getURL(),
     notifications: () => notified.map(({ title, body }) => ({ title, body })),
     clickNotification: (index: number) => notified[index]?.click?.(),
+    setPdfDestination: (path: string | undefined) => { testPdfDestination = path; },
+    lastPdfFilename: () => lastPdfFilename,
   },
 });
 

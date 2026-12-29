@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
-import { mineruBlocks, readMineruArchive, type MineruResult } from '../src/mineru.ts';
+import { MineruService, figureCropJobs, mineruBlocks, readMineruArchive, tableCropJobs, type MineruBBox, type MineruResult } from '../src/mineru.ts';
 import { createApp } from '../src/app.ts';
 import type { Provider } from '@oit/core';
 
@@ -42,7 +42,7 @@ test('MinerU blocks map onto reading blocks: math, boxes, table images, figures,
   assert.deepEqual(assets.map(asset => asset.name), ['formula-1.jpg', 'figure-1.jpg', 'table-1.jpg']);
   assert.deepEqual(blocks.map(block => [block.type, block.level ?? block.marker ?? block.asset ?? null, block.text]), [
     ['heading', 1, 'Fixed Horizon'],
-    ['heading', 2, '3.1 Setting'],
+    ['heading', 3, '3.1 Setting'],
     ['paragraph', null, 'A finite-horizon MDP with horizon $N \\in \\mathbb{N}$ , where <dishu>'],
     ['list', '1.', 'Set up the fixed-horizon problem.'],
     ['formula', 'formula-1.jpg', '\\pi_t^\\star(a\\mid s)>0'],
@@ -72,6 +72,12 @@ test('math MinerU wraps in escaped dollars is read as math, so it is protected f
     { type: 'text', content: 'Step 1: \\$v^{\\pi} \\leq \\hat{v}\\$ for all $\\pi$. A ticket costs \\$5.' },
   ] }] }, {});
   assert.deepEqual(blocks.map(block => block.text), ['Step 1: $v^{\\pi} \\leq \\hat{v}$ for all $\\pi$. A ticket costs \\$5.']);
+});
+
+test('dollar amounts are not read as math, even around an escaped underscore or before a formula', () => {
+  const text = 'It costs \\$5 for gpt\\_4o and \\$10 for gpt\\_5, or \\$2 when $x > 0$ holds.';
+  const { blocks } = mineruBlocks({ pages: [{ page_idx: 0, blocks: [{ type: 'text', content: text }] }] }, {});
+  assert.deepEqual(blocks.map(block => block.text), [text]);
 });
 
 test('captionless HTML tables stay table images and control bytes are stripped', () => {
@@ -256,4 +262,263 @@ process.stderr.write('loading models\\nModel weights are missing\\n', () => proc
   const service = new MineruService({ PARSER: 'mineru', MINERU_COMMAND: command, MINERU_PORT: '9' }, '/', directory);
   try { await assert.rejects(service.parse('x.pdf', Buffer.from('%PDF')), /^Error: MinerU stopped \(exit 3\)\. Model weights are missing$/); }
   finally { service.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('same-page cross-column hyphen and sentence splits merge while keeping compound hyphens and lists', () => {
+  const sample: MineruResult = {
+    pages: [{
+      page_idx: 1,
+      blocks: [
+        { type: 'text', content: 'However, it is not without compro-' },
+        { type: 'text', content: 'mises. Both works limit supervision.' },
+        { type: 'text', content: 'Taori et al. (2020) handle this by max-' },
+        { type: 'text', content: 'pooling predictions across sub-classes.' },
+        { type: 'text', content: 'To do this, CLIP learns a' },
+        { type: 'text', content: 'multi-modal embedding space.' },
+        { type: 'text', content: 'We evaluate the following items:' },
+        { type: 'text', content: '(a) first item in a list.' },
+      ],
+    }],
+  };
+  const { blocks } = mineruBlocks(sample, {});
+  assert.deepEqual(blocks.map(b => [b.type, b.text]), [
+    ['paragraph', 'However, it is not without compromises. Both works limit supervision.'],
+    ['paragraph', 'Taori et al. (2020) handle this by max-pooling predictions across sub-classes.'],
+    ['paragraph', 'To do this, CLIP learns a multi-modal embedding space.'],
+    ['paragraph', 'We evaluate the following items:'],
+    ['list', 'first item in a list.'],
+  ]);
+});
+
+test('a paragraph interrupted by figures, tables, footnotes or an algorithm box is read whole', () => {
+  const sample: MineruResult = { pages: [
+    { page_idx: 0, blocks: [
+      { type: 'text', bbox: [0.1, 0.8, 0.9, 0.9], content: 'At this point the solver encodes the value assignment into the formula’s' },
+      { type: 'page_footnote', bbox: [0.1, 0.91, 0.9, 0.93], content: '<sup>1</sup>A note.' },
+    ] },
+    { page_idx: 1, blocks: [
+      { type: 'chart', bbox: [0.1, 0.1, 0.4, 0.25], image_source: 'a.jpg', captions: [{ content: 'Fig. 2. Error rates.' }] },
+      { type: 'table', bbox: [0.1, 0.3, 0.9, 0.4], image_source: 'b.jpg', content: '<table><tr><td>A</td><td>B</td></tr></table>', captions: [{ content: 'Table 1. Rates.' }] },
+      { type: 'text', bbox: [0.1, 0.42, 0.9, 0.5], content: 'counterexample, which queries can share [33]' },
+    ] },
+    { page_idx: 2, blocks: [
+      { type: 'code', sub_type: 'algorithm', content: 'Algorithm 1 Incremental Execution\nRequire the query and return the clause' },
+      { type: 'text', content: 'by construction. The next sentence follows.' },
+      { type: 'equation', content: 'x = 1' },
+      { type: 'text', content: 'where a new paragraph follows the formula and stops' },
+      { type: 'paragraph_title', content: '2.1 Next' },
+      { type: 'text', content: 'after a heading nothing is joined.' },
+    ] },
+  ] };
+  const { blocks } = mineruBlocks(sample, { 'a.jpg': jpeg, 'b.jpg': jpeg });
+  assert.deepEqual(blocks.filter(block => block.type === 'paragraph').map(block => block.text), [
+    'At this point the solver encodes the value assignment into the formula’s counterexample, which queries can share [33] by construction. The next sentence follows.',
+    'Require the query and return the clause',
+    'where a new paragraph follows the formula and stops',
+    'after a heading nothing is joined.',
+  ]);
+});
+
+test('a continuation that starts with a capital joins only across a page or column break', () => {
+  const start = 'Early approaches adopted supervised tuning to match gold queries (Gao et al., 2024; Pourreza and';
+  const join = (previous: string, next: string, boxes: [MineruBBox, MineruBBox], pages = 1) => {
+    const [a, b] = [{ type: 'text', bbox: boxes[0], content: previous }, { type: 'text', bbox: boxes[1], content: next }];
+    return mineruBlocks({ pages: pages === 1 ? [{ page_idx: 0, blocks: [a, b] }] : [{ page_idx: 0, blocks: [a] }, { page_idx: 1, blocks: [b] }] }, {}).blocks.length === 1;
+  };
+  const columns: [MineruBBox, MineruBBox] = [[0.11, 0.85, 0.49, 0.9], [0.51, 0.52, 0.89, 0.61]];
+  const stacked: [MineruBBox, MineruBBox] = [[0.1, 0.4, 0.9, 0.5], [0.1, 0.5, 0.9, 0.6]];
+  assert.equal(join(start, 'Rafiei, 2024). Prompt-based methods help.', columns), true);
+  assert.equal(join(start, 'Rafiei, 2024). Prompt-based methods help.', stacked, 2), true);
+  assert.equal(join(start, 'Rafiei, 2024). Prompt-based methods help.', stacked), false, 'same column: a paragraph of its own');
+  assert.equal(join(start, '**Baselines.** We compare.', columns), false, 'a run-in heading opens a paragraph');
+  assert.equal(join(start, 'Theorem 2 holds.', columns), false);
+  assert.equal(join('The method is described in full, with every detail, in Appendix B.1', 'We then evaluate.', columns), false, 'a number may end a paragraph');
+  // Authors printed side by side at the top of a page are not one paragraph.
+  assert.equal(join('Alice Smith Department of Computer Science, First University, City, Country', 'Bob Jones Second University', [[0.1, 0.2, 0.4, 0.28], [0.6, 0.12, 0.9, 0.2]]), false);
+});
+
+test('title pages: early footnotes follow the text, running heads go, authors get a line each, footnotes set as text are footnotes', () => {
+  const title = 'Validating Translation with Consistency';
+  const { blocks } = mineruBlocks({ pages: [
+    { page_idx: 0, blocks: [
+      { type: 'page_footnote', bbox: [0.1, 0.8, 0.9, 0.87], content: '<sup>∗</sup>Equal contribution.' },
+      { type: 'doc_title', bbox: [0.1, 0.1, 0.9, 0.16], content: title },
+      { type: 'text', bbox: [0.1, 0.17, 0.9, 0.22], content: '[ANN LEE](HTTPS://ORCID.ORG/0009-0004-5303-259X), First University, China [BO XU](HTTPS://ORCID.ORG/0000-0002-0220-5726)<sup>∗</sup>, Second University, USA' },
+      { type: 'text', bbox: [0.1, 0.63, 0.5, 0.65], content: '<sup>∗</sup>Corresponding author (bo@second.edu)' },
+    ] },
+    { page_idx: 6, blocks: [
+      { type: 'text', bbox: [0.09, 0.084, 0.7, 0.098], content: title },
+      { type: 'text', bbox: [0.1, 0.3, 0.9, 0.4], content: 'Body text that ends here.' },
+      { type: 'text', bbox: [0.1, 0.9, 0.9, 0.92], content: '<sup>4</sup>In this definition the query is unambiguous.' },
+    ] },
+  ] }, {});
+  assert.deepEqual(blocks.map(block => [block.type, block.text]), [
+    ['heading', title],
+    ['paragraph', '[ANN LEE](https://orcid.org/0009-0004-5303-259X), First University, China\n[BO XU](https://orcid.org/0000-0002-0220-5726)∗, Second University, USA'],
+    ['footnote', '∗Corresponding author (bo@second.edu)'],
+    ['footnote', '∗Equal contribution.'],
+    ['paragraph', 'Body text that ends here.'],
+    ['footnote', '4In this definition the query is unambiguous.'],
+  ]);
+});
+
+test('section numbers set heading depth, a stray caption is a caption, and a reference cut by a page break is one entry', () => {
+  const { blocks } = mineruBlocks({ pages: [
+    { page_idx: 0, blocks: [
+      { type: 'paragraph_title', level: 2, content: '3 Method' },
+      { type: 'paragraph_title', level: 2, content: '3.2.1 Correct Result' },
+      { type: 'paragraph_title', level: 2, content: 'A.1 Difference Types' },
+      { type: 'paragraph_title', level: 2, content: 'References' },
+      { type: 'image', image_source: 'a.jpg', content: '', captions: [{ content: 'Both paths share a step.' }] },
+      { type: 'text', content: 'Figure 1. Decision paths for one question.' },
+      { type: 'text', content: 'Figure 1 shows two paths.' },
+      { type: 'ref_text', content: '[5] Adithya Bhaskar. 2023. Benchmarking. [https:](https://doi.org/10.18653/v1/2023.436)' },
+    ] },
+    { page_idx: 1, blocks: [
+      { type: 'ref_text', content: '[//doi.org/10.18653/v1/2023.436](https://doi.org/10.18653/v1/2023.436)' },
+      { type: 'ref_text', content: '[6] Mark Chen. 2021. Evaluating.' },
+    ] },
+  ] }, { 'a.jpg': jpeg });
+  assert.deepEqual(blocks.map(block => [block.type, block.level ?? null, block.text]), [
+    ['heading', 2, '3 Method'], ['heading', 4, '3.2.1 Correct Result'], ['heading', 3, 'A.1 Difference Types'], ['heading', 2, 'References'],
+    ['figure', null, ''], ['caption', null, 'Both paths share a step.'], ['caption', null, 'Figure 1. Decision paths for one question.'],
+    ['paragraph', null, 'Figure 1 shows two paths.'],
+    ['reference', null, '[5] Adithya Bhaskar. 2023. Benchmarking. [https://doi.org/10.18653/v1/2023.436](https://doi.org/10.18653/v1/2023.436)'],
+    ['reference', null, '[6] Mark Chen. 2021. Evaluating.'],
+  ]);
+});
+
+test('tableCropJobs collects normalized table boxes with same-column neighbor bounds', () => {
+  const sample: MineruResult = {
+    pages: [{
+      page_idx: 4,
+      blocks: [
+        { type: 'text', bbox: [0.08, 0.1, 0.48, 0.18], content: 'Left column text above table.' },
+        { type: 'text', bbox: [0.55, 0.2, 0.92, 0.45], content: 'Right column text (should not clamp left table).' },
+        {
+          type: 'table',
+          bbox: [0.08, 0.2, 0.48, 0.4],
+          image_source: 'images/p4_table_1.jpg',
+          content: '<table><tr><td>A</td><td>B</td></tr></table>',
+          captions: [{ bbox: [0.08, 0.415, 0.48, 0.45], content: 'Table 1.' }],
+        },
+        {
+          type: 'table',
+          bbox: [0.55, 0.5, 0.92, 0.6],
+          image_source: 'images/p4_box.jpg',
+          content: '| Theorem 1 |\n| --- |\n| Boxed note |',
+          captions: [],
+        },
+      ],
+    }],
+  };
+  const jobs = tableCropJobs(sample, { 'images/p4_table_1.jpg': jpeg, 'images/p4_box.jpg': jpeg });
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0], {
+    image_source: 'images/p4_table_1.jpg',
+    page_idx: 4,
+    bbox: [0.08, 0.2, 0.48, 0.4],
+    min_y: 0.18,
+    max_y: 0.415,
+  });
+});
+
+test('figureCropJobs collects normalized figure boxes with vertical and horizontal neighbor bounds', () => {
+  const sample: MineruResult = {
+    pages: [{
+      page_idx: 3,
+      blocks: [
+        { type: 'text', bbox: [0.1, 0.08, 0.9, 0.14], content: 'Heading above figure.' },
+        { type: 'text', bbox: [0.55, 0.18, 0.92, 0.42], content: 'Right column text beside left-column figure.' },
+        {
+          type: 'image',
+          bbox: [0.12, 0.18, 0.48, 0.38],
+          image_source: 'images/p3_fig_1.jpg',
+          content: '',
+          captions: [{ bbox: [0.1, 0.4, 0.5, 0.44], content: 'Figure 1.' }],
+        },
+      ],
+    }],
+  };
+  const jobs = figureCropJobs(sample, { 'images/p3_fig_1.jpg': jpeg });
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0], {
+    kind: 'image',
+    image_source: 'images/p3_fig_1.jpg',
+    page_idx: 3,
+    bbox: [0.12, 0.18, 0.48, 0.38],
+    min_y: 0.14,
+    max_y: 0.4,
+    min_x: null,
+    max_x: 0.55,
+  });
+});
+
+test('mineruBlocks computes physical widthPt from cropped image headers and page render scale', () => {
+  const sizedJpeg = (width: number, height: number) => new Uint8Array([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x03, 0x01, 0x11, 0x00, 0xff, 0xd9,
+  ]);
+  const sample: MineruResult = {
+    pages: [
+      {
+        page_idx: 0,
+        blocks: [
+          { type: 'image', image_source: 'images/p0_fig.jpg', content: '' },
+          { type: 'table', image_source: 'images/p0_tbl.jpg', content: '<table><tr><td>A</td></tr></table>', captions: [] },
+        ],
+      },
+      {
+        page_idx: 1,
+        blocks: [{ type: 'image', image_source: 'images/p1_poster.jpg', content: '' }],
+      },
+    ],
+  };
+  const files = {
+    'images/p0_fig.jpg': sizedJpeg(1351, 489),
+    'images/p0_tbl.jpg': sizedJpeg(574, 143),
+    'images/p1_poster.jpg': sizedJpeg(1750, 1000),
+  };
+  const pageSizes = new Map<number, [number, number]>([
+    [1, [612, 792]],
+    // Oversized poster: 2000 pt * 200/72 > 3500 px, so MinerU renders at scale = 3500/2000 = 1.75 px/pt.
+    [2, [1500, 2000]],
+  ]);
+  const { blocks } = mineruBlocks(sample, files, pageSizes);
+  assert.deepEqual(blocks.map(b => [b.type, b.asset, b.widthPt]), [
+    ['figure', 'figure-1.jpg', 486.4],
+    ['table', 'table-1.jpg', 206.6],
+    ['figure', 'figure-2.jpg', 1000],
+  ]);
+});
+
+test('MinerU read enforces a total task timeout even when the caller passes an external AbortSignal', async () => {
+  let cancelled = false;
+  const server = createServer((request, response) => {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'POST' && request.url === '/v1/tasks') {
+      return response.end(JSON.stringify({ task_id: 'stuck_1', status: 'running', files: [{ status: 'running' }] }));
+    }
+    if (request.method === 'GET' && request.url === '/v1/tasks/stuck_1') {
+      return response.end(JSON.stringify({ task_id: 'stuck_1', status: 'running', files: [{ status: 'running' }] }));
+    }
+    if (request.method === 'POST' && request.url === '/v1/tasks/stuck_1/cancel') {
+      cancelled = true;
+      return response.end(JSON.stringify({ status: 'canceled' }));
+    }
+    response.statusCode = 404; response.end(JSON.stringify({ origin }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const external = new AbortController();
+  try {
+    const service = new MineruService({ MINERU_URL: url, MINERU_TASK_TIMEOUT_MS: '250' }, process.cwd(), tmpdir());
+    await assert.rejects(() => service.read('stuck.pdf', Buffer.from('%PDF-1.7'), '1-2', external.signal), /abort|timeout/i);
+    assert.equal(cancelled, true);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

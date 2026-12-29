@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, bookGlossarySample, chapterProgress, chaptersFromOutline, displayTaggedMath, documentContext, formatTable, glossarySample, inferChapters, isTranslatable, outlineChaptersByPage, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, blockContexts, bookGlossarySample, chapterProgress, chaptersFromOutline, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatKeywordsText, formatTable, frontMatterRoles, glossarySample, inferChapters, isBlockTranslatable, isTranslatable, outlineChaptersByPage, parseTable, plainHeadingText, protect, repairLatex, restore, splitInlineAbstract, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -71,6 +71,16 @@ test('Markdown bold, italic and escapes from a parser become formatting and plai
   // Escapes show their character; Chinese text right after the closing marks still closes them.
   assert.deepEqual(splitRich('search\\_method\\_in\\_class, (EditCode)\\*, \\~15% and \\$5'), [{ kind: 'text', value: 'search_method_in_class, (EditCode)*, ~15% and $5' }]);
   assert.deepEqual(splitRich('**RQ1：效能。**最先进的'), [{ kind: 'text', value: 'RQ1：效能。', strong: true }, { kind: 'text', value: '最先进的' }]);
+  assert.deepEqual(splitRich('我们提出*上下文验证*与__加粗__及 _italic_ 方法'), [
+    { kind: 'text', value: '我们提出' },
+    { kind: 'text', value: '上下文验证', em: true },
+    { kind: 'text', value: '与' },
+    { kind: 'text', value: '加粗', strong: true },
+    { kind: 'text', value: '及 ' },
+    { kind: 'text', value: 'italic', em: true },
+    { kind: 'text', value: ' 方法' },
+  ]);
+  assert.deepEqual(splitRich('keep foo_bar_baz untouched'), [{ kind: 'text', value: 'keep foo_bar_baz untouched' }]);
   // Web and mail links become links; other brackets, and brackets inside math, stay as written.
   assert.deepEqual(splitRich('[Leonhard Applis](https://orcid.org/0000-0002-4341-8840) and [Nan\\_J](mailto:n@x.org)'), [
     { kind: 'text', value: 'Leonhard Applis', href: 'https://orcid.org/0000-0002-4341-8840' }, { kind: 'text', value: ' and ' },
@@ -232,5 +242,233 @@ test('outlineChaptersByPage keeps leaf-section chapters whole while expanding Pa
     ['ch-6', '3 Finite Markov Decision Processes', 69, 94, false],
     ['ch-7', '4 Dynamic Programming', 95, 502, false],
     ['ch-8', 'References', 503, 548, false],
+  ]);
+});
+
+test('exportFilename follows Immersive Translate naming (zh-CN-dual / zh-CN-mono / source)', () => {
+  assert.equal(exportLanguageTag('zh-Hans'), 'zh-CN');
+  assert.equal(exportLanguageTag('zh-Hant'), 'zh-TW');
+  assert.equal(exportLanguageTag('ja'), 'ja');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hans', 'bilingual', 'pdf'), 'CLIP-zh-CN-dual.pdf');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hans', 'translated', 'pdf'), 'CLIP-zh-CN-mono.pdf');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hans', 'source', 'pdf'), 'CLIP-source.pdf');
+  assert.equal(exportFilename('CLIP.pdf', 'zh-Hant', 'bilingual', 'html'), 'CLIP-zh-TW-dual.html');
+  assert.equal(exportFilename('reading-notes.md', 'ja', 'bilingual', 'md'), 'reading-notes-ja-dual.md');
+});
+
+test('authors stay in the original, title-page notes are left out, and the text around them is translated', () => {
+  const page = (id: string, type: DocumentBlock['type'], text: string, number = 1): DocumentBlock => ({ id, type, page: number, text, ...(type === 'heading' ? { level: id === 'title' ? 1 : 2 } : {}) });
+  const abstract = `Existing models at every university and institute need data. ${'They are costly to label. '.repeat(12)}`;
+  const marked = [
+    page('title', 'heading', 'Cheap but Correct?'),
+    page('a1', 'paragraph', '**Yang Han** Johns Hopkins University [y@jh.edu](mailto:y@jh.edu)'),
+    page('a2', 'paragraph', 'Ada Lovelace, Alan Turing'),
+    page('abs', 'heading', 'Abstract'), page('body', 'paragraph', abstract),
+    page('n1', 'footnote', '\\*Equal contribution 1OpenAI, San Francisco, CA 94110, USA. Correspondence to: <a@openai.com>.'),
+    page('n2', 'footnote', '1School of Computing, KAIST 2Department of Statistics, University of Oxford'),
+    page('n3', 'footnote', '\\*Corresponding authors'),
+    page('bold', 'paragraph', '**Key idea.** We compare two models.'), page('italic', 'paragraph', '*Setting.* We are given a schema.'),
+    page('intro', 'heading', '1 Introduction', 2),
+    page('n5', 'footnote', '2The authors of Spider, at Yale University, spent 450 hours on these checks.', 2),
+    page('ack', 'paragraph', 'This work was supported by the Institute of Information, Korea.', 9),
+  ];
+  assert.deepEqual(translatableBlocks(marked).map(block => block.id), ['title', 'abs', 'body', 'bold', 'italic', 'intro', 'n5', 'ack']);
+  assert.deepEqual(marked.filter((_, index) => frontMatterRoles(marked).get(index) === 'authors').map(block => block.id), ['a1', 'a2']);
+  assert.deepEqual(marked.filter((_, index) => frontMatterRoles(marked).get(index) === 'ignored').map(block => block.id), ['n1', 'n2', 'n3']);
+
+  // ACM journals: no Abstract heading.
+  const journal = [
+    page('title', 'heading', 'Automated Validating and Fixing'),
+    page('a1', 'paragraph', '[YICUN YANG](https://orcid.org/0009-0004-5303-2599), Shanghai Jiao Tong University, China'),
+    page('body', 'paragraph', abstract), page('n1', 'footnote', '∗Corresponding author (z@sjtu.edu.cn)'),
+    // As older readings of the same page kept them.
+    page('n2', 'paragraph', '∗Corresponding author (z@sjtu.edu.cn)'), page('n3', 'paragraph', 'Authors’ Contact Information: Yicun Yang, Shanghai Jiao Tong University, China.'),
+    page('bold', 'paragraph', '**Key idea.** Each query is checked twice.'), page('intro', 'heading', '1 Introduction', 2),
+  ];
+  assert.deepEqual(translatableBlocks(journal).map(block => block.id), ['title', 'body', 'bold', 'intro']);
+
+  // Anything not known to be a paper is translated in full.
+  const letter = [page('title', 'heading', 'Welcome'), page('p', 'paragraph', 'Johns Hopkins University, Baltimore'), page('n', 'footnote', 'Department of History')];
+  assert.deepEqual(translatableBlocks(letter), letter);
+});
+
+test('frontMatterRoles marks title, authors and Abstract heading only on paper-like openings', () => {
+  const paper: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models From Natural Language Supervision' },
+    { id: '1', type: 'paragraph', page: 1, text: '**Alec Radford** * 1 **Jong Wook Kim** * 1' },
+    { id: '2', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+    { id: '3', type: 'paragraph', page: 1, text: 'State-of-the-art computer vision systems...' },
+  ];
+  assert.deepEqual([...frontMatterRoles(paper).entries()], [[0, 'title'], [1, 'authors'], [2, 'abstract']]);
+
+  const inlineAbstract: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, page: 1, text: 'Paper Title' },
+    { id: '1', type: 'paragraph', page: 1, text: 'Alice Smith, Bob Jones' },
+    { id: '2', type: 'paragraph', page: 1, text: 'Abstract. We study vision models.' },
+    { id: '3', type: 'paragraph', page: 1, text: 'Keywords: Medical image segmentation · In-context learning.' },
+    { id: '4', type: 'paragraph', page: 1, text: '⋆ A. Smith and B. Jones contributed equally. Corresponding authors: A. Smith.' },
+  ];
+  assert.deepEqual([...frontMatterRoles(inlineAbstract).entries()], [[0, 'title'], [1, 'authors'], [2, 'abstract-body'], [3, 'keywords'], [4, 'ignored']]);
+  assert.deepEqual(translatableBlocks(inlineAbstract).map(b => b.id), ['0', '2', '3']);
+  assert.equal(isBlockTranslatable(inlineAbstract[1]!, 'authors'), false);
+  assert.equal(isBlockTranslatable(inlineAbstract[4]!, 'ignored'), false);
+  assert.deepEqual(splitInlineAbstract('Abstract. We study vision models.', '摘要。我们研究视觉模型。'), {
+    heading: 'Abstract',
+    body: 'We study vision models.',
+    translatedHeading: '摘要',
+    translatedBody: '我们研究视觉模型。',
+  });
+  assert.equal(formatKeywordsText('Keywords: Medical image segmentation.'), '**Keywords:** Medical image segmentation.');
+  assert.equal(formatKeywordsText('关键词：医学图像分割。'), '**关键词：**医学图像分割。');
+
+  const multiAuthor: DocumentBlock[] = [
+    { id: 'n', type: 'paragraph', page: 1, text: 'Provided proper attribution is provided, permission is granted.' },
+    { id: 't', type: 'heading', level: 1, page: 1, text: 'Attention Is All You Need' },
+    ...Array.from({ length: 8 }, (_, index) => ({ id: `a${index}`, type: 'paragraph' as const, page: 1, text: `Author ${index + 1}` })),
+    { id: 'abs', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+    { id: 'body', type: 'paragraph', page: 1, text: 'The dominant sequence transduction models...' },
+    { id: 'fn', type: 'footnote', page: 1, text: '\\*Equal contribution. Correspondence to: author@example.com' },
+  ];
+  assert.equal(frontMatterRoles(multiAuthor).get(0), 'ignored');
+  assert.equal(frontMatterRoles(multiAuthor).get(1), 'title');
+  assert.equal(frontMatterRoles(multiAuthor).get(9), 'authors');
+  assert.equal(frontMatterRoles(multiAuthor).get(10), 'abstract');
+  assert.equal(frontMatterRoles(multiAuthor).get(12), 'ignored');
+
+  // ACM journals print the abstract without a heading.
+  const journal: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, page: 1, text: 'Automated Validating and Fixing of Text-to-SQL Translation' },
+    { id: '1', type: 'paragraph', page: 1, text: '[YICUN YANG](https://orcid.org/0009-0004-5303-2599), Institute of Parallel and Distributed Systems, China' },
+    { id: '2', type: 'paragraph', page: 1, text: 'HAIBO CHEN, Department of Computer Science, New York University, USA' },
+    { id: '3', type: 'paragraph', page: 1, text: `State-of-the-art models at every university and institute rely on fine-tuning. ${'They need data. '.repeat(12)}` },
+    { id: '4', type: 'paragraph', page: 1, text: 'CCS Concepts: Information systems.' },
+    { id: '5', type: 'heading', level: 2, page: 2, text: '1 Introduction' },
+  ];
+  assert.deepEqual([...frontMatterRoles(journal).entries()], [[0, 'title'], [1, 'authors'], [2, 'authors']]);
+  assert.equal(frontMatterRoles(journal.slice(0, 5)).size, 0, 'no Introduction: not known to be a paper');
+  assert.equal(frontMatterRoles(journal.filter(block => block.id !== '1' && block.id !== '2')).size, 0, 'no author lines');
+
+  const plainNote: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, text: 'Reading across languages' },
+    { id: '1', type: 'paragraph', text: 'A short markdown note without an abstract.' },
+  ];
+  assert.equal(frontMatterRoles(plainNote).size, 0);
+});
+
+const shape = (nodes: OutlineNode[]): unknown[] =>
+  nodes.map((node) => ({ id: node.id, depth: node.depth, ...(node.children.length ? { children: shape(node.children) } : {}) }));
+
+test('documentOutline groups flat parser headings into major chapters and collapsible subsections', () => {
+  assert.equal(plainHeadingText('**2.4.** Choosing `CLIP` [model](https://example.com)'), '2.4. Choosing CLIP model');
+
+  // Academic paper where MinerU emits level 2 for every section and subsection.
+  const clipLike: DocumentBlock[] = [
+    { id: 'title', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models From Natural Language Supervision' },
+    { id: 'authors', type: 'paragraph', page: 1, text: 'Alec Radford, Jong Wook Kim' },
+    { id: 'abs', type: 'heading', level: 2, page: 1, text: 'Abstract' },
+    { id: 'p0', type: 'paragraph', page: 1, text: 'State-of-the-art computer vision systems...' },
+    { id: 's1', type: 'heading', level: 2, text: '1. Introduction and Motivating Work' },
+    { id: 's2', type: 'heading', level: 2, text: '2. Approach' },
+    { id: 's2_1', type: 'heading', level: 2, text: '2.1. Natural Language Supervision' },
+    { id: 's2_4', type: 'heading', level: 2, text: '2.4. Choosing and Scaling a Model' },
+    { id: 's2_5', type: 'heading', level: 2, text: '2.5. Training' },
+    { id: 's3', type: 'heading', level: 2, text: '3. Experiments' },
+    { id: 's3_1', type: 'heading', level: 2, text: '3.1. Zero-Shot Transfer' },
+    { id: 's3_1_1', type: 'heading', level: 2, text: '3.1.1. Motivation' },
+    { id: 's3_2', type: 'heading', level: 2, text: '3.2. Representation Learning' },
+    { id: 'ref', type: 'heading', level: 2, text: 'References' },
+    { id: 'app_a', type: 'heading', level: 2, text: 'A. Linear-probe evaluation' },
+    { id: 'app_a1', type: 'heading', level: 2, text: 'A.1. Datasets' },
+  ];
+  assert.deepEqual(shape(documentOutline(clipLike)), [
+    { id: 'title', depth: 0 },
+    { id: 'abs', depth: 0 },
+    { id: 's1', depth: 0 },
+    {
+      id: 's2', depth: 0, children: [
+        { id: 's2_1', depth: 1 },
+        { id: 's2_4', depth: 1 },
+        { id: 's2_5', depth: 1 },
+      ],
+    },
+    {
+      id: 's3', depth: 0, children: [
+        { id: 's3_1', depth: 1, children: [{ id: 's3_1_1', depth: 2 }] },
+        { id: 's3_2', depth: 1 },
+      ],
+    },
+    { id: 'ref', depth: 0 },
+    { id: 'app_a', depth: 0, children: [{ id: 'app_a1', depth: 1 }] },
+  ]);
+
+  // Spaced numbering (LaTeX without dots), Markdown levels, IEEE Roman numerals and CJK chapters.
+  const spaced: DocumentBlock[] = [
+    { id: 'h1', type: 'heading', level: 2, text: '1 Introduction' },
+    { id: 'h2', type: 'heading', level: 2, text: '2 Model Architecture' },
+    { id: 'h2_1', type: 'heading', level: 2, text: '2.1 Attention' },
+    { id: 'h3', type: 'heading', level: 2, text: '3 Conclusion' },
+  ];
+  assert.deepEqual(shape(documentOutline(spaced)), [
+    { id: 'h1', depth: 0 },
+    { id: 'h2', depth: 0, children: [{ id: 'h2_1', depth: 1 }] },
+    { id: 'h3', depth: 0 },
+  ]);
+
+  const markdown: DocumentBlock[] = [
+    { id: 'm1', type: 'heading', level: 1, text: 'Introduction' },
+    { id: 'm2', type: 'heading', level: 2, text: 'Model Architecture' },
+    { id: 'm3', type: 'heading', level: 3, text: 'Multi-Head Attention' },
+  ];
+  assert.deepEqual(shape(documentOutline(markdown)), [
+    { id: 'm1', depth: 0, children: [{ id: 'm2', depth: 1, children: [{ id: 'm3', depth: 2 }] }] },
+  ]);
+
+  const ieee: DocumentBlock[] = [
+    { id: 'r1', type: 'heading', level: 2, text: 'I. INTRODUCTION' },
+    { id: 'r2', type: 'heading', level: 2, text: 'II. METHOD' },
+    { id: 'r2a', type: 'heading', level: 2, text: 'A. Backbone' },
+    { id: 'r2a1', type: 'heading', level: 2, text: '1) Encoder' },
+    { id: 'r3', type: 'heading', level: 2, text: 'III. EXPERIMENTS' },
+  ];
+  assert.deepEqual(shape(documentOutline(ieee)), [
+    { id: 'r1', depth: 0 },
+    { id: 'r2', depth: 0, children: [{ id: 'r2a', depth: 1, children: [{ id: 'r2a1', depth: 2 }] }] },
+    { id: 'r3', depth: 0 },
+  ]);
+
+  const chinese: DocumentBlock[] = [
+    { id: 'c1', type: 'heading', level: 2, text: '第一章 引言' },
+    { id: 'c1_1', type: 'heading', level: 2, text: '第一节 研究背景' },
+    { id: 'c1_2', type: 'heading', level: 2, text: '第二节 主要贡献' },
+    { id: 'c2', type: 'heading', level: 2, text: '第二章 实验结果' },
+  ];
+  assert.deepEqual(shape(documentOutline(chinese)), [
+    { id: 'c1', depth: 0, children: [{ id: 'c1_1', depth: 1 }, { id: 'c1_2', depth: 1 }] },
+    { id: 'c2', depth: 0 },
+  ]);
+
+  // Excerpt starting at 3.1 normalizes to root chapters and nests theorems underneath.
+  const excerpt: DocumentBlock[] = [
+    { id: 'doc', type: 'heading', level: 1, text: 'Fixed Horizon' },
+    { id: 's31', type: 'heading', level: 2, text: '3.1 Setting' },
+    { id: 'thm', type: 'heading', level: 4, text: 'Theorem 3.1: Adequacy of Markov policies' },
+    { id: 's32', type: 'heading', level: 2, text: '3.2 Evaluation' },
+  ];
+  assert.deepEqual(shape(documentOutline(excerpt)), [
+    { id: 'doc', depth: 0 },
+    { id: 's31', depth: 0, children: [{ id: 'thm', depth: 1 }] },
+    { id: 's32', depth: 0 },
+  ]);
+
+  // Numbers inside prose titles like "2.5x Speedup" or "A Survey" do not trigger false nesting.
+  const nonNumbered: DocumentBlock[] = [
+    { id: 'n1', type: 'heading', level: 2, text: 'A Survey of Vision Models' },
+    { id: 'n2', type: 'heading', level: 2, text: '2.5x Speedup with Quantization' },
+    { id: 'n3', type: 'heading', level: 2, text: '3.14159 Numerical Notes' },
+  ];
+  assert.deepEqual(shape(documentOutline(nonNumbered)), [
+    { id: 'n1', depth: 0 },
+    { id: 'n2', depth: 0 },
+    { id: 'n3', depth: 0 },
   ]);
 });

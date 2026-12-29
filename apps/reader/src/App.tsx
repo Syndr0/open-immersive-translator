@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, BookOpen, ChevronLeft, ChevronRight, Columns2, FileText, List,
-  LoaderCircle, Maximize, Minimize, Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Trash2, Upload, X,
+  AlertCircle, ArrowDownToLine, BookOpen, ChevronLeft, ChevronRight, Columns2, List, LoaderCircle, Maximize, Minimize,
+  Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import {
   type ChapterProgress, type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
@@ -10,83 +10,222 @@ import {
 } from './api';
 import { BookToc } from './book-toc';
 import { BrandMark } from './brand-mark';
-import { ThemeGlyph, useTheme } from './theme';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
 import { Menu } from './menu';
+import { OutlineTree, collectCollapsibleIds, type OutlineEntry } from './outline-tree';
 import { ProviderMenu } from './provider-menu';
 import { ReaderPanel, preloadSettings } from './reader-panel';
+import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
+import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { chapterProgress, isBookDocument, isTranslatable } from '@oit/core/document';
+import { chapterProgress, documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, isBookDocument, plainHeadingText, splitInlineAbstract, translatableBlocks, type FrontMatterRole, type OutlineNode } from '@oit/core/document';
 
-type WorkspaceSection = 'documents' | 'books';
-
-const LANGUAGES = [
-  ['zh-Hans', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'],
-  ['ko', '한국어'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'],
-  ['pt', 'Português'], ['it', 'Italiano'], ['ar', 'العربية'], ['hi', 'हिन्दी'],
-] as const;
+interface DesktopReaderBridge {
+  exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
+}
+const desktopReader = (): DesktopReaderBridge | undefined => (window as unknown as { oitReader?: DesktopReaderBridge }).oitReader;
 
 const languageName = (value: string) => LANGUAGES.find(([code]) => code === value)?.[1] ?? value;
 const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running'].includes(job.status);
-const isBookSummary = (item: Pick<DocumentSummary, 'kind' | 'format'>) => item.kind === 'book' || item.format.toLowerCase() === 'epub';
-const summarize = ({ id, name, format, kind, pageCount, chapters, blocks, createdAt }: ReadingDocument, totalBlocks?: number): DocumentSummary => ({
-  id, name, format,
-  ...(kind ? { kind } : {}),
-  ...(pageCount !== undefined ? { pageCount } : {}),
-  ...(chapters?.length ? { chapterCount: chapters.length } : {}),
-  blockCount: totalBlocks ?? blocks.length,
-  createdAt,
+const isBookSummary = (item: DocumentSummary) => item.kind === 'book' || item.format.toLowerCase() === 'epub' || (item.chapterCount ?? 0) >= 2;
+/** `totalBlocks` is the size of the whole book when only one chapter is open. */
+const summarize = ({ id, name, format, kind, pageCount, chapters, blocks, createdAt }: ReadingDocument, totalBlocks = blocks.length): DocumentSummary => ({
+  id, name, format, ...(kind ? { kind } : {}), pageCount, ...(chapters?.length ? { chapterCount: chapters.length } : {}), blockCount: totalBlocks, createdAt,
 });
 const documentPath = (id: string, language: string, chapterId?: string) =>
   `/api/documents/${encodeURIComponent(id)}?targetLanguage=${encodeURIComponent(language)}${chapterId ? `&chapterId=${encodeURIComponent(chapterId)}` : ''}`;
 const chapterParsePath = (id: string, chapterId: string, language: string) =>
   `/api/documents/${encodeURIComponent(id)}/chapters/${encodeURIComponent(chapterId)}/parse?targetLanguage=${encodeURIComponent(language)}`;
+/** A document, or the wanted chapter of one; a chapter that is no longer there falls back to the whole. */
+async function fetchDocumentView(id: string, language: string, signal: AbortSignal, chapterId?: string): Promise<DocumentResponse> {
+  if (chapterId) {
+    try { return await request<DocumentResponse>(documentPath(id, language, chapterId), { signal }); }
+    catch (caught) { if (isAborted(caught) || !(caught instanceof Error && /chapter not found/i.test(caught.message))) throw caught; }
+  }
+  return request<DocumentResponse>(documentPath(id, language), { signal });
+}
+/** The same document read again, keeping block objects that did not change so memoized blocks do not re-render. */
+function withKnownBlocks(current: ReadingDocument, next: ReadingDocument): ReadingDocument {
+  const previous = new Map(current.blocks.map(block => [block.id, block]));
+  return { ...next, blocks: next.blocks.map(block => { const old = previous.get(block.id); return old && JSON.stringify(old) === JSON.stringify(block) ? old : block; }) };
+}
+const NO_ROLES: ReadonlyMap<number, FrontMatterRole> = new Map();
 const SIDEBAR_KEY = 'oit.sidebar-collapsed.v1';
+const SIDEBAR_WIDTH_KEY = 'oit.sidebar-width.v1';
+const LIBRARY_ORDER_KEY = 'oit.library-order.v1';
+const TARGET_KEY = 'oit.target-language.v1';
+const DOCUMENT_TARGETS_KEY = 'oit.document-targets.v1';
+const DEFAULT_SIDEBAR_WIDTH = 275;
+const MIN_SIDEBAR_WIDTH = 260;
+const MAX_SIDEBAR_WIDTH = 440;
+const SUPPORTED_DOCUMENT_RE = /\.(pdf|epub|txt|md|markdown|html?|docx)$/i;
+
+interface PendingUpload {
+  id: string;
+  file: File;
+  name: string;
+  format: string;
+  asBook: boolean;
+}
+
+const hasDraggedFiles = (dataTransfer: DataTransfer | null) =>
+  Boolean(dataTransfer && Array.from(dataTransfer.types).includes('Files'));
+
+const fileFormatLabel = (name: string) => {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'markdown') return 'MD';
+  if (ext === 'htm') return 'HTML';
+  return ext.toUpperCase();
+};
+
+const clampSidebarWidth = (width: number) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
+const readSidebarWidth = () => {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    return Number.isFinite(raw) && raw > 0 ? clampSidebarWidth(raw) : DEFAULT_SIDEBAR_WIDTH;
+  } catch { return DEFAULT_SIDEBAR_WIDTH; }
+};
+const readLibraryOrder = (): string[] => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LIBRARY_ORDER_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch { return []; }
+};
+const writeLibraryOrder = (ids: string[]) => {
+  try { localStorage.setItem(LIBRARY_ORDER_KEY, JSON.stringify(ids)); } catch { /* Ignore storage failures. */ }
+};
+const applyLibraryOrder = (documents: DocumentSummary[]): DocumentSummary[] => {
+  const order = readLibraryOrder();
+  if (!order.length) return documents;
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return [...documents].sort((a, b) => {
+    const ra = rank.get(a.id);
+    const rb = rank.get(b.id);
+    if (ra === undefined && rb === undefined) return 0;
+    if (ra === undefined) return -1;
+    if (rb === undefined) return 1;
+    return ra - rb;
+  });
+};
+const readDocumentTargets = (): Record<string, string> => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DOCUMENT_TARGETS_KEY) ?? '{}');
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, string> : {};
+  } catch { return {}; }
+};
+const readDocumentTarget = (id: string, fallback: string) => readDocumentTargets()[id] ?? fallback;
+const writeDocumentTarget = (id: string, language: string) => {
+  try {
+    const next = { ...readDocumentTargets(), [id]: language };
+    localStorage.setItem(DOCUMENT_TARGETS_KEY, JSON.stringify(next));
+  } catch { /* Ignore storage failures. */ }
+};
+/** A link's language wins; otherwise the one last chosen in Settings. */
+function initialReaderLink() {
+  const link = readReaderLink(window.location.search);
+  if (new URLSearchParams(window.location.search).has('targetLanguage')) return link;
+  try {
+    const saved = localStorage.getItem(TARGET_KEY);
+    if (saved && LANGUAGES.some(([code]) => code === saved)) return { ...link, targetLanguage: saved };
+  } catch { /* Falls back to the default language. */ }
+  return link;
+}
 const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; } };
 /** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
 const NARROW = '(max-width: 1000px)';
 
+/** Outward/inward vertical arrow pair for expanding or collapsing all outline sections. */
+function OutlineFoldIcon({ expanded }: { expanded: boolean }) {
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {expanded ? (
+        <>
+          <path d="M8 1.75v4.5M5.5 4 8 6.5 10.5 4" />
+          <path d="M8 14.25v-4.5M5.5 12 8 9.5 10.5 12" />
+        </>
+      ) : (
+        <>
+          <path d="M8 6.5V2M5.5 4.25 8 1.75l2.5 2.5" />
+          <path d="M8 9.5V14M5.5 11.75 8 14.25l2.5-2.5" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 function ReaderApp() {
-  const { locale, setLocale, t } = useI18n();
-  const { theme, toggle: toggleTheme } = useTheme();
-  const [initialLink] = useState(() => readReaderLink(window.location.search));
-  const [section, setSection] = useState<WorkspaceSection>('documents');
+  const { t } = useI18n();
+  const [initialLink] = useState(initialReaderLink);
   const [health, setHealth] = useState<Health | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [library, setLibrary] = useState<DocumentSummary[]>([]);
   const [document, setDocument] = useState<ReadingDocument | null>(null);
   const [units, setUnits] = useState<Record<string, string>>({});
-  const [activeChapterId, setActiveChapterId] = useState<string>('');
+  const [activeChapterId, setActiveChapterId] = useState('');
   const [chapterStats, setChapterStats] = useState<Record<string, ChapterProgress>>({});
+  const [chapterLoading, setChapterLoading] = useState<'load' | 'parse' | null>(null);
   const [tocOpen, setTocOpen] = useState(false);
   const [target, setTarget] = useState(initialLink.targetLanguage);
   const [mode, setMode] = useState<Mode>('bilingual');
   const [busy, setBusy] = useState<'upload' | 'load' | null>(null);
-  const [chapterLoading, setChapterLoading] = useState<'load' | 'parse' | null>(null);
   const [job, setJob] = useState<TranslationJob | null>(null);
   const [error, setError] = useState<UiMessage>(initialLink.invalid ? { key: 'invalidDocumentLink' } : '');
   const [dragging, setDragging] = useState(false);
+  const [sidebarFileDrag, setSidebarFileDrag] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [original, setOriginal] = useState(false);
   // The side-by-side original shrinks away before it unmounts.
   const [originalClosing, setOriginalClosing] = useState(false);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [libraryDrag, setLibraryDrag] = useState<{
+    item: DocumentSummary;
+    fromIndex: number;
+    insertIndex: number;
+    x: number;
+    y: number;
+    width: number;
+  } | null>(null);
+  const suppressLibraryClick = useRef(false);
+  const [sidebarTab, setSidebarTab] = useState<'library' | 'books' | 'outline'>('library');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchMounted, setSearchMounted] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<DocumentSummary[] | null>(null);
+  const [searchActiveId, setSearchActiveId] = useState<string | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchBox = useRef<HTMLDivElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const libraryList = useRef<HTMLUListElement>(null);
+  const jumpCleanup = useRef<(() => void) | null>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const sidebarToggled = useRef(false);
   const [exporting, setExporting] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
+  const openLightbox = useCallback((image: LightboxImage) => setLightbox(image), []);
+  const closeLightbox = useCallback(() => setLightbox(null), []);
   const readerCard = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const uploadQueue = useRef<PendingUpload[]>([]);
+  const uploadWorkerRunning = useRef(false);
+  const openDocumentRef = useRef<ReadingDocument | null>(null);
+  openDocumentRef.current = document;
   const epoch = useRef(0);
   const actionController = useRef<AbortController | null>(null);
   const chapterController = useRef<AbortController | null>(null);
-  const activeJob = useRef<string | null>(null);
-  const activeChapterRef = useRef<string>('');
+  const activeChapterRef = useRef('');
   activeChapterRef.current = activeChapterId;
+  const activeJob = useRef<string | null>(null);
+  const stopRequested = useRef(false);
 
   const beginAction = useCallback(() => {
     actionController.current?.abort();
@@ -97,56 +236,128 @@ function ReaderApp() {
     return { generation: ++epoch.current, signal: controller.signal };
   }, []);
 
-  const refreshHealth = useCallback(async () => {
-    setHealthLoading(true);
+  const refreshHealth = useCallback(async (silent = false) => {
+    if (!silent) setHealthLoading(true);
     try { setHealth(await request<Health>('/api/health')); }
     catch { setHealth(null); }
-    finally { setHealthLoading(false); }
+    finally { if (!silent) setHealthLoading(false); }
   }, []);
 
-  const parseDeferredChapter = useCallback(async (id: string, chapterId: string, language: string) => {
+  useEffect(() => {
+    const sync = () => { if (globalThis.document.visibilityState !== 'hidden') void refreshHealth(true); };
+    window.addEventListener('focus', sync);
+    globalThis.document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.removeEventListener('focus', sync);
+      globalThis.document.removeEventListener('visibilitychange', sync);
+    };
+  }, [refreshHealth]);
+
+  /** Brings the open document's translations up to date, and for a book also the chapters read meanwhile. */
+  const refreshView = useCallback((response: DocumentResponse, language: string) => {
+    if (response.chapterProgress) setChapterStats(response.chapterProgress);
+    // The reader may have turned to another chapter since.
+    if (response.chapterId !== (activeChapterRef.current || undefined)) return;
+    if (response.chapterId) setDocument(current => current?.id === response.document.id ? withKnownBlocks(current, response.document) : current);
+    if (response.translations?.targetLanguage === language) setUnits(response.translations.units);
+  }, []);
+
+  /** Loads one chapter of a book, having its pages read first when nobody opened it before. False when it failed. */
+  const loadChapter = useCallback(async (id: string, chapterId: string, language: string, unread: boolean): Promise<boolean> => {
     chapterController.current?.abort();
     const controller = new AbortController();
     chapterController.current = controller;
-    setChapterLoading('parse');
+    setChapterLoading(unread ? 'parse' : 'load');
     setError('');
     try {
-      const response = await request<DocumentResponse>(chapterParsePath(id, chapterId, language), { method: 'POST', signal: controller.signal });
-      if (controller.signal.aborted) return;
+      const response = unread
+        ? await request<DocumentResponse>(chapterParsePath(id, chapterId, language), { method: 'POST', signal: controller.signal })
+        : await request<DocumentResponse>(documentPath(id, language, chapterId), { signal: controller.signal });
+      if (controller.signal.aborted) return true;
       setDocument(current => current?.id === id ? response.document : current);
       setUnits(response.translations?.targetLanguage === language ? response.translations.units : {});
       if (response.chapterProgress) setChapterStats(response.chapterProgress);
-      setLibrary(items => items.map(item => item.id === id ? summarize(response.document, response.totalBlocks) : item));
+      if (unread) setLibrary(items => items.map(item => item.id === id ? summarize(response.document, response.totalBlocks) : item));
+      return true;
     } catch (caught) {
-      if (!isAborted(caught)) setError(uiError(caught));
+      if (isAborted(caught)) return true;
+      setError(uiError(caught));
+      return false;
     } finally {
       if (!controller.signal.aborted) setChapterLoading(null);
     }
   }, []);
 
-  const applyLoadedDocument = useCallback((response: DocumentResponse, language: string, autoToc = true) => {
-    const doc = response.document;
-    const book = isBookDocument(doc);
-    setSection(book ? 'books' : 'documents');
-    setDocument(doc);
-    setUnits(response.translations?.targetLanguage === language ? response.translations.units : {});
-    setChapterStats(response.chapterProgress ?? (doc.chapters?.length ? chapterProgress(doc.blocks, doc.chapters, response.translations?.units ?? {}) : {}));
-    const chosenChapter = response.chapterId ?? (doc.chapters?.length ? doc.chapters[0]!.id : '');
-    setActiveChapterId(chosenChapter);
-    if (autoToc) setTocOpen((doc.chapters?.length ?? 0) >= 2 && window.innerWidth > 1100);
-    const chosen = doc.chapters?.find(chapter => chapter.id === chosenChapter);
-    if (chosen?.parsed === false) void parseDeferredChapter(doc.id, chosen.id, language);
-  }, [parseDeferredChapter]);
+  /** Opens a loaded document; a book opens on one chapter with its chapter list beside it. */
+  const showDocument = useCallback((response: DocumentResponse, language: string) => {
+    let { document: next } = response;
+    const chapters = next.chapters ?? [];
+    const chapter = chapters.length >= 2 ? chapters.find(item => item.id === response.chapterId) ?? chapters[0]! : undefined;
+    const units = response.translations?.targetLanguage === language ? response.translations.units : {};
+    setChapterStats(response.chapterProgress ?? (chapters.length ? chapterProgress(next.blocks, chapters, units) : {}));
+    // An import is answered with the whole book.
+    if (chapter && !response.chapterId) next = { ...next, blocks: next.blocks.slice(chapter.startBlock, chapter.endBlock) };
+    setDocument(next);
+    setUnits(units);
+    setActiveChapterId(chapter?.id ?? '');
+    if (openDocumentRef.current?.id !== next.id) setTocOpen(!!chapter && window.innerWidth > 1100);
+    setSidebarTab(tab => tab === 'outline' ? tab : isBookDocument(next) ? 'books' : 'library');
+  }, []);
 
-  const fetchDocumentView = useCallback(async (id: string, language: string, signal: AbortSignal, preferredChapter?: string): Promise<DocumentResponse> => {
-    if (preferredChapter) {
-      try { return await request<DocumentResponse>(documentPath(id, language, preferredChapter), { signal }); }
-      catch (caught) {
-        if (isAborted(caught) || !(caught instanceof Error && /chapter not found/i.test(caught.message))) throw caught;
+  const closeDocument = useCallback(() => {
+    setDocument(null); setUnits({}); setActiveChapterId(''); setChapterStats({}); setTocOpen(false);
+  }, []);
+
+  const monitorJob = useCallback(async (jobId: string, documentId: string, targetLanguage: string, generation: number, signal: AbortSignal) => {
+    activeJob.current = jobId;
+    let fetched = -1;
+    let consecutiveFailures = 0;
+    while (!signal.aborted && generation === epoch.current) {
+      try {
+        const next = await request<TranslationJob>(`/api/jobs/${encodeURIComponent(jobId)}`, { signal });
+        if (generation !== epoch.current) return;
+        consecutiveFailures = 0;
+        setJob(next);
+        const finished = !['queued', 'running'].includes(next.status);
+        // Partial results matter (a failed paragraph must not hide successful ones),
+        // but the document is only refetched when progress actually moved.
+        if (finished || next.completed !== fetched) {
+          fetched = next.completed;
+          const response = await fetchDocumentView(documentId, targetLanguage, signal, activeChapterRef.current || undefined);
+          if (generation !== epoch.current) return;
+          refreshView(response, targetLanguage);
+        }
+        if (finished) {
+          if (activeJob.current === jobId) activeJob.current = null;
+          if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
+          break;
+        }
+        await wait(300, signal);
+      } catch (caught) {
+        if (isAborted(caught) || generation !== epoch.current) return;
+        const status = (caught as { status?: number }).status;
+        if (status === 404) {
+          if (activeJob.current === jobId) activeJob.current = null;
+          setJob(null);
+          try {
+            const response = await fetchDocumentView(documentId, targetLanguage, signal, activeChapterRef.current || undefined);
+            if (generation === epoch.current) refreshView(response, targetLanguage);
+          } catch { /* Keep the last visible snapshot. */ }
+          break;
+        }
+        consecutiveFailures++;
+        if (consecutiveFailures < 3) {
+          try { await wait(400 * consecutiveFailures, signal); } catch { return; }
+          continue;
+        }
+        // A polling error does not mean the server job failed; report it without cancelling the job.
+        if (activeJob.current === jobId) activeJob.current = null;
+        setJob(null);
+        setError(uiError(caught));
+        break;
       }
     }
-    return request<DocumentResponse>(documentPath(id, language), { signal });
-  }, []);
+  }, [refreshView]);
 
   useEffect(() => {
     void refreshHealth();
@@ -159,39 +370,58 @@ function ReaderApp() {
       try { documents = (await request<{ documents: DocumentSummary[] }>('/api/documents', { signal: controller.signal })).documents; }
       catch { /* An offline server leaves the library empty; the banner explains why. */ }
       if (controller.signal.aborted || generation !== epoch.current) return;
-      setLibrary(documents);
+      setLibrary(applyLibraryOrder(documents));
       // A link that names a document never silently falls back to a different one.
       const id = initialLink.requestedDocument || initialLink.invalid ? requested : readRecentIds().find((recent) => documents.some((item) => item.id === recent));
+      const initialTarget = id && !new URLSearchParams(window.location.search).has('targetLanguage')
+        ? readDocumentTarget(id, initialLink.targetLanguage)
+        : initialLink.targetLanguage;
+      if (initialTarget !== initialLink.targetLanguage) setTarget(initialTarget);
+      let opened: DocumentResponse | undefined;
+      let reattach: { job: TranslationJob; documentId: string; targetLanguage: string } | undefined;
       if (id) {
         try {
-          const summary = documents.find(item => item.id === id);
-          const initialChapter = initialLink.chapterId ?? ((summary?.chapterCount ?? 0) >= 2 ? 'ch-1' : undefined);
-          const response = await fetchDocumentView(id, initialLink.targetLanguage, controller.signal, initialChapter);
+          const chapters = documents.find(item => item.id === id)?.chapterCount ?? 0;
+          const response = await fetchDocumentView(id, initialTarget, controller.signal, initialLink.chapterId ?? (chapters >= 2 ? 'ch-1' : undefined));
           if (controller.signal.aborted || generation !== epoch.current) return;
-          applyLoadedDocument(response, initialLink.targetLanguage);
+          opened = response;
           writeRecentIds([id, ...readRecentIds()]);
+          if (response.activeJob && isRunning(response.activeJob)) {
+            reattach = { job: response.activeJob, documentId: response.document.id, targetLanguage: initialTarget };
+          }
         } catch {
           if (controller.signal.aborted || generation !== epoch.current) return;
           if (requested) setError({ key: 'documentLinkUnavailable' });
         }
       }
       setBusy(null);
+      const poll = reattach ? beginAction() : undefined;
+      // Shown after `beginAction`, which would stop a chapter from being read.
+      if (opened) showDocument(opened, initialTarget);
+      if (reattach && poll) {
+        setJob(reattach.job);
+        void monitorJob(reattach.job.id, reattach.documentId, reattach.targetLanguage, poll.generation, poll.signal);
+      }
     })();
     return () => { controller.abort(); actionController.current?.abort(); chapterController.current?.abort(); };
-  }, [initialLink, refreshHealth, fetchDocumentView, applyLoadedDocument]);
+  }, [initialLink, refreshHealth, beginAction, monitorJob, showDocument]);
+
+  useEffect(() => {
+    setLightbox(null);
+    setCollapsedSections(new Set());
+  }, [document?.id, activeChapterId]);
 
   useEffect(() => {
     if (!document) return;
     const url = new URL(window.location.href);
     url.searchParams.set('document', document.id);
     url.searchParams.set('targetLanguage', target);
-    if (activeChapterId && (document.chapters?.length ?? 0) >= 2) url.searchParams.set('chapter', activeChapterId);
+    if (activeChapterId) url.searchParams.set('chapter', activeChapterId);
     else url.searchParams.delete('chapter');
     window.history.replaceState(window.history.state, '', url);
-  }, [document?.id, document?.chapters?.length, target, activeChapterId]);
+  }, [document?.id, target, activeChapterId]);
 
-  // A long PDF arrives a few pages at a time: poll until every page is in. Blocks
-  // that did not change keep their objects, so memoized blocks do not re-render.
+  // A long PDF arrives a few pages at a time: poll until every page is in.
   const [pollRetry, setPollRetry] = useState(0);
   useEffect(() => {
     if (!document?.parsing) return;
@@ -199,21 +429,17 @@ function ReaderApp() {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const chapterParam = (document.chapters?.length ?? 0) >= 2 && activeChapterRef.current ? activeChapterRef.current : undefined;
-        const response = await fetchDocumentView(id, target, controller.signal, chapterParam);
+        const response = await fetchDocumentView(id, target, controller.signal, activeChapterRef.current || undefined);
         const next = response.document;
-        setDocument(current => {
-          if (current?.id !== id) return current;
-          const previous = new Map(current.blocks.map(block => [block.id, block]));
-          return { ...next, blocks: next.blocks.map(block => { const old = previous.get(block.id); return old && JSON.stringify(old) === JSON.stringify(block) ? old : block; }) };
-        });
+        // The chapters of a book can show up with the first pages that name them.
+        if (!response.chapterId && (next.chapters?.length ?? 0) >= 2) showDocument(response, target);
+        else setDocument(current => current?.id === id ? withKnownBlocks(current, next) : current);
         if (response.chapterProgress) setChapterStats(response.chapterProgress);
-        if (!activeChapterRef.current && next.chapters?.length) setActiveChapterId(next.chapters[0]!.id);
         if (!next.parsing) setLibrary(items => items.map(item => item.id === id ? summarize(next, response.totalBlocks) : item));
       } catch (caught) { if (!isAborted(caught)) setPollRetry(count => count + 1); }
     }, 600);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [document, target, pollRetry, fetchDocumentView]);
+  }, [document, target, pollRetry, showDocument]);
 
   useEffect(() => {
     const idle = window.requestIdleCallback?.(preloadSettings, { timeout: 3000 }) ?? window.setTimeout(preloadSettings, 1500);
@@ -221,9 +447,8 @@ function ReaderApp() {
   }, []);
 
   useEffect(() => {
-    const headingTitle = document ? (document.metadata?.title || document.name) : section === 'books' ? t('books') : t('documents');
-    globalThis.document.title = document ? `${headingTitle} - ${t('appName')}` : t('appName');
-  }, [document, section, t]);
+    globalThis.document.title = document ? `${document.metadata?.title || document.name} - ${t('appName')}` : t('appName');
+  }, [document, t]);
 
   // Escape, or the document closing, also leaves full screen; follow the browser's state.
   useEffect(() => {
@@ -239,7 +464,6 @@ function ReaderApp() {
     globalThis.document.addEventListener('fullscreenchange', update);
     return () => globalThis.document.removeEventListener('fullscreenchange', update);
   }, []);
-
   // The collapsed sidebar is remembered; focus moves to the button that undoes it.
   function setSidebarCollapsed(next: boolean) {
     sidebarToggled.current = true;
@@ -269,10 +493,9 @@ function ReaderApp() {
     } catch { /* A browser may refuse full screen; the reader simply stays as it is. */ }
   }
 
+
   function remember(next: ReadingDocument, totalBlocks?: number) {
-    setLibrary((previous) => previous.some((item) => item.id === next.id)
-      ? previous.map(item => item.id === next.id ? summarize(next, totalBlocks) : item)
-      : [summarize(next, totalBlocks), ...previous]);
+    setLibrary((previous) => previous.some((item) => item.id === next.id) ? previous : [summarize(next, totalBlocks), ...previous]);
     writeRecentIds([next.id, ...readRecentIds()]);
   }
 
@@ -285,51 +508,40 @@ function ReaderApp() {
     }
   }
 
-  async function selectDocument(id: string, language = target, preferredChapter?: string) {
+  async function selectDocument(id: string, language?: string, chapterId?: string) {
+    const chosenLanguage = language ?? readDocumentTarget(id, target);
+    if (chosenLanguage !== target) setTarget(chosenLanguage);
     const { generation, signal } = beginAction();
-    void cancelPrevious();
+    activeJob.current = null;
+    closeSearch();
     setBusy('load'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
-      const summary = library.find(item => item.id === id);
-      const chapterToLoad = preferredChapter ?? ((summary?.chapterCount ?? 0) >= 2 ? 'ch-1' : undefined);
-      const response = await fetchDocumentView(id, language, signal, chapterToLoad);
+      const chapters = library.find(item => item.id === id)?.chapterCount ?? 0;
+      const response = await fetchDocumentView(id, chosenLanguage, signal, chapterId ?? (chapters >= 2 ? 'ch-1' : undefined));
       if (generation !== epoch.current) return;
-      applyLoadedDocument(response, language);
+      showDocument(response, chosenLanguage);
       remember(response.document, response.totalBlocks);
+      setBusy(null);
+      if (response.activeJob && isRunning(response.activeJob)) {
+        setJob(response.activeJob);
+        void monitorJob(response.activeJob.id, response.document.id, chosenLanguage, generation, signal);
+      }
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) setError(uiError(caught));
     } finally { if (generation === epoch.current) setBusy(null); }
   }
 
-  /** Switches chapters without cancelling a whole-book translation that may be running. */
+  /** Turns to another chapter; a translation that is running goes on. */
   async function selectChapter(chapterId: string) {
     if (!document || chapterId === activeChapterId) return;
-    const chosen = document.chapters?.find(chapter => chapter.id === chapterId);
-    const needsParse = chosen?.parsed === false;
-    chapterController.current?.abort();
-    const controller = new AbortController();
-    chapterController.current = controller;
-    const currentId = document.id;
-    const currentTarget = target;
-    setActiveChapterId(chapterId);
-    setChapterLoading(needsParse ? 'parse' : 'load');
-    setError('');
+    const previous = activeChapterId;
+    activeChapterRef.current = chapterId;
+    setActiveChapterId(chapterId); setError('');
     if (window.matchMedia(NARROW).matches) setTocOpen(false);
-    try {
-      const response = needsParse
-        ? await request<DocumentResponse>(chapterParsePath(currentId, chapterId, currentTarget), { method: 'POST', signal: controller.signal })
-        : await request<DocumentResponse>(documentPath(currentId, currentTarget, chapterId), { signal: controller.signal });
-      if (controller.signal.aborted) return;
-      setDocument(response.document);
-      setUnits(response.translations?.targetLanguage === currentTarget ? response.translations.units : {});
-      if (response.chapterProgress) setChapterStats(response.chapterProgress);
-      if (needsParse) setLibrary(items => items.map(item => item.id === currentId ? summarize(response.document, response.totalBlocks) : item));
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (caught) {
-      if (!isAborted(caught)) setError(uiError(caught));
-    } finally {
-      if (!controller.signal.aborted) setChapterLoading(null);
-    }
+    (fullscreen && readerCard.current ? readerCard.current : window).scrollTo({ top: 0 });
+    // One nobody opened yet is read by the effect below.
+    if (document.chapters?.find(chapter => chapter.id === chapterId)?.parsed === false) return;
+    if (!(await loadChapter(document.id, chapterId, target, false)) && activeChapterRef.current === chapterId) setActiveChapterId(previous);
   }
 
   function clearLocation() {
@@ -338,21 +550,10 @@ function ReaderApp() {
     window.history.replaceState(window.history.state, '', url);
   }
 
-  /** Documents or Books opens the corresponding import screen; the library stays in the sidebar. */
-  function showImport(nextSection: WorkspaceSection = section) {
-    beginAction();
-    void cancelPrevious();
-    setSection(nextSection);
-    setDocument(null); setUnits({}); setActiveChapterId(''); setChapterStats({}); setTocOpen(false);
-    setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
-    setError(''); setMobileSidebar(false);
-    clearLocation();
-  }
-
   async function removeDocument(item: DocumentSummary) {
     if (!window.confirm(t('confirmDelete', { name: item.name }))) return;
     const current = document?.id === item.id;
-    if (current) { beginAction(); await cancelPrevious(); }
+    if (current) { stopRequested.current = true; beginAction(); await cancelPrevious(); }
     try {
       await request(`/api/documents/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
     } catch (caught) {
@@ -360,47 +561,35 @@ function ReaderApp() {
       if (!(caught instanceof Error && /not found/i.test(caught.message))) { setError(uiError(caught)); return; }
     }
     setLibrary((previous) => previous.filter((entry) => entry.id !== item.id));
+    setSearchResults((previous) => previous ? previous.filter((entry) => entry.id !== item.id) : null);
     writeRecentIds(readRecentIds().filter((id) => id !== item.id));
     if (current) {
-      setDocument(null); setUnits({}); setActiveChapterId(''); setChapterStats({}); setTocOpen(false);
-      setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
+      closeDocument(); setJob(null); setOriginal(false); setOriginalClosing(false); setBusy(null);
       clearLocation();
     }
   }
 
-  async function upload(file?: File, uploadSection: WorkspaceSection = section) {
+  const uploadHeaders = (name: string, asBook: boolean) => ({
+    'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name), ...(asBook ? { 'X-Document-Kind': 'book' } : {}),
+  });
+  /** What is added under Books is read as a book, and so is any EPUB. */
+  const readAsBook = (name: string) => sidebarTab === 'books' || /\.epub$/i.test(name);
+
+  async function upload(file?: File) {
     if (!file) return;
-    if (!/\.(pdf|epub|txt|md|markdown|html?|docx)$/i.test(file.name)) { setError({ key: 'invalidDocument' }); return; }
+    if (!SUPPORTED_DOCUMENT_RE.test(file.name)) { setError({ key: 'invalidDocument' }); return; }
     if (file.size > MAX_UPLOAD_BYTES) { setError({ key: 'fileTooLarge' }); return; }
-    const asBook = uploadSection === 'books' || /\.epub$/i.test(file.name);
     const { generation, signal } = beginAction();
-    void cancelPrevious();
-    if (asBook) setSection('books');
+    activeJob.current = null;
     setBusy('upload'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>('/api/documents', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(file.name),
-          ...(asBook ? { 'X-Document-Kind': 'book' } : {}),
-        },
+        method: 'POST', headers: uploadHeaders(file.name, readAsBook(file.name)),
         body: file, signal,
       });
       if (generation !== epoch.current) return;
-      const fullDoc = response.document;
-      const totalBlocks = fullDoc.blocks.length;
-      if (fullDoc.chapters && fullDoc.chapters.length >= 2) {
-        const first = fullDoc.chapters[0]!;
-        const initialStats = chapterProgress(fullDoc.blocks, fullDoc.chapters, {});
-        const sliced: ReadingDocument = { ...fullDoc, blocks: fullDoc.blocks.slice(first.startBlock, first.endBlock) };
-        applyLoadedDocument({ document: sliced, chapterId: first.id, totalBlocks, chapterProgress: initialStats }, target);
-      } else {
-        applyLoadedDocument(response, target);
-      }
-      remember(fullDoc, totalBlocks);
-      setMode('bilingual');
-      void refreshHealth();
+      showDocument(response, target); remember(response.document); setMode('bilingual');
+      void refreshHealth(true);
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) setError(uiError(caught));
     } finally {
@@ -409,208 +598,766 @@ function ReaderApp() {
     }
   }
 
+  async function processUploadQueue() {
+    if (uploadWorkerRunning.current) return;
+    uploadWorkerRunning.current = true;
+    try {
+      while (uploadQueue.current.length > 0) {
+        const entry = uploadQueue.current.shift()!;
+        try {
+          const response = await request<DocumentResponse>('/api/documents', {
+            method: 'POST',
+            headers: uploadHeaders(entry.file.name, entry.asBook),
+            body: entry.file,
+          });
+          remember(response.document);
+          if (!openDocumentRef.current) {
+            openDocumentRef.current = response.document;
+            showDocument(response, target);
+            setJob(null);
+            setOriginal(false);
+            setOriginalClosing(false);
+            setMode('bilingual');
+          }
+          void refreshHealth(true);
+        } catch (caught) {
+          setError(uiError(caught));
+        } finally {
+          setPendingUploads((previous) => previous.filter((item) => item.id !== entry.id));
+        }
+      }
+    } finally {
+      uploadWorkerRunning.current = false;
+    }
+  }
+
+  function enqueueBatchUpload(files: File[]) {
+    const valid: PendingUpload[] = [];
+    let rejected: UiMessage = '';
+    const stamp = Date.now();
+    files.forEach((file, index) => {
+      if (!SUPPORTED_DOCUMENT_RE.test(file.name)) {
+        if (!rejected) rejected = { key: 'invalidDocument' };
+        return;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        if (!rejected) rejected = { key: 'fileTooLarge' };
+        return;
+      }
+      valid.push({
+        id: `${stamp}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        name: file.name,
+        format: fileFormatLabel(file.name),
+        asBook: readAsBook(file.name),
+      });
+    });
+    setError(rejected);
+    if (!valid.length) return;
+    setSidebarTab(valid.every(item => item.asBook) ? 'books' : 'library');
+    closeSearch();
+    uploadQueue.current.push(...valid);
+    setPendingUploads((previous) => [...previous, ...valid]);
+    void processUploadQueue();
+  }
+
+  function importFiles(fileList: FileList | File[] | null | undefined, { openSingle }: { openSingle: boolean }) {
+    const files = Array.from(fileList ?? []);
+    if (!files.length) return;
+    if (openSingle && files.length === 1) {
+      void upload(files[0]);
+      return;
+    }
+    enqueueBatchUpload(files);
+  }
+
+  /** Books go on where they stopped; a chapter can be translated on its own. */
   async function translate(options: { chapterId?: string; resume?: boolean } = {}) {
     if (!document || busy || isRunning(job)) return;
     const currentDocument = document;
     const currentTarget = target;
+    stopRequested.current = false;
     const { generation, signal } = beginAction();
     setError('');
-    const scopeTotal = options.chapterId
-      ? (chapterStats[options.chapterId]?.total ?? currentDocument.blocks.filter(isTranslatable).length)
-      : (currentDocument.chapters?.length
-        ? Object.values(chapterStats).reduce((sum, stat) => sum + stat.total, 0) || currentDocument.blocks.filter(isTranslatable).length
-        : currentDocument.blocks.filter(isTranslatable).length);
-    setJob({ id: '', status: 'queued', completed: 0, total: scopeTotal, ...(options.chapterId ? { chapterId: options.chapterId } : {}) });
+    const total = options.chapterId ? chapterStats[options.chapterId]?.total ?? 0 : multiChapter ? bookTotals.total : translatableBlocks(currentDocument.blocks).length;
+    setJob({ id: '', status: 'queued', completed: 0, total, ...(options.chapterId ? { chapterId: options.chapterId } : {}) });
     try {
-      const started = await request<{ jobId: string }>(
-        `/api/documents/${encodeURIComponent(currentDocument.id)}/translate`,
-        jsonOptions({
-          targetLanguage: currentTarget,
-          sourceLanguage: 'auto',
-          ...(options.chapterId ? { chapterId: options.chapterId } : {}),
-          ...(options.resume ? { resume: true } : {}),
-        }, signal),
-      );
+      const started = await request<{ jobId: string }>(`/api/documents/${encodeURIComponent(currentDocument.id)}/translate`, jsonOptions({ targetLanguage: currentTarget, sourceLanguage: 'auto', ...options }, signal));
       if (generation !== epoch.current) {
-        void request(`/api/jobs/${encodeURIComponent(started.jobId)}/cancel`, jsonOptions({})).catch(() => {});
+        if (stopRequested.current) void request(`/api/jobs/${encodeURIComponent(started.jobId)}/cancel`, jsonOptions({})).catch(() => {});
         return;
       }
-      activeJob.current = started.jobId;
-      let fetched = -1;
-      while (!signal.aborted && generation === epoch.current) {
-        const next = await request<TranslationJob>(`/api/jobs/${encodeURIComponent(started.jobId)}`, { signal });
-        if (generation !== epoch.current) return;
-        setJob(next);
-        const finished = !['queued', 'running'].includes(next.status);
-        // Partial results matter (a failed paragraph must not hide successful ones),
-        // but the active view is only refetched when progress actually moved.
-        if (finished || next.completed !== fetched) {
-          fetched = next.completed;
-          const chapterParam = (currentDocument.chapters?.length ?? 0) >= 2 && activeChapterRef.current ? activeChapterRef.current : undefined;
-          const response = await fetchDocumentView(currentDocument.id, currentTarget, signal, chapterParam);
-          if (generation !== epoch.current) return;
-          setDocument(current => {
-            if (current?.id !== currentDocument.id) return current;
-            const previous = new Map(current.blocks.map(block => [block.id, block]));
-            return { ...response.document, blocks: response.document.blocks.map(block => { const old = previous.get(block.id); return old && JSON.stringify(old) === JSON.stringify(block) ? old : block; }) };
-          });
-          if (response.translations?.targetLanguage === currentTarget) setUnits(response.translations.units);
-          if (response.chapterProgress) setChapterStats(response.chapterProgress);
-          setChapterLoading(null);
-        }
-        if (finished) {
-          activeJob.current = null;
-          if (next.status === 'failed') setError(next.error ? { raw: next.error } : { key: 'partialTranslationError' });
-          break;
-        }
-        await wait(300, signal);
-      }
+      await monitorJob(started.jobId, currentDocument.id, currentTarget, generation, signal);
     } catch (caught) {
       if (!isAborted(caught) && generation === epoch.current) {
         setError(uiError(caught));
-        setJob((previous) => previous ? { ...previous, status: 'failed' } : null);
-        void cancelPrevious();
+        setJob(null);
       }
     }
   }
 
   async function stop() {
+    stopRequested.current = true;
     const { generation, signal } = beginAction();
     await cancelPrevious();
     if (generation !== epoch.current) return;
     setJob((previous) => previous ? { ...previous, status: 'cancelled' } : null);
     if (document) {
       try {
-        const chapterParam = (document.chapters?.length ?? 0) >= 2 && activeChapterRef.current ? activeChapterRef.current : undefined;
-        const response = await fetchDocumentView(document.id, target, signal, chapterParam);
-        if (generation === epoch.current) {
-          if (response.translations?.targetLanguage === target) setUnits(response.translations.units);
-          if (response.chapterProgress) setChapterStats(response.chapterProgress);
-        }
+        const response = await fetchDocumentView(document.id, target, signal, activeChapterId || undefined);
+        if (generation === epoch.current) refreshView(response, target);
       } catch { /* Keep the last successful snapshot visible. */ }
     }
   }
 
-  // Stable across renders so memoized blocks skip unrelated updates; reads the
-  // current document and language through a ref.
+  // Read by the desktop print shortcut, which is registered once.
   const latest = useRef({ document, target });
   latest.current = { document, target };
-  const saveUnit = useCallback(async (blockId: string, text: string) => {
-    const { document: current, target: language } = latest.current;
-    if (!current) return;
-    const generation = epoch.current;
-    await request(`/api/documents/${encodeURIComponent(current.id)}/blocks/${encodeURIComponent(blockId)}`, {
-      ...jsonOptions({ text, targetLanguage: language }), method: 'PATCH',
-    });
-    if (generation === epoch.current) setUnits((previous) => ({ ...previous, [blockId]: text }));
-  }, []);
 
-  const book = !!document && isBookDocument(document);
-  const chapters = document?.chapters ?? [];
-  const multiChapter = chapters.length >= 2;
-  const activeChapterIndex = multiChapter ? Math.max(0, chapters.findIndex(chapter => chapter.id === activeChapterId)) : -1;
-  const activeChapter = activeChapterIndex >= 0 ? chapters[activeChapterIndex] : undefined;
-  const previousChapter = activeChapterIndex > 0 ? chapters[activeChapterIndex - 1] : undefined;
-  const nextChapter = activeChapterIndex >= 0 && activeChapterIndex + 1 < chapters.length ? chapters[activeChapterIndex + 1] : undefined;
+  async function prepareForPrint() {
+    setLightbox(null);
+    setPrinting(true);
+    // Flush layout with `content-visibility: visible` so offscreen lazy figures/tables mount and decode.
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const images = Array.from(readerCard.current?.querySelectorAll<HTMLImageElement>('img') ?? []);
+    await Promise.all(images.map(img => new Promise<void>(resolve => {
+      img.loading = 'eager';
+      const finish = () => {
+        if (typeof img.decode === 'function') img.decode().catch(() => {}).finally(resolve);
+        else resolve();
+      };
+      if (img.complete && img.naturalWidth > 0) { finish(); return; }
+      const timer = window.setTimeout(resolve, 6000);
+      const done = () => { window.clearTimeout(timer); finish(); };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', () => { window.clearTimeout(timer); resolve(); }, { once: true });
+    })));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  }
+
+  async function exportPdf() {
+    if (!document || exporting || printing) return;
+    const filename = exportFilename(document.name, target, mode, 'pdf');
+    const bridge = desktopReader();
+    if (bridge) {
+      setExporting(true); setError('');
+      try {
+        await prepareForPrint();
+        await bridge.exportPdf(filename);
+      } catch (caught) { setError(uiError(caught)); }
+      finally { setPrinting(false); setExporting(false); }
+      return;
+    }
+    const previousTitle = globalThis.document.title;
+    try {
+      await prepareForPrint();
+      globalThis.document.title = filename.replace(/\.pdf$/i, '');
+      const restore = () => { globalThis.document.title = previousTitle; setPrinting(false); };
+      window.addEventListener('afterprint', restore, { once: true });
+      window.print();
+      window.setTimeout(restore, 1000);
+    } catch (caught) {
+      globalThis.document.title = previousTitle;
+      setPrinting(false);
+      setError(uiError(caught));
+    }
+  }
+
+  // Intercept Cmd/Ctrl+P inside the Electron desktop app so it uses Skia printToPDF instead of Quartz.
+  const exportPdfRef = useRef(exportPdf);
+  exportPdfRef.current = exportPdf;
+  useEffect(() => {
+    if (!desktopReader()) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p') {
+        if (!latest.current.document) return;
+        event.preventDefault();
+        void exportPdfRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   async function download(format: 'epub' | 'html' | 'md') {
     if (!document) return;
     setExporting(true); setError('');
     try {
-      const partial = book ? '&allowPartial=true' : '';
-      const response = await fetch(`/api/documents/${encodeURIComponent(document.id)}/export?format=${format}&mode=${mode === 'translated' ? 'translated' : 'bilingual'}&targetLanguage=${encodeURIComponent(target)}${partial}`);
+      const exportMode = mode;
+      const response = await fetch(`/api/documents/${encodeURIComponent(document.id)}/export?format=${format}&mode=${exportMode}&targetLanguage=${encodeURIComponent(target)}${multiChapter ? '&allowPartial=true' : ''}`);
       if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
+        const body = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown; missing?: unknown };
+        if (body.code === 'parsing_incomplete') { setError({ key: 'exportParsingIncomplete' }); return; }
+        if (body.code === 'translation_incomplete') { setError({ key: 'exportTranslationIncomplete', parameters: { count: typeof body.missing === 'number' ? body.missing : Math.max(1, totalCount - translatedCount) } }); return; }
         throw typeof body.error === 'string' ? new Error(body.error) : new LocalizedError('exportError');
       }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const anchor = globalThis.document.createElement('a');
-      anchor.href = url; anchor.download = `${document.name.replace(/\.[^.]+$/, '')}-${target}.${format}`;
+      anchor.href = url; anchor.download = exportFilename(document.name, target, exportMode, format);
       globalThis.document.body.append(anchor); anchor.click(); anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (caught) { setError(uiError(caught)); }
     finally { setExporting(false); }
   }
 
+  function changeTarget(next: string) {
+    setTarget(next);
+    try { localStorage.setItem(TARGET_KEY, next); } catch { /* Applies until the page reloads. */ }
+    if (document) {
+      writeDocumentTarget(document.id, next);
+      setUnits({});
+      void selectDocument(document.id, next, activeChapterId || undefined);
+    }
+  }
+
+  const book = !!document && isBookDocument(document);
+  const chapters = document?.chapters ?? [];
+  const multiChapter = chapters.length >= 2;
+  const chapterIndex = multiChapter ? chapters.findIndex(chapter => chapter.id === activeChapterId) : -1;
+  const chapter = chapters[chapterIndex];
+  const previousChapter = chapterIndex > 0 ? chapters[chapterIndex - 1] : undefined;
+  const nextChapter = chapterIndex >= 0 ? chapters[chapterIndex + 1] : undefined;
+  const chapterUnread = chapter?.parsed === false;
+  // A long book opens before its pages are read: each chapter's are read when it is first shown, also
+  // ahead of a running translation. After an error this waits until the message is dismissed.
+  const readChapterNow = chapterUnread && !chapterLoading && !busy && !error;
+  useEffect(() => {
+    if (readChapterNow && document) void loadChapter(document.id, activeChapterId, target, true);
+  }, [readChapterNow, document?.id, activeChapterId, target, loadChapter]);
+  // Only a document's own opening has a title page; a later chapter that starts with an abstract does not.
+  const opensDocument = !chapter || chapter.startBlock === 0;
+  const frontMatter = useMemo(() => document && opensDocument ? frontMatterRoles(document.blocks) : NO_ROLES, [document, opensDocument]);
+  const outline = useMemo<OutlineEntry[]>(() => {
+    if (!document) return [];
+    const inlineAbstractIds = new Set(
+      document.blocks.flatMap((block, index) => frontMatter.get(index) === 'abstract-body' ? [block.id] : []),
+    );
+    const decorate = (nodes: readonly OutlineNode[]): OutlineEntry[] => nodes.map((node) => {
+      const rawTranslated = typeof units[node.id] === 'string' && units[node.id]!.trim() ? units[node.id]! : undefined;
+      const translated = rawTranslated
+        ? inlineAbstractIds.has(node.id)
+          ? (splitInlineAbstract(node.text, rawTranslated).translatedHeading ?? (target.toLowerCase().startsWith('zh') ? '摘要' : undefined))
+          : plainHeadingText(rawTranslated)
+        : undefined;
+      const label = mode === 'source' ? node.text : (translated || node.text);
+      const title = mode === 'bilingual' && translated && translated !== node.text ? `${translated}\n${node.text}` : label;
+      return { id: node.id, label, title, depth: node.depth, children: decorate(node.children) };
+    });
+    return decorate(documentOutline(document.blocks, frontMatter));
+  }, [document, frontMatter, units, mode, target]);
+  const collapsibleOutlineIds = useMemo(() => collectCollapsibleIds(outline), [outline]);
+  const allOutlineCollapsed = collapsibleOutlineIds.length > 0 && collapsibleOutlineIds.every((id) => collapsedSections.has(id));
+
+  useEffect(() => {
+    if (!document) setSidebarTab(tab => tab === 'outline' ? 'library' : tab);
+  }, [document]);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchResults(null);
+    setSearchActiveId(null);
+  }, []);
+
+  useEffect(() => {
+    if (searchOpen) {
+      searchInput.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!searchMounted) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timer = window.setTimeout(() => setSearchMounted(false), reduced ? 0 : 220);
+    return () => window.clearTimeout(timer);
+  }, [searchOpen, searchMounted]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (searchBox.current?.contains(target) || searchToggle.current?.contains(target)) return;
+      // Keep rows stable until the click lands on the chosen document; selectDocument closes search.
+      if (target.closest('.library-item')) return;
+      closeSearch();
+    };
+    globalThis.document.addEventListener('pointerdown', onPointerDown);
+    return () => globalThis.document.removeEventListener('pointerdown', onPointerDown);
+  }, [searchOpen, closeSearch]);
+
+  useEffect(() => {
+    if (!mobileSidebar || settingsOpen || lightbox) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileSidebar(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileSidebar, settingsOpen, lightbox]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) { setSearchResults(null); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await request<{ documents: DocumentSummary[] }>(`/api/documents?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal });
+        if (!controller.signal.aborted) setSearchResults(response.documents);
+      } catch { /* Keep local filename matches if the search request is aborted or offline. */ }
+    }, 160);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [searchQuery, library.length]);
+
+  useEffect(() => () => { jumpCleanup.current?.(); }, []);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  // Each shelf lists its own kind; a search covers both.
+  const visibleLibrary = useMemo(() => {
+    if (!trimmedQuery) return library.filter((item) => isBookSummary(item) === (sidebarTab === 'books'));
+    if (searchResults !== null) return searchResults;
+    return library.filter((item) => item.name.toLowerCase().includes(trimmedQuery) || item.format.toLowerCase().includes(trimmedQuery));
+  }, [library, trimmedQuery, searchResults, sidebarTab]);
+
+  const activeSearchIndex = useMemo(() => {
+    if (!searchOpen || visibleLibrary.length === 0) return -1;
+    if (searchActiveId !== null) {
+      const index = visibleLibrary.findIndex((item) => item.id === searchActiveId);
+      if (index >= 0) return index;
+    }
+    return trimmedQuery ? 0 : -1;
+  }, [searchOpen, visibleLibrary, searchActiveId, trimmedQuery]);
+  const activeSearchItem = activeSearchIndex >= 0 ? visibleLibrary[activeSearchIndex] ?? null : null;
+
+  useEffect(() => {
+    if (!searchOpen || !activeSearchItem) return;
+    const element = libraryList.current?.querySelector<HTMLElement>(`[data-doc-id="${CSS.escape(activeSearchItem.id)}"]`);
+    element?.scrollIntoView({ block: 'nearest' });
+  }, [searchOpen, activeSearchItem]);
+
+  function toggleSearch() {
+    if (searchOpen) closeSearch();
+    else {
+      setSearchMounted(true);
+      setSearchOpen(true);
+    }
+  }
+
+  function changeSidebarTab(next: 'library' | 'books' | 'outline') {
+    setSidebarTab(next);
+    if (next === 'outline') {
+      closeSearch();
+      setSearchMounted(false);
+    }
+  }
+
+  function toggleOutlineSection(id: string) {
+    setCollapsedSections((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAllOutlineSections() {
+    setCollapsedSections(allOutlineCollapsed ? new Set() : new Set(collapsibleOutlineIds));
+  }
+
+  function jumpToHeading(id: string) {
+    jumpCleanup.current?.();
+    if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
+    const find = () => globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
+    const element = find();
+    if (!element) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const scroller: Window | HTMLElement = fullscreen && readerCard.current ? readerCard.current : window;
+    const expectedTop = fullscreen ? 76 : 84;
+    element.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+
+    // Offscreen blocks use `content-visibility: auto`, so their real height is only measured
+    // as the viewport passes them. Re-align once scrolling settles if layout expansion shifted the target.
+    let active = true;
+    const timers: number[] = [];
+    const cancel = () => {
+      if (!active) return;
+      active = false;
+      for (const timer of timers) window.clearTimeout(timer);
+      scroller.removeEventListener('scrollend', align);
+      window.removeEventListener('wheel', cancel);
+      window.removeEventListener('touchstart', cancel);
+      window.removeEventListener('keydown', cancel);
+      if (jumpCleanup.current === cancel) jumpCleanup.current = null;
+    };
+    const align = () => {
+      if (!active) return;
+      const targetEl = find();
+      if (!targetEl) { cancel(); return; }
+      const top = targetEl.getBoundingClientRect().top;
+      if (Math.abs(top - expectedTop) > 28) {
+        targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    };
+    scroller.addEventListener('scrollend', align, { once: true });
+    window.addEventListener('wheel', cancel, { passive: true, once: true });
+    window.addEventListener('touchstart', cancel, { passive: true, once: true });
+    window.addEventListener('keydown', cancel, { once: true });
+    timers.push(window.setTimeout(align, 360));
+    timers.push(window.setTimeout(() => { align(); cancel(); }, 800));
+    jumpCleanup.current = cancel;
+  }
+
+  function moveLibraryItem(fromIndex: number, insertIndex: number) {
+    if (insertIndex === fromIndex || insertIndex === fromIndex + 1) return;
+    // The list shows one shelf of the library, so places are told by the neighbouring entries.
+    const moved = visibleLibrary[fromIndex], before = visibleLibrary[insertIndex], last = visibleLibrary.at(-1);
+    if (!moved || !last) return;
+    setLibrary((previous) => {
+      const next = previous.filter((item) => item.id !== moved.id);
+      if (next.length === previous.length) return previous;
+      const at = next.findIndex((item) => item.id === (before ?? last).id);
+      next.splice(at < 0 ? next.length : before ? at : at + 1, 0, moved);
+      writeLibraryOrder(next.map((item) => item.id));
+      return next;
+    });
+  }
+
+  function startLibraryDrag(event: React.PointerEvent<HTMLLIElement>, item: DocumentSummary, fromIndex: number) {
+    if (event.button !== 0 || trimmedQuery) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.library-delete')) return;
+    const rowRect = event.currentTarget.getBoundingClientRect();
+    const offsetX = event.clientX - rowRect.left;
+    const offsetY = event.clientY - rowRect.top;
+    const rowWidth = rowRect.width;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    let latestInsert = fromIndex;
+
+    const computeInsertIndex = (clientY: number) => {
+      const list = libraryList.current;
+      if (!list) return fromIndex;
+      const rect = list.getBoundingClientRect();
+      if (clientY < rect.top + 32) list.scrollTop = Math.max(0, list.scrollTop - 10);
+      else if (clientY > rect.bottom - 32) list.scrollTop += 10;
+      const rows = [...list.querySelectorAll<HTMLElement>('.library-item[data-doc-id]')];
+      for (let i = 0; i < rows.length; i++) {
+        const currentRect = rows[i]!.getBoundingClientRect();
+        if (clientY < currentRect.top + currentRect.height / 2) return i;
+      }
+      return rows.length;
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 6) return;
+        active = true;
+      }
+      moveEvent.preventDefault();
+      latestInsert = computeInsertIndex(moveEvent.clientY);
+      setLibraryDrag({
+        item,
+        fromIndex,
+        insertIndex: latestInsert,
+        x: moveEvent.clientX - offsetX,
+        y: moveEvent.clientY - offsetY,
+        width: rowWidth,
+      });
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!active) return;
+      suppressLibraryClick.current = true;
+      window.setTimeout(() => { suppressLibraryClick.current = false; }, 0);
+      setLibraryDrag(null);
+      moveLibraryItem(fromIndex, latestInsert);
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (active) setLibraryDrag(null);
+    };
+
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === 'Escape') onCancel();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
+  }
+
+  function startSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || window.matchMedia(NARROW).matches) return;
+    event.preventDefault();
+    setResizingSidebar(true);
+    let latestWidth = sidebarWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = clampSidebarWidth(moveEvent.clientX);
+      setSidebarWidth(latestWidth);
+    };
+    const onUp = () => {
+      setResizingSidebar(false);
+      try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestWidth)); } catch { /* Ignore storage failures. */ }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  const hasDesktopPdf = Boolean(desktopReader());
+
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
-  const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
-  const totalCount = document?.blocks.filter(isTranslatable).length ?? 0;
-  const bookTotals = multiChapter
-    ? chapters.reduce((acc, chapter) => {
-      const stat = chapterStats[chapter.id];
-      if (stat) { acc.done += stat.translated; acc.total += stat.total; }
-      return acc;
-    }, { done: 0, total: 0 })
-    : { done: translatedCount, total: totalCount };
-  const chapterStat = activeChapter ? (chapterStats[activeChapter.id] ?? { translated: translatedCount, total: totalCount }) : { translated: translatedCount, total: totalCount };
-  const hasDeferredChapters = chapters.some(chapter => chapter.parsed === false);
-  const activeChapterDeferred = activeChapter?.parsed === false;
-  const chapterComplete = !!document && !document.parsing && !activeChapterDeferred && chapterStat.total > 0 && chapterStat.translated >= chapterStat.total;
-  const bookComplete = !!document && !document.parsing && !hasDeferredChapters && bookTotals.total > 0 && bookTotals.done >= bookTotals.total;
+  const translatedCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index)) && Object.hasOwn(units, block.id)).length ?? 0;
+  const totalCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index))).length ?? 0;
   const running = isRunning(job);
+  const unreadChapters = chapters.some(item => item.parsed === false);
+  const chapterStat = chapter ? chapterStats[chapter.id] : undefined;
+  const bookTotals = chapters.reduce((sum, item) => ({ done: sum.done + (chapterStats[item.id]?.translated ?? 0), total: sum.total + (chapterStats[item.id]?.total ?? 0) }), { done: 0, total: 0 });
+  const chapterComplete = !!chapter && chapter.parsed !== false && !document?.parsing && !!chapterStat && chapterStat.translated >= chapterStat.total;
   // Once every block is translated there is nothing left for the button to do.
-  const complete = multiChapter ? bookComplete : (!!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount);
-  const canDownload = book ? bookTotals.done > 0 : translatedCount > 0;
+  const complete = !!document && !document.parsing && (multiChapter ? !unreadChapters && bookTotals.total > 0 && bookTotals.done >= bookTotals.total : totalCount > 0 && translatedCount >= totalCount);
+  // A book can be downloaded with the chapters translated so far.
+  const canDownload = !!document && !document.parsing && !exporting && !running && (multiChapter ? bookTotals.done > 0 || (mode === 'source' && document.blocks.length > 0)
+    : mode === 'source' ? document.blocks.length > 0 : totalCount === 0 ? document.blocks.length > 0 : translatedCount >= totalCount);
+  const canTranslate = !!health?.provider.configured;
+  const documentTitle = document ? document.metadata?.title || document.name : '';
+  const booksTab = sidebarTab === 'books';
   // The server's progress counts pages still being read, so it never runs ahead and falls back.
   const progress = Math.min(100, Math.round((job?.progress ?? (job?.total ? job.completed / job.total : 0)) * 100));
   const offline = !health && !healthLoading;
   const demo = health?.provider.kind === 'demo';
-  const visibleLibrary = library.filter(item => section === 'books' ? isBookSummary(item) : !isBookSummary(item));
-  const downloadFormats: ReadonlyArray<'epub' | 'md' | 'html'> = book ? ['epub', 'md', 'html'] : ['md', 'html'];
-  const originalSrc = document
-    ? `/api/documents/${encodeURIComponent(document.id)}/source${activeChapter?.startPage ? `#page=${activeChapter.startPage}` : ''}`
-    : '';
-  const headingText = document ? (book && document.metadata?.title ? document.metadata.title : document.name) : section === 'books' ? t('books') : t('documents');
 
   return (
-    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
+    <div
+      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}${libraryDrag ? ' library-dragging' : ''}`}
+      style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
+    >
       <input
         ref={fileInput}
         className="visually-hidden"
+        tabIndex={-1}
         type="file"
+        multiple
         accept=".pdf,.epub,.txt,.md,.markdown,.html,.htm,.docx"
-        aria-label={section === 'books' ? t('importBook') : t('importDocument')}
-        onChange={(event) => void upload(event.target.files?.[0], section)}
+        aria-label={t(booksTab ? 'importBook' : 'importDocument')}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = '';
+          importFiles(files, { openSingle: true });
+        }}
       />
       {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
-      <aside className={`sidebar ${mobileSidebar ? 'is-open' : ''}`}>
+      <aside
+        className={`sidebar ${mobileSidebar ? 'is-open' : ''}${sidebarFileDrag ? ' file-dragging' : ''}`}
+        onDragEnter={(event) => {
+          if (!hasDraggedFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          setSidebarFileDrag(true);
+        }}
+        onDragOver={(event) => {
+          if (!hasDraggedFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          if (!sidebarFileDrag) setSidebarFileDrag(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node)) setSidebarFileDrag(false);
+        }}
+        onDrop={(event) => {
+          if (!hasDraggedFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          setSidebarFileDrag(false);
+          importFiles(event.dataTransfer.files, { openSingle: false });
+        }}
+      >
         <div className="sidebar-head">
-          <a className="brand" href="/" aria-label={t('home')}><BrandMark size={28} /></a>
-          <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
-        </div>
-        <nav className="nav">
-          <button className={`nav-item ${section === 'documents' ? 'active' : ''}`} aria-current={section === 'documents' && !document && !busy ? 'page' : undefined} onClick={() => showImport('documents')}><FileText size={22} /><span>{t('documents')}</span></button>
-          <button className={`nav-item ${section === 'books' ? 'active' : ''}`} aria-current={section === 'books' && !document && !busy ? 'page' : undefined} onClick={() => showImport('books')}><BookOpen size={22} /><span>{t('books')}</span></button>
-        </nav>
-        <div className="library-heading">
-          <span>{section === 'books' ? t('booksLibrary') : t('library')}</span>
-          <button className="icon-button" aria-label={section === 'books' ? t('newBook') : t('newDocument')} title={section === 'books' ? t('newBook') : t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
-        </div>
-        <ul className="library-list">
-          {visibleLibrary.map((item) => (
-            <li key={item.id} className={`library-item ${document?.id === item.id ? 'selected' : ''}`}>
-              <button className="library-open" onClick={() => void selectDocument(item.id)} disabled={busy === 'upload'} aria-current={document?.id === item.id ? 'true' : undefined}>
-                <strong>{item.name}</strong>
-                <small>{section === 'books' && item.chapterCount ? `${item.format.toUpperCase()} · ${t('chaptersCount', { count: item.chapterCount })}` : item.format.toUpperCase()}</small>
+          <span className="brand" aria-hidden="true"><BrandMark size={28} /></span>
+          {/* Beside the brand, so the three tabs below have the whole width. */}
+          <div className="sidebar-heading-actions">
+            {sidebarTab !== 'outline' ? (
+              <>
+                <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
+                <button className="icon-button" aria-label={t(booksTab ? 'newBook' : 'newDocument')} title={t(booksTab ? 'newBook' : 'newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
+              </>
+            ) : collapsibleOutlineIds.length > 0 && (
+              <button
+                type="button"
+                className="icon-button outline-collapse-all"
+                aria-label={t(allOutlineCollapsed ? 'expandAllSections' : 'collapseAllSections')}
+                title={t(allOutlineCollapsed ? 'expandAllSections' : 'collapseAllSections')}
+                onClick={toggleAllOutlineSections}
+              >
+                <OutlineFoldIcon expanded={!allOutlineCollapsed} />
               </button>
-              <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
-            </li>
-          ))}
-        </ul>
-        <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth()} onSettings={openSettings} />
+            )}
+            <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
+          </div>
+        </div>
+        <div className="library-heading">
+          <Segmented
+            className="sidebar-segmented"
+            label={t('sidebarView')}
+            value={sidebarTab}
+            onChange={changeSidebarTab}
+            options={[['library', t('library')], ['books', t('books')], ['outline', t('outline')]]}
+          />
+        </div>
+        {sidebarTab !== 'outline' ? <div className="sidebar-pane sidebar-pane-library">
+          <div className={`sidebar-search-slot${searchOpen ? ' is-open' : ''}`} aria-hidden={!searchOpen || undefined}>
+            <div className="sidebar-search-slot-inner">
+              {searchMounted && (
+                <div ref={searchBox} className="sidebar-search">
+                  <Search size={14} aria-hidden="true" />
+                  <input
+                    ref={searchInput}
+                    type="search"
+                    value={searchQuery}
+                    tabIndex={searchOpen ? 0 : -1}
+                    aria-label={t('searchDocuments')}
+                    aria-activedescendant={searchOpen && activeSearchItem ? `library-option-${activeSearchItem.id}` : undefined}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      setSearchActiveId(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                        if (!visibleLibrary.length) return;
+                        event.preventDefault();
+                        const step = event.key === 'ArrowDown' ? 1 : -1;
+                        const nextIndex = activeSearchIndex < 0
+                          ? (step > 0 ? 0 : visibleLibrary.length - 1)
+                          : (activeSearchIndex + step + visibleLibrary.length) % visibleLibrary.length;
+                        setSearchActiveId(visibleLibrary[nextIndex]!.id);
+                        return;
+                      }
+                      if (event.key === 'Enter') {
+                        if (!activeSearchItem || busy === 'upload') return;
+                        event.preventDefault();
+                        void selectDocument(activeSearchItem.id);
+                        return;
+                      }
+                      if (event.key !== 'Escape') return;
+                      event.stopPropagation();
+                      if (searchQuery) { setSearchQuery(''); setSearchResults(null); setSearchActiveId(null); }
+                      else closeSearch();
+                    }}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="icon-button sidebar-search-clear"
+                      tabIndex={searchOpen ? 0 : -1}
+                      aria-label={t('clearSearch')}
+                      onClick={() => { setSearchQuery(''); setSearchResults(null); setSearchActiveId(null); searchInput.current?.focus({ preventScroll: true }); }}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+          <ul ref={libraryList} className="library-list">
+            {!trimmedQuery && pendingUploads.filter((item) => item.asBook === booksTab).map((item) => (
+              <li key={item.id} className="library-item library-item-uploading" aria-busy="true">
+                <div className="library-open">
+                  <strong>{item.name}</strong>
+                  <small>{item.format}</small>
+                </div>
+                <span className="library-upload-spinner" aria-hidden="true">
+                  <LoaderCircle className="spin" size={15} />
+                </span>
+              </li>
+            ))}
+            {visibleLibrary.length === 0 && trimmedQuery ? (
+              <li className="sidebar-empty">{t('noMatchingDocuments')}</li>
+            ) : visibleLibrary.map((item, index) => {
+              const isSelected = document?.id === item.id;
+              const isSearchActive = searchOpen && activeSearchItem?.id === item.id;
+              const isDragging = libraryDrag?.item.id === item.id;
+              const showDropLine = libraryDrag !== null && libraryDrag.insertIndex !== libraryDrag.fromIndex && libraryDrag.insertIndex !== libraryDrag.fromIndex + 1;
+              const dropBefore = showDropLine && libraryDrag.insertIndex === index;
+              const dropAfter = showDropLine && libraryDrag.insertIndex === visibleLibrary.length && index === visibleLibrary.length - 1;
+              return (
+                <li
+                  key={item.id}
+                  id={searchOpen ? `library-option-${item.id}` : undefined}
+                  data-doc-id={item.id}
+                  data-search-active={isSearchActive ? 'true' : undefined}
+                  className={`library-item${isSelected ? ' selected' : ''}${isSearchActive ? ' search-active' : ''}${isDragging ? ' is-dragging' : ''}${dropBefore ? ' drag-over-before' : ''}${dropAfter ? ' drag-over-after' : ''}`}
+                  onPointerMove={() => { if (searchOpen && searchActiveId !== item.id) setSearchActiveId(item.id); }}
+                  onPointerDown={(event) => startLibraryDrag(event, item, index)}
+                >
+                  <button
+                    className="library-open"
+                    onClick={() => { if (!suppressLibraryClick.current) void selectDocument(item.id); }}
+                    disabled={busy === 'upload'}
+                    aria-current={isSelected ? 'true' : undefined}
+                  >
+                    <strong>{item.name}</strong>
+                    <small>{item.format.toUpperCase()}{(item.chapterCount ?? 0) >= 2 && ` · ${t('chaptersCount', { count: item.chapterCount! })}`}</small>
+                  </button>
+                  <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
+                </li>
+              );
+            })}
+          </ul>
+        </div> : (
+          <nav className="sidebar-pane sidebar-pane-outline outline-list" aria-label={t('outline')}>
+            {outline.length === 0 ? (
+              <p className="sidebar-empty">{t('noHeadings')}</p>
+            ) : (
+              <OutlineTree
+                nodes={outline}
+                collapsed={collapsedSections}
+                onToggle={toggleOutlineSection}
+                onSelect={jumpToHeading}
+              />
+            )}
+          </nav>
+        )}
+        <div className="sidebar-footer">
+          <ProviderMenu health={health} loading={healthLoading} onChanged={() => void refreshHealth(true)} onSettings={openSettings} />
+          <SettingsMenu onServiceSettings={openSettings} />
+        </div>
+        {sidebarFileDrag && (
+          <div className="sidebar-drop-overlay" aria-hidden="true">
+            <Upload size={22} strokeWidth={1.7} />
+            <strong>{t('dropHere')}</strong>
+          </div>
+        )}
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('resizeSidebar')}
+          onPointerDown={startSidebarResize}
+          onDoubleClick={() => {
+            setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+            try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH)); } catch { /* Ignore storage failures. */ }
+          }}
+        />
       </aside>
 
       <main className="main-workspace">
         <header className="topbar page-heading">
           <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><MenuIcon size={20} /></button>
           {collapsed && <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={20} /></button>}
-          {/* The open document's name is the page heading; without one it is the active section. */}
-          <h1 title={headingText}>{headingText}</h1>
-          <div className="topbar-right">
-            <button type="button" role="switch" className="switch" aria-checked={theme === 'dark'} aria-label={t('darkMode')} title={t(theme === 'dark' ? 'toLightMode' : 'toDarkMode')} onClick={toggleTheme}><span className={`switch-knob ${theme === 'dark' ? '' : 'end'}`}><ThemeGlyph dark={theme === 'dark'} /></span></button>
-            <button type="button" role="switch" className="switch" data-testid="ui-language" aria-checked={locale === 'zh'} aria-label={t('chineseInterface')} title={t('switchLanguage')} onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}><span className={`switch-knob ${locale === 'zh' ? '' : 'end'}`} lang={locale === 'zh' ? 'zh-CN' : 'en'}>{locale === 'zh' ? '中' : 'EN'}</span></button>
-          </div>
+          {/* The open document's name is the page heading; without one it is the document list. */}
+          <h1 title={document?.name}>{documentTitle || t(booksTab ? 'books' : 'documents')}</h1>
         </header>
 
         <div className="workspace-content">
@@ -619,153 +1366,110 @@ function ReaderApp() {
           {error && <div className="message error" role="alert"><AlertCircle size={18} /><span>{showMessage(error, t)}</span><button className="icon-button" aria-label={t('dismissError')} onClick={() => setError('')}><X size={16} /></button></div>}
 
           {!document && !busy ? (
-            <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); void upload(event.dataTransfer.files[0], section); }}>
-              {section === 'books' ? <BookOpen size={28} strokeWidth={1.6} aria-hidden="true" /> : <Upload size={28} strokeWidth={1.6} aria-hidden="true" />}
-              <h2>{dragging ? t('dropHere') : section === 'books' ? t('dropBook') : t('dropDocument')}</h2>
-              {section === 'books' && <p className="dropzone-hint">{t('dropBookHint')}</p>}
-              <button className="button primary" onClick={() => fileInput.current?.click()}>{section === 'books' ? t('chooseBook') : t('chooseDocument')}</button>
+            <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); importFiles(event.dataTransfer.files, { openSingle: true }); }}>
+              {booksTab ? <BookOpen size={28} strokeWidth={1.6} aria-hidden="true" /> : <Upload size={28} strokeWidth={1.6} aria-hidden="true" />}
+              <h2>{dragging ? t('dropHere') : t(booksTab ? 'dropBook' : 'dropDocument')}</h2>
+              {booksTab && <p className="dropzone-hint">{t('dropBookHint')}</p>}
+              <button className="button primary" onClick={() => fileInput.current?.click()}>{t(booksTab ? 'chooseBook' : 'chooseDocument')}</button>
             </section>
           ) : busy ? (
-            <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{busy === 'upload' ? (section === 'books' ? t('preparingBook') : t('preparingDocument')) : (section === 'books' ? t('openingBook') : t('openingDocument'))}</span></section>
+            <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{t(busy === 'upload' ? (booksTab ? 'preparingBook' : 'preparingDocument') : (booksTab ? 'openingBook' : 'openingDocument'))}</span></section>
           ) : document && (
             <section ref={readerCard} className="reader-card">
               <div className="translation-toolbar">
-                <div className="language-group">
-                  {multiChapter && (
-                    <button
-                      className={`icon-button ${tocOpen ? 'selected' : ''}`}
-                      aria-pressed={tocOpen}
-                      aria-label={t('contents')}
-                      title={t('contents')}
-                      onClick={() => setTocOpen(open => !open)}
-                    >
-                      <List size={18} />
-                    </button>
-                  )}
-                  <select aria-label={t('targetLanguage')} value={target} disabled={!!busy || running} onChange={(event) => { const next = event.target.value; setTarget(next); setUnits({}); void selectDocument(document.id, next, activeChapterId || undefined); }}>
-                    {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
-                    {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                  </select>
-                  <Segmented label={t('readingMode')} value={mode} onChange={setMode} options={[['bilingual', t('bilingual')], ['translated', t('translation')], ['source', t('source')]]} />
-                </div>
+                {/* Full screen shows the document alone: its name in place of the reading controls. */}
+                {fullscreen
+                  ? <h2 className="fullscreen-title" title={document.name}>{documentTitle}</h2>
+                  : <div className="language-group">
+                    {multiChapter && <button className={`icon-button ${tocOpen ? 'selected' : ''}`} aria-pressed={tocOpen} aria-label={t('chapters')} title={t('chapters')} onClick={() => setTocOpen(open => !open)}><List size={18} /></button>}
+                    <Segmented label={t('readingMode')} value={mode} onChange={setMode} options={[['bilingual', t('bilingual')], ['translated', t('translation')], ['source', t('source')]]} />
+                  </div>}
                 <div className="toolbar-actions">
                   {document.format.toLowerCase() === 'pdf' && <button className={`icon-button original-toggle ${original && !originalClosing ? 'selected' : ''}`} aria-pressed={original && !originalClosing} aria-label={t('originalPdf')} title={t('originalPdf')} onClick={toggleOriginal}><Columns2 size={17} /></button>}
-                  <Menu className="download-menu" label={t('download')} title={t('download')} disabled={exporting || running || !canDownload} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
-                    {(close) => downloadFormats.map(format => (
-                      <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}>
-                        <span className="menu-label"><span>{format === 'epub' ? 'EPUB' : format === 'md' ? 'Markdown' : 'HTML'}</span></span>
-                      </button>
-                    ))}
+                  <Menu className="download-menu" label={t('download')} title={t('download')} disabled={!canDownload} button={() => exporting ? <LoaderCircle className="spin" size={17} /> : <ArrowDownToLine size={17} />}>
+                    {(close) => <>
+                      {hasDesktopPdf && <button type="button" role="menuitem" className="menu-item" onClick={() => { close(); void exportPdf(); }}><span className="menu-label"><span>PDF</span></span></button>}
+                      {(book ? ['epub', 'md', 'html'] as const : ['md', 'html'] as const).map(format => <button key={format} type="button" role="menuitem" className="menu-item" onClick={() => { close(); void download(format); }}><span className="menu-label"><span>{format === 'epub' ? 'EPUB' : format === 'md' ? 'Markdown' : 'HTML'}</span></span></button>)}
+                    </>}
                   </Menu>
-                  <button className="icon-button" disabled={running} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => window.print()}><Printer size={17} /></button>
+                  <button className="icon-button" disabled={running || exporting} aria-label={t('pdfPrint')} title={t('pdfPrint')} onClick={() => void exportPdf()}><Printer size={17} /></button>
                   {globalThis.document.fullscreenEnabled && <button className="icon-button" aria-label={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} title={t(fullscreen ? 'exitFullScreen' : 'fullScreen')} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>}
-                  {running ? (
-                    <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
-                  ) : multiChapter ? (
-                    <>
-                      {!chapterComplete && activeChapter && (
-                        <button
-                          className="button primary"
-                          onClick={() => void translate({ chapterId: activeChapter.id, resume: true })}
-                          disabled={offline || !health?.provider.configured || (!activeChapterDeferred && chapterStat.total === 0)}
-                        >
-                          {chapterStat.translated > 0 ? t('continueChapter') : t('translateChapter')}
-                        </button>
-                      )}
-                      {!bookComplete && (
-                        <button
-                          className={`button ${chapterComplete ? 'primary' : 'outline'}`}
-                          onClick={() => void translate({ resume: true })}
-                          disabled={offline || !health?.provider.configured || (!hasDeferredChapters && bookTotals.total === 0)}
-                        >
-                          {bookTotals.done > 0 ? t('continueBook') : t('translateBook')}
-                        </button>
-                      )}
-                    </>
-                  ) : !complete && (
-                    <button
-                      className="button primary"
-                      onClick={() => void translate(book ? { resume: true } : {})}
-                      disabled={offline || !health?.provider.configured || totalCount === 0}
-                    >
-                      {book ? (translatedCount > 0 ? t('continueBook') : t('translateBook')) : (translatedCount > 0 ? t('translateAgain') : t('translateDocument'))}
-                    </button>
-                  )}
                 </div>
               </div>
-              {running && (
-                <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}>
-                  <div className="progress-track"><div style={{ width: `${progress}%` }} /></div>
-                  <span>{(job?.total ?? 0) === 0 && (activeChapterDeferred || hasDeferredChapters) ? t('parsingChapter') : `${job?.completed ?? 0} / ${job?.total ?? totalCount}`}</span>
+              {(running || !complete) && (
+                <div className="translation-bar">
+                  <label className="toolbar-target">
+                    <span>{t('translateTo')}</span>
+                    <select value={target} disabled={!!busy || running} aria-label={t('targetLanguage')} onChange={(event) => changeTarget(event.target.value)}>
+                      {!LANGUAGES.some(([code]) => code === target) && <option value={target}>{target}</option>}
+                      {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                    </select>
+                  </label>
+                  {running
+                    ? <button className="button primary" onClick={() => void stop()}>{t('stop')}</button>
+                    : multiChapter ? (
+                      <div className="book-actions">
+                        {!complete && <button className={`button ${chapter && !chapterComplete ? 'outline' : 'primary'}`} onClick={() => void translate({ resume: true })} disabled={!canTranslate || (!unreadChapters && bookTotals.total === 0)}>{t(bookTotals.done > 0 ? 'continueBook' : 'translateBook')}</button>}
+                        {chapter && !chapterComplete && <button className="button primary" onClick={() => void translate({ chapterId: chapter.id, resume: true })} disabled={!canTranslate}>{t(chapterStat?.translated ? 'continueChapter' : 'translateChapter')}</button>}
+                      </div>
+                    ) : <button className="button primary" onClick={() => void translate(book ? { resume: true } : {})} disabled={!canTranslate || totalCount === 0}>{t(book ? (translatedCount > 0 ? 'continueBook' : 'translateBook') : translatedCount > 0 ? 'translateAgain' : 'translateDocument')}</button>}
                 </div>
               )}
-              <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''} ${tocOpen && multiChapter ? 'with-toc' : ''}`}>
-                {tocOpen && multiChapter && (
-                  <>
-                    <button className="toc-scrim" aria-label={t('closeContents')} onClick={() => setTocOpen(false)} />
-                    <BookToc
-                      documentId={document.id}
-                      name={document.name}
-                      metadata={document.metadata}
-                      chapters={chapters}
-                      activeChapterId={activeChapterId}
-                      progress={chapterStats}
-                      parsing={document.parsing}
-                      onSelect={(id) => void selectChapter(id)}
-                      onClose={() => setTocOpen(false)}
-                    />
-                  </>
-                )}
-                {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={originalSrc} /></div>}
-                <article className={`paper mode-${mode}`} lang={mode === 'translated' ? target : 'und'}>
-                  <div className="print-title"><h1>{headingText}</h1><p>{languageName(target)}</p></div>
-                  {multiChapter && activeChapter && (
+              {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.total === 0 && unreadChapters ? t('parsingChapter') : `${job?.completed ?? 0} / ${job?.total ?? totalCount}`}</span></div>}
+              <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>
+                {tocOpen && multiChapter && <>
+                  <button className="toc-scrim" aria-label={t('closeChapters')} onClick={() => setTocOpen(false)} />
+                  <BookToc documentId={document.id} name={document.name} metadata={document.metadata} chapters={chapters} activeChapterId={activeChapterId} progress={chapterStats} parsing={document.parsing} onSelect={(id) => void selectChapter(id)} onClose={() => setTocOpen(false)} />
+                </>}
+                {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source${chapter?.startPage ? `#page=${chapter.startPage}` : ''}`} /></div>}
+                <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
+                  <div className="print-title"><h1>{documentTitle}</h1><p>{languageName(target)}</p></div>
+                  {chapter && (
                     <div className="chapter-banner">
-                      <span className="chapter-banner-title">{activeChapter.title}</span>
-                      {activeChapter.startPage !== undefined && (
-                        <span className="chapter-banner-pages">
-                          {activeChapter.endPage && activeChapter.endPage > activeChapter.startPage
-                            ? `${t('pageShort', { page: activeChapter.startPage })}–${activeChapter.endPage}`
-                            : t('pageShort', { page: activeChapter.startPage })}
-                        </span>
-                      )}
+                      <span className="chapter-banner-title">{chapter.title}</span>
+                      {chapter.startPage !== undefined && <span className="chapter-banner-pages">{t('pageShort', { page: chapter.endPage && chapter.endPage > chapter.startPage ? `${chapter.startPage}–${chapter.endPage}` : chapter.startPage })}</span>}
                     </div>
                   )}
-                  {chapterLoading || (running && activeChapterDeferred && document.blocks.length === 0) ? (
-                    <div className="loading-card" role="status"><LoaderCircle className="spin" size={24} /><span>{chapterLoading === 'load' ? t('openingBook') : t('parsingChapter')}</span></div>
-                  ) : document.blocks.length === 0 ? (
-                    <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div>
-                  ) : (
-                    <>
-                      {document.blocks.map((block, index) => (
-                        <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} index={index} editable={!running} onSave={saveUnit} />
-                      ))}
-                      {multiChapter && (previousChapter || nextChapter) && (
-                        <nav className="chapter-nav" aria-label={t('contents')}>
-                          {previousChapter ? (
-                            <button type="button" className="chapter-nav-button prev" onClick={() => void selectChapter(previousChapter.id)}>
-                              <ChevronLeft size={18} />
-                              <span><small>{t('previousChapter')}</small><strong>{previousChapter.title}</strong></span>
-                            </button>
-                          ) : <span />}
-                          {nextChapter && (
-                            <button type="button" className="chapter-nav-button next" onClick={() => void selectChapter(nextChapter.id)}>
-                              <span><small>{t('nextChapter')}</small><strong>{nextChapter.title}</strong></span>
-                              <ChevronRight size={18} />
-                            </button>
-                          )}
-                        </nav>
+                  {chapterLoading || chapterUnread ? (!error || chapterLoading) && <div className="loading-card" role="status"><LoaderCircle className="spin" size={24} /><span>{t(chapterLoading === 'load' ? 'openingBook' : 'parsingChapter')}</span></div>
+                  : document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} frontMatter={frontMatter.get(index)} onZoom={openLightbox} />)}
+                  {document.parsing && (
+                    <div className="parsing-indicator" role="status" aria-label={t('preparingDocument')}>
+                      <span /><span /><span /><span />
+                    </div>
+                  )}
+                  {(previousChapter || nextChapter) && !chapterLoading && (
+                    <nav className="chapter-nav" aria-label={t('chapters')}>
+                      {previousChapter ? (
+                        <button type="button" className="chapter-nav-button prev" onClick={() => void selectChapter(previousChapter.id)}>
+                          <ChevronLeft size={18} /><span><small>{t('previousChapter')}</small><strong>{previousChapter.title}</strong></span>
+                        </button>
+                      ) : <span />}
+                      {nextChapter && (
+                        <button type="button" className="chapter-nav-button next" onClick={() => void selectChapter(nextChapter.id)}>
+                          <span><small>{t('nextChapter')}</small><strong>{nextChapter.title}</strong></span><ChevronRight size={18} />
+                        </button>
                       )}
-                    </>
+                    </nav>
                   )}
                 </article>
               </div>
+              {lightbox && <ImageLightbox image={lightbox} onClose={closeLightbox} />}
             </section>
           )}
         </div>
       </main>
 
-      {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth()} />}
+      {settingsOpen && <ReaderPanel target={target} onClose={() => setSettingsOpen(false)} onProviderChanged={() => void refreshHealth(true)} />}
+      {libraryDrag && (
+        <div
+          className="library-drag-ghost"
+          aria-hidden="true"
+          style={{ width: `${libraryDrag.width}px`, transform: `translate3d(${libraryDrag.x}px, ${libraryDrag.y}px, 0)` }}
+        >
+          <strong>{libraryDrag.item.name}</strong>
+          <small>{libraryDrag.item.format.toUpperCase()}</small>
+        </div>
+      )}
     </div>
   );
 }

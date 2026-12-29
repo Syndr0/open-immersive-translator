@@ -26,7 +26,7 @@ test('import EPUB textbook in Books view, navigate chapters, translate chapter t
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
 
-  // Switch to the Books workspace from the sidebar.
+  // Books are a shelf of their own in the sidebar.
   await page.getByRole('button', { name: 'Books', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Books', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Drop a book or textbook here' })).toBeVisible();
@@ -39,7 +39,7 @@ test('import EPUB textbook in Books view, navigate chapters, translate chapter t
 
   // Opens on Chapter 1 with book title, TOC, KaTeX math, and embedded figure.
   await expect(page.getByRole('heading', { name: 'Calculus Textbook', level: 1 })).toBeVisible();
-  const toc = page.getByRole('complementary', { name: 'Contents' });
+  const toc = page.getByRole('complementary', { name: 'Chapters' });
   await expect(toc).toBeVisible();
   await expect(toc.getByRole('button', { name: /Chapter 1: Derivatives/ })).toBeVisible();
   await expect(toc.getByRole('button', { name: /Chapter 2: Integrals/ })).toBeVisible();
@@ -71,7 +71,7 @@ test('import EPUB textbook in Books view, navigate chapters, translate chapter t
   await expect(page.getByRole('menuitem')).toHaveText(['EPUB', 'Markdown', 'HTML']);
   await page.getByRole('menuitem', { name: 'EPUB', exact: true }).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/calculus-textbook-zh-Hans\.epub$/);
+  expect(download.suggestedFilename()).toMatch(/calculus-textbook-zh-CN-dual\.epub$/);
   const savedPath = await download.path();
   expect(savedPath).toBeTruthy();
   const bytes = await readFile(savedPath!);
