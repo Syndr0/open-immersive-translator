@@ -18,7 +18,7 @@ import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { exportFilename, frontMatterRoles, isTranslatable } from '@oit/core/document';
+import { exportFilename, frontMatterRoles, isBlockTranslatable, translatableBlocks } from '@oit/core/document';
 
 interface DesktopReaderBridge {
   exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
@@ -402,7 +402,7 @@ function ReaderApp() {
     stopRequested.current = false;
     const { generation, signal } = beginAction();
     setError('');
-    setJob({ id: '', status: 'queued', completed: 0, total: currentDocument.blocks.filter(isTranslatable).length });
+    setJob({ id: '', status: 'queued', completed: 0, total: translatableBlocks(currentDocument.blocks).length });
     try {
       const started = await request<{ jobId: string }>(`/api/documents/${encodeURIComponent(currentDocument.id)}/translate`, jsonOptions({ targetLanguage: currentTarget, sourceLanguage: 'auto' }, signal));
       if (generation !== epoch.current) {
@@ -653,8 +653,8 @@ function ReaderApp() {
   const hasDesktopPdf = Boolean(desktopReader());
 
   const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
-  const translatedCount = document?.blocks.filter((block) => isTranslatable(block) && Object.hasOwn(units, block.id)).length ?? 0;
-  const totalCount = document?.blocks.filter(isTranslatable).length ?? 0;
+  const translatedCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index)) && Object.hasOwn(units, block.id)).length ?? 0;
+  const totalCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index))).length ?? 0;
   const running = isRunning(job);
   // Once every block is translated there is nothing left for the button to do.
   const complete = !!document && !document.parsing && totalCount > 0 && translatedCount >= totalCount;

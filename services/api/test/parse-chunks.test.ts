@@ -34,7 +34,7 @@ function pagesPdf(lines: string[]): Buffer {
  * A stand-in for MinerU's task API that reads only the requested pages. The first
  * task finishes at once; later ones wait until released, or fail when told to.
  */
-async function fakeMineru(total: number, options: { failFrom?: number; runOnto?: number; rejectOcrMode?: boolean } = {}) {
+async function fakeMineru(total: number, options: { failFrom?: number; runOnto?: number; rejectOcrMode?: boolean; cutText?: string } = {}) {
   const ranges: string[] = [];
   const modes: string[] = [];
   let release!: () => void;
@@ -75,9 +75,9 @@ async function fakeMineru(total: number, options: { failFrom?: number; runOnto?:
         for (let page = start; page <= end; page++) {
           files[`images/page_${page - 1}_equation_1.jpg`] = jpeg;
           pages.push({ page_idx: page - 1, blocks: [
-            { type: 'text', content: page === options.runOnto ? `continued on page ${page}.` : page + 1 === options.runOnto ? `MinerU text of page ${page} that is` : `MinerU text of page ${page}.` },
+            { type: 'text', content: page === options.runOnto ? `continued on page ${page}.` : page + 1 === options.runOnto ? options.cutText ?? `MinerU text of page ${page} that is` : `MinerU text of page ${page}.` },
             // A paragraph that runs onto the next page ends its page.
-            ...(page + 1 === options.runOnto ? [] : [{ type: 'equation', content: `x_{${page}}`, image_source: `images/page_${page - 1}_equation_1.jpg` }]),
+            ...(page + 1 === options.runOnto ? options.cutText ? [{ type: 'page_footnote', content: 'A footnote.' }] : [] : [{ type: 'equation', content: `x_{${page}}`, image_source: `images/page_${page - 1}_equation_1.jpg` }]),
           ] });
         }
         files['structured_content.json'] = strToU8(JSON.stringify({ metadata: { document: { page_count: total } }, pages }));
@@ -91,10 +91,10 @@ async function fakeMineru(total: number, options: { failFrom?: number; runOnto?:
   return { server, ranges, modes, release: () => release(), url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
-async function serve(mineruUrl: string, env: NodeJS.ProcessEnv = {}) {
+async function serve(mineruUrl: string, env: NodeJS.ProcessEnv = {}, provider = fixture) {
   const dataDir = await mkdtemp(`${tmpdir()}/oit-chunks-test-`);
   // MinerU's own classifier is not installed in tests unless a test supplies a stand-in.
-  const api = await createApp({ dataDir, provider: fixture, env: { PARSER: 'mineru', MINERU_URL: mineruUrl, MINERU_PYTHON: `${dataDir}/no-python`, ...env } });
+  const api = await createApp({ dataDir, provider, env: { PARSER: 'mineru', MINERU_URL: mineruUrl, MINERU_PYTHON: `${dataDir}/no-python`, ...env } });
   const server = api.app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -200,6 +200,33 @@ test('a PDF can be translated while it is still being read, and a paragraph that
     assert.deepEqual(blocks.map((block: { id: string }) => translations.units[block.id]), blocks.map((block: { text: string }) => block.text));
     assert.ok(blocks.some((block: { text: string }) => block.text === 'MinerU text of page 2 that is continued on page 3.'));
   } finally { mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
+});
+
+test('a late translation of half a paragraph never replaces the translation of the whole one', async () => {
+  // `et al.` looks like the end of a sentence, so this half is sent before the rest of it is read.
+  const half = 'MinerU text of page 2 by Kim et al.', whole = `${half} continued on page 3.`;
+  const mineru = await fakeMineru(5, { runOnto: 3, cutText: half });
+  let answer!: () => void, asked = false;
+  const slow = new Promise<void>(resolve => { answer = resolve; });
+  const { base, stop } = await serve(mineru.url, {}, { ...fixture, async translate(segments) {
+    if (segments.some(segment => segment.text === half)) { asked = true; await slow; }
+    return segments;
+  } });
+  try {
+    const { document } = await (await upload(base, pagesPdf(['One', 'Two', 'Three', 'Four', 'Five']))).json();
+    const { jobId } = await (await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) })).json();
+    await until(async () => asked, value => value);
+    mineru.release();
+    const units = () => fetch(`${base}/api/documents/${document.id}?targetLanguage=fr`).then(r => r.json()).then(body => Object.values(body.translations?.units ?? {}));
+    await until(units, values => values.includes(whole));
+    answer();
+    const finished = await until(() => fetch(`${base}/api/jobs/${jobId}`).then(r => r.json()), value => value.status !== 'running' && value.status !== 'queued');
+    assert.equal(finished.status, 'completed');
+    assert.equal(finished.completed, finished.total);
+    const values = await units();
+    assert.ok(values.includes(whole));
+    assert.ok(!values.includes(half));
+  } finally { answer(); mineru.release(); await stop(); await new Promise<void>(resolve => mineru.server.close(() => resolve())); }
 });
 
 /** Stands in for MinerU's Python: reads the PDF from stdin and answers as its classifier would. */

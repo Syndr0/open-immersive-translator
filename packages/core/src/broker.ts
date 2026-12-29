@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { peelInlineWrappers, protect, restore, splitText } from './protection.ts';
+import { mixesDollarAmounts, peelInlineWrappers, protect, restore, splitText } from './protection.ts';
 import type { Provider, ProviderResult, TranslationCache, TranslationRequest, TranslationResponse, TranslationResult } from './types.ts';
 
 export class MemoryCache implements TranslationCache {
@@ -136,7 +136,7 @@ export class TranslationBroker {
       try { onProgress?.(snapshot()); } catch { /* An observer does not own provider work. */ }
     };
     const cacheKeyFor = (text: string, glossary?: string) => createHash('sha256').update(JSON.stringify([
-      'v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model,
+      mixesDollarAmounts(text) ? 'v2' : 'v1', this.provider.cacheNamespace ?? this.provider.kind, this.provider.model,
       request.sourceLanguage ?? 'auto', request.targetLanguage,
       ...(glossary ? [glossary] : request.context ? ['context', request.context] : []),
       text,

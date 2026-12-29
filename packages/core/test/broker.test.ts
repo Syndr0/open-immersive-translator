@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { balanceBatches, peelInlineWrappers, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
+import { createHash } from 'node:crypto';
+import { MemoryCache, balanceBatches, peelInlineWrappers, protect, restore, splitText, TranslationBroker, type Provider, type Segment, type TranslationResponse } from '../src/index.ts';
 
 test('protected code, math, links and extension identities survive valid output', () => {
   const source = 'Read [[OIT_OPEN_0]]this[[OIT_CLOSE_0]] and `x=1`, $a+b$, https://example.test/a.';
@@ -8,6 +9,51 @@ test('protected code, math, links and extension identities survive valid output'
   assert.equal(restore(encoded.text, encoded), source);
   assert.throws(() => restore(encoded.text.replace('⟪OIT_0⟫', ''), encoded), /protected/);
   assert.throws(() => restore(`${encoded.text} ⟪OIT_0⟫`, encoded), /protected/);
+});
+
+test('dollar amounts are prose, so what lies between two of them is translated', () => {
+  const prose = [
+    'Terra cost \\$3.082 and matched 136 references. One Sol draw per question cost \\$1.061 in total.',
+    'The basic plan costs $5 a month and the team plan costs $12 a month.',
+    'A range of $5-$10, or US$5M–$10M.',
+    'It costs \\$5 for gpt\\_4o and \\$10 for its successor.',
+    'It costs $5 for gpt_4o and $10 for its successor.',
+    'Set $HOME and $PATH first.',
+  ];
+  for (const text of prose) assert.deepEqual(protect(text), { text, values: [] });
+  const math: Array<[string, string[]]> = [
+    ['Let $x$ and $2 ^ { 3 } ,$ hold.', ['$x$', '$2 ^ { 3 } ,$']],
+    ['Padded $ \\alpha + 1 $ and $ q _ { n l } $ too.', ['$ \\alpha + 1 $', '$ q _ { n l } $']],
+    ['Escaped by mistake: \\$\\hat{v}\\$ here.', ['\\$\\hat{v}\\$']],
+    ['Displayed $$\\sum_i x_i$$ here.', ['$$\\sum_i x_i$$']],
+    // An amount does not take the first dollar of a formula after it.
+    ['It costs \\$5 when $x > 0$ and \\$10 when $\\alpha$ grows.', ['$x > 0$', '$\\alpha$']],
+    ['It costs $5 when $x > 0$ holds.', ['$x > 0$']],
+  ];
+  for (const [text, values] of math) {
+    const encoded = protect(text);
+    assert.deepEqual(encoded.values, values);
+    assert.equal(restore(encoded.text, encoded), text);
+  }
+});
+
+test('translations cached while amounts counted as formulas are made again; all others are kept', async () => {
+  const cache = new MemoryCache();
+  const legacy = (text: string) => createHash('sha256').update(JSON.stringify(['v1', 'mock', 'm', 'auto', 'zh-Hans', text])).digest('hex');
+  const kept = ['Plain prose.', 'A formula $a+b$ and $c$.', 'One amount: \\$5.'];
+  const renewed = ['From \\$3.08 for Terra to \\$1.06 for Sol.', 'It costs $5 when $x$ holds.'];
+  for (const text of [...kept, ...renewed]) cache.set(legacy(text), 'cached');
+  const sent: string[] = [];
+  const broker = new TranslationBroker({
+    kind: 'mock', model: 'm', configured: true, batch: { maxSegments: 8, maxCharacters: 1000 },
+    async translate(segments) { sent.push(...segments.map(segment => segment.text)); return segments.map(segment => ({ id: segment.id, text: `译${segment.text}` })); },
+  }, cache);
+  const translate = () => broker.translate({ targetLanguage: 'zh-Hans', segments: [...kept, ...renewed].map((text, index) => ({ id: String(index), text })) });
+  assert.deepEqual((await translate()).results.map(result => result.text), ['cached', 'cached', 'cached', ...renewed.map(text => `译${text}`)]);
+  assert.deepEqual(sent, [renewed[0], 'It costs $5 when ⟪OIT_0⟫ holds.']);
+  // The new translations are cached in turn.
+  await translate();
+  assert.equal(sent.length, 2);
 });
 
 test('long strings split losslessly without cutting protected IDs or Unicode pairs', () => {

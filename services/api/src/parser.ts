@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { SourceDocument, DocumentBlock, BlockType } from '@oit/core';
 import { layoutBlocks, type PdfPage } from './pdf-text.ts';
+import { arrangeBlocks } from './arrange.ts';
 import { joinMineruOutputs, mineruBlocks, type MineruOutput, type MineruService } from './mineru.ts';
 import { ASSET_NAME, type DocumentAsset } from './store.ts';
 import { ClientError } from './errors.ts';
@@ -72,7 +73,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v8';
+const PARSER_VERSION = 'parser-v9';
 export const sourceHash = (input: Buffer) => hash(input);
 
 function basicFormat(extension: string): string {
@@ -224,11 +225,16 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
   const warnings: string[] = [];
   let pageCount: number | undefined;
   let parser = 'basic';
-  const assemble = (blocks: RawBlock[], engine: string): ParsedDocument => ({
-    id, name, format: extension.slice(1), sourceHash: digest, pageCount,
-    blocks: blocks.map((block, index) => ({ ...block, id: hash(`${digest}:${PARSER_VERSION}:${engine}:${index}`).slice(0, 24) })),
-    warnings: [...warnings], createdAt, assets,
-  });
+  const assemble = (blocks: RawBlock[], engine: string): ParsedDocument => {
+    // IDs come from the order the parser read the blocks in, so they hold while later pages
+    // arrive and move a figure or complete a paragraph.
+    const identified = blocks.map((block, index) => ({ ...block, id: hash(`${digest}:${PARSER_VERSION}:${engine}:${index}`).slice(0, 24) }));
+    return {
+      id, name, format: extension.slice(1), sourceHash: digest, pageCount,
+      blocks: extension === '.pdf' ? arrangeBlocks(identified) : identified,
+      warnings: [...warnings], createdAt, assets,
+    };
+  };
   // Layout parsers from the configured one down; one that fails hands over with a note.
   const engines = extension !== '.pdf' ? [] : env.PARSER === 'mineru' ? ['mineru', ...(env.DOCLING_PYTHON ? ['docling'] : [])] : env.PARSER === 'docling' ? ['docling'] : [];
   for (const engine of engines) {

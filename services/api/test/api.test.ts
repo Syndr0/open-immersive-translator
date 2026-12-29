@@ -60,6 +60,31 @@ test('API imports, translates, edits, exports escaped HTML and survives reload',
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
 
+test('authors and affiliations are never sent to the provider, and the job and export count as complete without them', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-api-test-`);
+  const seen: string[] = [];
+  const api = await createApp({ dataDir, provider: { ...fixture, async translate(segments, source, target, ...rest) { seen.push(...segments.map(segment => segment.text)); return fixture.translate(segments, source, target, ...rest); } } });
+  const server = api.app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const paper = '# Cheap but Correct?\n\n**Yang Han** Johns Hopkins University\n\n## Abstract\n\nWe compare two models.';
+    const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'paper.md' }, body: paper }).then(r => r.json());
+    const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'fr' }) }).then(r => r.json());
+    let job;
+    for (let i = 0; i < 100; i++) { job = await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json()); if (job.status === 'completed' || job.status === 'failed') break; await new Promise(resolve => setTimeout(resolve, 5)); }
+    assert.deepEqual([job.status, job.completed, job.total], ['completed', 3, 3]);
+    assert.deepEqual(seen, ['Cheap but Correct?', 'Abstract', 'We compare two models.']);
+    for (const format of ['html', 'md']) {
+      const exported = await fetch(`${base}/api/documents/${document.id}/export?format=${format}&targetLanguage=fr`);
+      assert.equal(exported.status, 200);
+      const text = await exported.text();
+      assert.equal(text.match(/Johns Hopkins University/g)?.length, 1);
+      assert.doesNotMatch(text, /Untranslated source/);
+    }
+  } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});
+
 test('cancelled document job never saves late provider output', async () => {
   const dataDir = await mkdtemp(`${tmpdir()}/oit-cancel-test-`);
   let release: (() => void) | undefined;

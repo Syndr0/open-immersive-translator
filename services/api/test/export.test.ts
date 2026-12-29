@@ -75,7 +75,8 @@ test('academic paper HTML export applies front-matter classes, serif English / s
         targetLanguage: 'zh-Hans',
         units: {
           h0: '学习可迁移的视觉模型',
-          au: '**Alec Radford** 1',
+          // Saved before authors were left alone; no longer shown.
+          au: '**亚历克·拉德福德** 1',
           ab: '摘要',
           bd: '视觉系统通常被训练来预测固定类别。',
         },
@@ -86,6 +87,10 @@ test('academic paper HTML export applies front-matter classes, serif English / s
   assert.match(html, /<section class="heading front-title">/);
   assert.match(html, /<section class="paragraph front-authors">/);
   assert.match(html, /<section class="heading front-abstract">/);
+  for (const [format, mode] of [['html', 'bilingual'], ['html', 'translated'], ['md', 'bilingual'], ['md', 'translated']] as const) {
+    const text = exportDocument(paper, 'zh-Hans', format, mode);
+    assert.match(text, /Alec Radford/); assert.doesNotMatch(text, /拉德福德/);
+  }
   assert.doesNotMatch(html, /<p class="note">Open Immersive Translator/);
   assert.match(html, /Georgia/);
   assert.match(html, /\.table img\{[^}]*padding:10px 14px/);

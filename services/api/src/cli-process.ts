@@ -57,11 +57,12 @@ export function extractJsonObject(raw: string, label: string): unknown {
   throw new CliProviderError(`${label} returned invalid JSON.`, { invalid: true });
 }
 
-export const GLOSSARY_INSTRUCTIONS = `Extract 12–20 concise recurring domain terms, title/method concepts, or acronyms from the excerpt for consistent translation into targetLanguage. Prefer short atomic terms over long phrases, and explicitly include recurring acronyms that stay in English (e.g. "ICL":"ICL"). Omit author names, citations, and numbers. Return ONLY a JSON object {"source":"target",...}.`;
+export const GLOSSARY_INSTRUCTIONS = `Extract 12–20 concise recurring domain terms, title/method concepts, or acronyms from the excerpt for consistent translation into targetLanguage. Prefer short atomic terms over long phrases, and explicitly include recurring acronyms that stay in English (e.g. "ICL":"ICL"). Give each term the single short form for every mention, never two forms or brackets. Omit author names, citations, and numbers. Return ONLY a JSON object {"source":"target",...}.`;
 
 export const TRANSLATION_BRIEF = `Translate each value of the input JSON object into targetLanguage accurately and fluently for academic/technical writing. Keep proper nouns, model/method/dataset names, code, citations ([12]), and numbers unchanged. Context (title, glossary, section, preceding text) is read-only reference; follow its glossary consistently and never translate context. Preserve every ⟪OIT_N⟫ marker exactly once and unchanged. Return ONLY a valid JSON object with the exact same numeric keys ("0","1",...). No markdown or commentary.`;
 
-export const JOINT_GLOSSARY_BRIEF = `${TRANSLATION_BRIEF} Also extract 12–20 concise recurring domain terms/acronyms from these segments into "g" ({"term":"translation","ICL":"ICL"}). Return ONLY JSON: {"g":{...},"t":{"0":"...",...}}.`;
+/** The first call translates the opening of the document, so it alone can tell where a term is first mentioned. */
+export const JOINT_GLOSSARY_BRIEF = `${TRANSLATION_BRIEF} These segments open the document, so introduce each abbreviated domain term once: at its first mention write the full translated term with the abbreviation in brackets, even where the source has only the abbreviation (e.g. "RAG" → "检索增强生成 (RAG)" in Chinese); from then on use the abbreviation alone. Never spell out household abbreviations (SQL, API, GPU, PDF) or names. Translate the title too, but introduce nothing in it. Also extract 12–20 concise recurring domain terms/acronyms from these segments into "g" ({"term":"translation","ICL":"ICL"}), each with the single short form for every later mention: an abbreviation is listed as itself, never with two forms or brackets. Return ONLY JSON: {"g":{...},"t":{"0":"...",...}}.`;
 
 export function glossarySchema() {
   return {
@@ -76,6 +77,39 @@ export function glossarySchema() {
       },
     },
   };
+}
+
+const BRACKETED = /^(.+?)\s*[(（]\s*([^()（）]+?)\s*[)）]$/;
+/** One word with at least two capitals: LLM, LLMs, RLVR, ResNet-50, Text-to-SQL. */
+const ABBREVIATION = /^(?=(?:.*\p{Lu}){2})[\p{L}\d][\p{L}\d.@/+-]*$/u;
+
+/**
+ * A glossary entry with one form per term. Models like to answer "LLM" with "大语言模型 (LLM)", and
+ * every batch then writes both forms at every mention, because it follows the glossary to the letter.
+ */
+function plainTerms(source: string, target: string): Array<[string, string]> {
+  const both = BRACKETED.exec(target);
+  if (!both || source === target) return [[source, target]];
+  const outer = both[1]!, inner = both[2]!;
+  const same = (a: string, b: string) => a.toLowerCase().replace(/s$/, '') === b.toLowerCase().replace(/s$/, '');
+  if (same(outer, source)) return [[source, outer]];
+  if (same(inner, source)) return [[source, ABBREVIATION.test(source) ? source : outer]];
+  if (!ABBREVIATION.test(inner)) return [[source, target]];
+  // "large language model (LLM)" defines two terms; "reinforcement learning" only gained a bracket.
+  const defined = BRACKETED.exec(source);
+  if (defined && same(defined[2]!, inner)) return [[defined[1]!, outer], [defined[2]!, defined[2]!]];
+  return [[source, outer]];
+}
+
+/** Whether a saved glossary has one form per term; one saved before plainTerms existed may not. */
+export function hasPlainTerms(glossary: string): boolean {
+  return glossary.split('\n').every(line => {
+    const cut = line.indexOf('=');
+    if (cut < 1) return true;
+    const source = line.slice(0, cut), target = line.slice(cut + 1);
+    const terms = plainTerms(source, target);
+    return terms.length === 1 && terms[0]![1] === target;
+  });
 }
 
 /** Validates and formats extracted glossary entries (either {"terms":[...]} or compact {"src":"tgt"}) into a tight prompt block. */
@@ -100,10 +134,12 @@ export function formatGlossary(value: unknown, maxCharacters = 850): string | un
     const source = cleanLine(rawSource), target = cleanLine(rawTarget);
     if (!source || !target || source.length > 80 || target.length > 80) continue;
     if (/⟪OIT_\d+⟫/.test(source) || /⟪OIT_\d+⟫/.test(target)) continue;
-    const key = source.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    lines.push(`${source}=${target}`);
+    for (const [term, form] of plainTerms(source, target)) {
+      const key = term.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      lines.push(`${term}=${form}`);
+    }
     if (lines.length >= 25) break;
   }
   if (!lines.length) return undefined;

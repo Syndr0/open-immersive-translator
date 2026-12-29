@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, isTranslatable, titleContext, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
+import { MemoryCache, TranslationBroker, assembleTranslation, blockContexts, documentContext, exportFilename, glossarySample, titleContext, translatableBlocks, translationSegments, type Provider, type TranslationJob, type TranslationResponse } from '@oit/core';
 import { ClientError } from './errors.ts';
 import type { SourceDocument } from '@oit/core';
 import type { ParsedDocument } from './parser.ts';
@@ -15,6 +15,7 @@ import { Store, assetMimeType } from './store.ts';
 import { parseDocument, parserKey, sourceHash } from './parser.ts';
 import { MineruService } from './mineru.ts';
 import { providerFromEnv } from './provider.ts';
+import { hasPlainTerms } from './cli-process.ts';
 import { exportDocument } from './export.ts';
 import { inferAssetWidthPt } from './image-size.ts';
 import { CLI_KINDS, PROVIDER_KINDS, SettingsFile, compatibleKind, currentKind, forWebsites, isCompatibleKind, listModels, mergeProviderSettings, modelOf, providerInput, publicProviderSettings, removeCompatibleApi, serviceDisplayName, serviceSwitch, settingsFromEnv, settingsToEnv, type ProviderSettings } from './settings.ts';
@@ -39,7 +40,7 @@ const PAGE_WAIT_MS = 150;
 export function unreadEstimate(document: SourceDocument): number {
   if (!document.parsing) return 0;
   const { pages, total } = document.parsing;
-  return Math.round(document.blocks.filter(isTranslatable).length * Math.max(0, total - pages) / Math.max(1, pages));
+  return Math.round(translatableBlocks(document.blocks).length * Math.max(0, total - pages) / Math.max(1, pages));
 }
 /** Moves `progress` forward only, and keeps it short of 1 until the job completes. */
 function advance(job: TranslationJob): void {
@@ -378,7 +379,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
     activeTranslations.get(translationKey)?.controller.abort(new Error('Superseded by a newer translation'));
     const generation = (generations.get(translationKey) || 0) + 1;
     generations.set(translationKey, generation);
-    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: record.document.blocks.filter(isTranslatable).length + unreadEstimate(record.document), progress: 0 };
+    const job: TranslationJob = { id: randomUUID(), status: 'queued', completed: 0, total: translatableBlocks(record.document.blocks).length + unreadEstimate(record.document), progress: 0 };
     const controller = new AbortController();
     if (!track(job, controller)) { response.status(429).json({ error: 'Too many active jobs' }); return; }
     activeTranslations.set(translationKey, { job, controller });
@@ -415,9 +416,12 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
           controller.signal.throwIfAborted();
           changed();
           if (waveError) throw waveError;
-          const translatable = document.blocks.filter(isTranslatable);
-          // While pages are still coming, the last block may continue on the next page.
-          const ready = document.parsing ? translatable.slice(0, -1) : translatable;
+          const translatable = translatableBlocks(document.blocks);
+          // While pages are still coming, the last block may continue on the next page, and so may
+          // the last paragraph when it stops mid-sentence above a footnote, figure or table.
+          const lastProse = translatable.filter(block => block.type === 'paragraph' || block.type === 'list').at(-1);
+          const unfinished = lastProse && !/[.!?:。！？：]["'”’)\]]*$/.test(lastProse.text) ? lastProse : undefined;
+          const ready = document.parsing ? translatable.slice(0, -1).filter(block => block !== unfinished) : translatable;
           const pending = ready.filter(block => sent.get(block.id) !== block.text);
           const queuedCount = [...sent.keys()].filter(id => !completedBlocks.has(id)).length;
           job.total = completedBlocks.size + queuedCount + pending.length + translatable.length - ready.length + unreadEstimate(document);
@@ -434,7 +438,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
               if (job.total > maxSegments || pendingCharacters > maxCharacters) {
                 glossaryChecked = true;
                 const cached = store.get(glossaryCacheKey);
-                if (cached !== undefined) {
+                if (cached !== undefined && hasPlainTerms(cached)) {
                   glossary = cached || undefined;
                 } else if (jobProvider.translateWithGlossary) {
                   // Piggyback glossary extraction on Batch 0: saves a full call and shows Page 1 immediately.
@@ -509,6 +513,8 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
               for (const { block, ids } of batch) {
                 if (settled.has(block.id) || !ids.every(id => segments.has(id) || errors.has(id))) continue;
                 settled.add(block.id);
+                // Its text has grown and was sent again meanwhile: that translation is the one to keep.
+                if (sent.get(block.id) !== block.text) continue;
                 completedBlocks.add(block.id);
                 const text = assembleTranslation(block, segments);
                 if (text !== undefined) units[block.id] = text;
@@ -622,7 +628,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
       return;
     }
     const units = record.translations[selected]?.units || {};
-    const missing = mode === 'source' ? [] : record.document.blocks.filter(block => isTranslatable(block) && units[block.id] === undefined);
+    const missing = mode === 'source' ? [] : translatableBlocks(record.document.blocks).filter(block => units[block.id] === undefined);
     if (missing.length && !allowPartial) {
       response.status(409).json({
         error: `${missing.length} blocks are untranslated. Complete translation or explicitly export with allowPartial=true.`,

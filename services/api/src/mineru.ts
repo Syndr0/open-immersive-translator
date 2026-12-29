@@ -26,7 +26,18 @@ interface MineruBlock {
 export interface MineruResult { pages: Array<{ page_idx: number; blocks: MineruBlock[] }>; metadata?: { document?: { page_count?: number } } }
 
 const DROPPED = new Set(['header', 'footer', 'page_number', 'aside_text', 'page_header', 'page_footer']);
-const SENTENCE_END = /[.!?:;。！？：；)\]]["'”’]?$/;
+/** Text that has come to an end: closing punctuation, also inside a formula MinerU closed after it (`$q.$`). */
+const ENDED = /(?:[.!?:;。！？：；]["'”’)\]]*|[.!?]\s*\$)$/;
+/** Abbreviations whose full stop does not end a sentence. */
+const ABBREVIATION = /(?:\bet al|\be\.g|\bi\.e|\bcf|\bvs)\.$/;
+const FLOATS = new Set(['image', 'chart', 'table']);
+/** A caption MinerU set apart from its figure as ordinary text: `Figure 1. Decision paths…`, not `Figure 1 shows…`. */
+const CAPTION_TEXT = /^(?:\*\*)?(?:Figure|Fig\.|Table)\s*[A-Z]?\d+(?:\.\d+)*\s*[.:|](?:\*\*)?\s+\S/;
+/** A numbered statement or caption opens a block of its own wherever it stands. */
+const OPENS_BLOCK = /^(?:\*\*|(?:Theorem|Lemma|Proposition|Corollary|Definition|Algorithm|Assumption|Example|Remark|Claim|Fact|Figure|Fig\.|Table)\s*[A-Z]?\d|Proof\b)/;
+/** Text that opens with a raised mark, as only a footnote does. */
+const RAISED_MARK = /^\s*<sup>\s*(?:\d{1,2}|(?:\\?[*∗†‡§¶⋆])+)\s*<\/sup>/;
+const ORCID_AUTHOR = /\[[^\]\n]+\]\(https:\/\/orcid\.org\//;
 const THEOREM = /^(?:Theorem|Lemma|Proposition|Corollary|Definition|Algorithm|Assumption|Example|Remark|Claim|Fact|Proof)\b[^\n]{0,160}$/;
 const LIST_ITEM = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]|[•◦▪‣∙·\-–—*])\s+/;
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
@@ -46,8 +57,19 @@ function joinContinuation(previous: string, next: string): string {
   if (hyphen && /^[a-z]/.test(next)) {
     return COMPOUND_HYPHEN_PREFIXES.has(hyphen[1]!.toLowerCase()) ? `${previous}${next}` : `${previous.slice(0, -1)}${next}`;
   }
+  // One link broken over two lines comes back as two links to the same address.
+  const open = /\[([^\]\n]+)\]\(([^\s()]+)\)$/.exec(previous), rest = /^\[([^\]\n]+)\]\(([^\s()]+)\)/.exec(next);
+  if (open && rest && open[2] === rest[2]) return `${previous.slice(0, open.index)}[${open[1]}${rest[1]}](${open[2]})${next.slice(rest[0].length)}`;
   return `${previous} ${next}`;
 }
+
+/** Section numbering gives a heading's depth (`2` → 2, `2.1` → 3); MinerU reports one level for all of them. */
+function headingLevel(text: string, reported = 2): number {
+  const numbering = /^(\d+(?:\.\d+)*|[A-Z](?:\.\d+)+)\.?\s+\S/.exec(text)?.[1];
+  return Math.min(4, Math.max(2, reported, numbering ? numbering.split('.').length + 1 : 2));
+}
+
+const comparable = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
 
 function validBBox(bbox: unknown): bbox is MineruBBox {
   return Array.isArray(bbox) && bbox.length === 4
@@ -65,10 +87,10 @@ function clean(text: string): string {
       const code = decimal ? Number(decimal) : parseInt(hex!, 16);
       return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     })
-    // Math MinerU wrapped in escaped dollars (`\$v \leq \hat{v}\$`) is still math.
-    .replace(/\\\$([^$\n]+?)\\\$/g, (match, math: string) => /\\[A-Za-z]|[_^]/.test(math) ? `$${math}$` : match)
+    // Math MinerU wrapped in escaped dollars (`\$v \leq \hat{v}\$`) is still math; two amounts around a name (`gpt\_4o`) are not.
+    .replace(/\\\$([^$\n]+?)\\\$/g, (match, math: string) => /\\[A-Za-z]|(?<!\\)[_^]/.test(math) ? `$${math}$` : match)
     // Inline math as `$x$`, without the padding spaces some models add inside the delimiters.
-    .replace(/(?<!\$)\$(?!\$)\s*([^$\n]+?)\s*\$(?!\$)/g, (_match, math: string) => `$${math}$`)
+    .replace(/(?<![\\$])\$(?!\$)\s*([^$\n]+?)\s*\$(?!\$)/g, (_match, math: string) => `$${math}$`)
     .replace(/[ \t]+/g, ' ').trim();
 }
 
@@ -103,6 +125,20 @@ function singleColumnRows(table: string): string[] | undefined {
   return rows.map(row => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').trim()).filter(Boolean);
 }
 
+/**
+ * Whether `next` goes on with the unfinished paragraph `previous`. Starting in lower case is
+ * proof enough. A capital (`Pourreza and` + `Rafiei, 2024`) counts only right after a page or
+ * column break, when the text before it stops at a word instead of at punctuation.
+ */
+function continues(previous: string, next: string, position: { pageBreak: boolean; from?: MineruBBox; to?: MineruBBox }): boolean {
+  if (LIST_ITEM.test(next) || (ENDED.test(previous) && !ABBREVIATION.test(previous))) return false;
+  if (previous.length < 25 && !/[A-Za-z]{2,}-$/.test(previous)) return false;
+  if (/^[\p{Ll}(,$&]/u.test(next)) return true;
+  const { pageBreak, from, to } = position;
+  const columnBreak = !!from && !!to && from[3] >= 0.6 && to[1] < from[1] && to[0] >= from[2] - 0.02;
+  return (pageBreak || columnBreak) && previous.length >= 60 && /[\p{L},]$/u.test(previous) && /^\p{Lu}/u.test(next) && !OPENS_BLOCK.test(next);
+}
+
 export function mineruBlocks(
   result: MineruResult,
   files: Record<string, Uint8Array>,
@@ -133,21 +169,40 @@ export function mineruBlocks(
     if (first && THEOREM.test(first) && rest.length) { blocks.push({ type: 'heading', text: first, level: 4, page }); prose(rest.join(' '), page); }
     else prose(lines.join(' '), page);
   };
-  let lastProse: Block | undefined, lastPage = -1;
+  // The paragraph or list item the text may still carry on from, and where its last part stands.
+  let lastProse: Block | undefined, lastPage = -1, lastBox: MineruBBox | undefined;
+  // Page headers seen so far and the title, which MinerU now and then reads as body text on a later page.
+  const runningHeads = new Set<string>();
+  let previousPage = 0;
 
   for (const page of result.pages) {
     const number = page.page_idx + 1;
-    for (const raw of page.blocks) {
-      if (DROPPED.has(raw.type)) continue;
-      const text = clean(raw.content ?? '');
+    // Nothing carries on over a page that was not read.
+    if (number !== previousPage + 1) lastProse = undefined;
+    previousPage = number;
+    // A footnote MinerU lists ahead of the page's text, even ahead of the title, goes after it.
+    const firstText = page.blocks.findIndex(block => !DROPPED.has(block.type) && block.type !== 'page_footnote');
+    const early = page.blocks.slice(0, Math.max(0, firstText)).filter(block => block.type === 'page_footnote');
+    let afterFloat = false;
+    for (const raw of [...page.blocks.filter(block => !early.includes(block)), ...early]) {
+      const box = validBBox(raw.bbox) ? raw.bbox : undefined;
+      if (DROPPED.has(raw.type)) {
+        if (raw.type === 'header' || raw.type === 'page_header') runningHeads.add(comparable(clean(raw.content ?? '')));
+        continue;
+      }
+      let text = clean(raw.content ?? '');
+      if (raw.type === 'text' && box && box[3] <= 0.12 && text && runningHeads.has(comparable(text))) continue;
+      const besideFloat = afterFloat;
+      afterFloat = FLOATS.has(raw.type);
       const captions = (raw.captions ?? []).map(caption => clean(caption.content ?? '')).filter(Boolean);
       const notes = (raw.footnotes ?? []).map(note => clean(note.content ?? '')).filter(Boolean);
       const before = blocks.length;
       switch (raw.type) {
         case 'doc_title': case 'title':
+          runningHeads.add(comparable(text));
           blocks.push({ type: 'heading', text, level: 1, page: number }); break;
         case 'paragraph_title':
-          blocks.push({ type: 'heading', text, level: Math.min(4, Math.max(2, raw.level ?? 2)), page: number }); break;
+          blocks.push({ type: 'heading', text, level: headingLevel(text, raw.level), page: number }); break;
         case 'equation': case 'interline_equation': {
           const img = image(raw.image_source, 'formula', number);
           // LaTeX renders; the crop stays for an agent to check or repair it.
@@ -178,29 +233,44 @@ export function mineruBlocks(
           if (raw.sub_type === 'algorithm' && /[a-z]{3,}\s+[a-z]{3,}/i.test(text) && !/[;{}]\s*$/m.test(raw.content ?? '')) boxed((raw.content ?? '').split('\n').map(clean).filter(Boolean), number);
           else if (raw.content?.trim()) blocks.push({ type: 'code', text: raw.content.replace(/\s+$/, ''), page: number });
           break;
-        case 'ref_text': prose(text, number, 'reference'); break;
+        case 'ref_text': {
+          // The rest of an entry cut by a page break has no `[12]` of its own.
+          const entry = blocks.at(-1);
+          if (entry?.type === 'reference' && /^\[\d+\]/.test(entry.text) && !/^\[\d+\]\s/.test(text)) { entry.text = joinContinuation(entry.text, text); continue; }
+          prose(text, number, 'reference'); break;
+        }
         case 'page_footnote': case 'footnote': prose(text, number, 'footnote'); break;
         case 'list':
           for (const line of (raw.content ?? '').split('\n').map(clean).filter(Boolean)) prose(line, number);
           break;
         default: {
-          // A paragraph cut by a column or page break continues mid-word (`compro-` + `mises`)
-          // or mid-sentence without terminal punctuation (`... learns a` + `multi-modal ...`).
-          const canContinue = !!lastProse
-            && (lastPage === number || lastPage === number - 1)
-            && !LIST_ITEM.test(text)
-            && !SENTENCE_END.test(lastProse.text)
-            && (lastProse.text.length >= 25 || /[A-Za-z]{2,}-$/.test(lastProse.text))
-            && /^[\p{Ll}(,$&]/u.test(text);
-          if (canContinue) { lastProse!.text = joinContinuation(lastProse!.text, text); lastPage = number; continue; }
+          if (besideFloat && CAPTION_TEXT.test(text)) { afterFloat = true; blocks.push({ type: 'caption', text, page: number }); break; }
+          if (box && box[1] >= 0.5 && RAISED_MARK.test(raw.content ?? '')) { prose(text, number, 'footnote'); break; }
+          // A paragraph cut by a column or page break, or by a figure set at the top of a page, continues
+          // mid-word (`compro-` + `mises`) or mid-sentence (`... learns a` + `multi-modal ...`).
+          if (lastProse && continues(lastProse.text, text, { pageBreak: lastPage !== number, from: lastBox, to: box })) {
+            lastProse.text = joinContinuation(lastProse.text, text); lastPage = number; lastBox = box; continue;
+          }
+          // Journal title pages give each author a line of name and affiliation; MinerU runs several into one.
+          if (number === 1) {
+            text = text.replace(/https:\/\/orcid\.org\//gi, 'https://orcid.org/');
+            if (text.search(ORCID_AUTHOR) === 0) {
+              // A line of names and affiliations is not prose that later text could carry on.
+              prose(text.replace(new RegExp(`\\s+(?=${ORCID_AUTHOR.source})`, 'g'), '\n'), number); lastProse = undefined; continue;
+            }
+          }
           prose(text, number);
         }
       }
       for (const note of notes) blocks.push({ type: 'footnote', text: note, page: number });
       const added = blocks.slice(before);
       const tail = added.at(-1);
-      if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; }
-      else if (added.some(block => block.type !== 'footnote')) lastProse = undefined;
+      // Figures, tables, numbered algorithms and footnotes are set into the text, not part of it: what they interrupt goes on after them.
+      const inset = FLOATS.has(raw.type) && added.some(block => block.type === 'figure' || block.type === 'table' || block.type === 'caption')
+        || raw.type === 'code' && /^Algorithm\s+\d/.test(text) || added.every(block => block.type === 'footnote' || block.type === 'caption');
+      if (inset) continue;
+      if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; lastBox = box; }
+      else lastProse = undefined;
     }
   }
   return { blocks: blocks.filter(block => block.text.trim() || block.asset), assets, pageCount: result.metadata?.document?.page_count ?? result.pages.length };

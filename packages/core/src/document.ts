@@ -9,7 +9,17 @@ export const isTranslatable = (block: Pick<DocumentBlock, 'type'>) =>
 
 export type ExportMode = 'bilingual' | 'translated' | 'source';
 export type ExportFormat = 'pdf' | 'html' | 'md';
-export type FrontMatterRole = 'title' | 'authors' | 'abstract';
+export type FrontMatterRole = 'title' | 'authors' | 'abstract' | 'author-note';
+
+/** Authors and affiliations are kept in the original language and never sent for translation. */
+export const isBlockTranslatable = (block: Pick<DocumentBlock, 'type'>, role?: FrontMatterRole) =>
+  isTranslatable(block) && role !== 'authors' && role !== 'author-note';
+
+/** Returns the blocks of a document that should be translated (excluding non-prose blocks and paper authors/affiliations). */
+export function translatableBlocks<T extends Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>(blocks: ReadonlyArray<T>): T[] {
+  const roles = frontMatterRoles(blocks);
+  return blocks.filter((block, index) => isBlockTranslatable(block, roles.get(index)));
+}
 
 const EXPORT_LANGUAGE_TAGS: Record<string, string> = {
   'zh-hans': 'zh-CN',
@@ -36,10 +46,60 @@ export function exportFilename(name: string, targetLanguage: string, mode: Expor
   return `${stem}-${lang}-${suffix}.${format}`;
 }
 
+const AFFILIATION = /\b(?:Universit|Institut|Department|Dept\.|School of|College|Laborator|Academy|Faculty|Cent(?:er|re) for|Research|Inc\.|Corporation)|orcid\.org\/|[\w.}-]@[\w-]+\.\w/i;
+const INTRODUCTION = /^(?:(?:\d+|[IVX]+)[.\s]\s*)?Introduction\s*$/i;
+const AUTHOR_NOTE = /\b(?:equal(?:ly)? contribut\w+|contributed equally|corresponding authors?|correspondence to|work (?:done|performed) (?:during|while|at))\b/i;
+
+const CONTACT_INFORMATION = /^Authors?[’']s?\s+(?:Contact Information|address(?:es)?)\s*:/i;
+
+/** Names, institutions and addresses are mostly capitalized words; a sentence is mostly lowercase ones. */
+function readsAsSentence(text: string): boolean {
+  const words = text.replace(/\{[^}]*\}@\S+|\S+@\S+|https?:\/\/\S+/g, ' ').match(/\p{L}[\p{L}’'-]+/gu) ?? [];
+  return words.filter(word => /^\p{Ll}/u.test(word)).length * 2 > words.length;
+}
+
+/**
+ * Footnotes of a title page that say who the authors are: their affiliations (as ICML papers print
+ * them), who corresponds and who contributed equally. Footnotes that explain the text are not these.
+ * Older readings of a PDF kept some of them, and ACM's list of contacts, as paragraphs.
+ */
+function markAuthorNotes(blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text' | 'page'>>, titleIndex: number, roles: Map<number, FrontMatterRole>): void {
+  const page = blocks[titleIndex]!.page;
+  if (page === undefined) return;
+  for (let i = titleIndex + 1; i < blocks.length && (blocks[i]!.page ?? page) <= page + 1; i++) {
+    const block = blocks[i]!, text = block.text.trim();
+    if (block.page !== page || roles.has(i)) continue;
+    if (block.type === 'paragraph' && CONTACT_INFORMATION.test(text)) { roles.set(i, 'author-note'); continue; }
+    if (text.length > 900 || (block.type !== 'footnote' && !(block.type === 'paragraph' && /^(?:\\\*|[∗†‡§⋆✉])/.test(text)))) continue;
+    if (AUTHOR_NOTE.test(text) || (AFFILIATION.test(text) && !readsAsSentence(text))) roles.set(i, 'author-note');
+  }
+}
+
+/**
+ * Authors of a paper whose abstract has no heading, as ACM journals print it: the lines of names
+ * and affiliations between the title and a first long paragraph, with an Introduction to follow.
+ */
+function unmarkedAuthors(blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>, titleIndex: number): number[] {
+  const title = blocks[titleIndex]!;
+  if (title.level !== 1 || title.page !== 1) return [];
+  let index = titleIndex + 1;
+  const authors: number[] = [];
+  for (; index < blocks.length && index <= titleIndex + 20; index++) {
+    const block = blocks[index]!, text = block.text.trim();
+    if (block.type !== 'paragraph' || block.page !== 1 || text.length > 900 || !AFFILIATION.test(text) || /[a-z]{2}[.!?]$/.test(text)) break;
+    authors.push(index);
+  }
+  const abstract = blocks[index];
+  if (!authors.length || abstract?.type !== 'paragraph' || abstract.page !== 1 || abstract.text.length < 200) return [];
+  return blocks.slice(index + 1, index + 20).some(block => block.type === 'heading' && INTRODUCTION.test(block.text.trim())) ? authors : [];
+}
+
 /**
  * Identifies academic paper front-matter blocks (centered title, author/affiliation lines,
- * and Abstract heading) so the reader and HTML/PDF export can format the opening like a paper.
- * Only activates when an Abstract marker appears shortly after the opening title heading.
+ * and Abstract heading) so the reader and HTML/PDF export can format the opening like a paper
+ * and leave authors and affiliations in the original.
+ * Only activates when an Abstract marker appears shortly after the opening title heading, or
+ * when author lines and an unmarked abstract stand between the title and the Introduction.
  */
 export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>): Map<number, FrontMatterRole> {
   const roles = new Map<number, FrontMatterRole>();
@@ -65,13 +125,22 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
     // Stop scanning if another body section heading intervenes before Abstract.
     if (block.type === 'heading' && /^\d+[.\s]/.test(trimmed)) break;
   }
-  if (abstractIndex < 0) return roles;
+  if (abstractIndex < 0) {
+    const authors = unmarkedAuthors(blocks, titleIndex);
+    if (authors.length) {
+      roles.set(titleIndex, 'title');
+      for (const index of authors) roles.set(index, 'authors');
+      markAuthorNotes(blocks, titleIndex, roles);
+    }
+    return roles;
+  }
   roles.set(titleIndex, 'title');
   for (let i = titleIndex + 1; i < abstractIndex; i++) {
     const block = blocks[i]!;
     if (block.type === 'paragraph' && block.text.trim().length > 0 && block.text.length <= 900) roles.set(i, 'authors');
   }
   if (abstractIsHeading) roles.set(abstractIndex, 'abstract');
+  markAuthorNotes(blocks, titleIndex, roles);
   return roles;
 }
 

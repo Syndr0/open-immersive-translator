@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, exportFilename, exportLanguageTag, formatTable, frontMatterRoles, glossarySample, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translationSegments, type DocumentBlock } from '../src/index.ts';
+import { assembleTranslation, blockContexts, displayTaggedMath, documentContext, exportFilename, exportLanguageTag, formatTable, frontMatterRoles, glossarySample, isBlockTranslatable, isTranslatable, parseTable, protect, repairLatex, restore, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -164,6 +164,41 @@ test('exportFilename follows Immersive Translate naming (zh-CN-dual / zh-CN-mono
   assert.equal(exportFilename('reading-notes.md', 'ja', 'bilingual', 'md'), 'reading-notes-ja-dual.md');
 });
 
+test('authors and affiliations stay in the original; the text around them is translated', () => {
+  const page = (id: string, type: DocumentBlock['type'], text: string, number = 1): DocumentBlock => ({ id, type, page: number, text, ...(type === 'heading' ? { level: id === 'title' ? 1 : 2 } : {}) });
+  const abstract = `Existing models at every university and institute need data. ${'They are costly to label. '.repeat(12)}`;
+  const marked = [
+    page('title', 'heading', 'Cheap but Correct?'),
+    page('a1', 'paragraph', '**Yang Han** Johns Hopkins University [y@jh.edu](mailto:y@jh.edu)'),
+    page('a2', 'paragraph', 'Ada Lovelace, Alan Turing'),
+    page('abs', 'heading', 'Abstract'), page('body', 'paragraph', abstract),
+    page('n1', 'footnote', '\\*Equal contribution 1OpenAI, San Francisco, CA 94110, USA. Correspondence to: <a@openai.com>.'),
+    page('n2', 'footnote', '1School of Computing, KAIST 2Department of Statistics, University of Oxford'),
+    page('n3', 'footnote', '\\*Corresponding authors'),
+    page('n4', 'footnote', '1We follow the split released by the University of Oxford and report the mean of five runs.'),
+    page('intro', 'heading', '1 Introduction', 2),
+    page('n5', 'footnote', '2The authors of Spider, at Yale University, spent 450 hours on corresponding author checks.', 2),
+    page('ack', 'paragraph', 'This work was supported by the Institute of Information, Korea.', 9),
+  ];
+  assert.deepEqual(translatableBlocks(marked).map(block => block.id), ['title', 'abs', 'body', 'n4', 'intro', 'n5', 'ack']);
+  assert.equal(isBlockTranslatable(marked[1]!, 'authors'), false);
+
+  // ACM journals: no Abstract heading.
+  const journal = [
+    page('title', 'heading', 'Automated Validating and Fixing'),
+    page('a1', 'paragraph', '[YICUN YANG](https://orcid.org/0009-0004-5303-2599), Shanghai Jiao Tong University, China'),
+    page('body', 'paragraph', abstract), page('n1', 'footnote', '∗Corresponding author (z@sjtu.edu.cn)'),
+    // As older readings of the same page kept them.
+    page('n2', 'paragraph', '∗Corresponding author (z@sjtu.edu.cn)'), page('n3', 'paragraph', 'Authors’ Contact Information: Yicun Yang, Shanghai Jiao Tong University, China.'),
+    page('bold', 'paragraph', '**Key idea.** The corresponding author of each query checks it.'), page('intro', 'heading', '1 Introduction', 2),
+  ];
+  assert.deepEqual(translatableBlocks(journal).map(block => block.id), ['title', 'body', 'bold', 'intro']);
+
+  // Anything not known to be a paper is translated in full.
+  const letter = [page('title', 'heading', 'Welcome'), page('p', 'paragraph', 'Johns Hopkins University, Baltimore'), page('n', 'footnote', 'Department of History')];
+  assert.deepEqual(translatableBlocks(letter), letter);
+});
+
 test('frontMatterRoles marks title, authors and Abstract heading only on paper-like openings', () => {
   const paper: DocumentBlock[] = [
     { id: '0', type: 'heading', level: 1, page: 1, text: 'Learning Transferable Visual Models From Natural Language Supervision' },
@@ -190,6 +225,19 @@ test('frontMatterRoles marks title, authors and Abstract heading only on paper-l
   assert.equal(frontMatterRoles(multiAuthor).get(1), 'title');
   assert.equal(frontMatterRoles(multiAuthor).get(9), 'authors');
   assert.equal(frontMatterRoles(multiAuthor).get(10), 'abstract');
+
+  // ACM journals print the abstract without a heading.
+  const journal: DocumentBlock[] = [
+    { id: '0', type: 'heading', level: 1, page: 1, text: 'Automated Validating and Fixing of Text-to-SQL Translation' },
+    { id: '1', type: 'paragraph', page: 1, text: '[YICUN YANG](https://orcid.org/0009-0004-5303-2599), Institute of Parallel and Distributed Systems, China' },
+    { id: '2', type: 'paragraph', page: 1, text: 'HAIBO CHEN, Department of Computer Science, New York University, USA' },
+    { id: '3', type: 'paragraph', page: 1, text: `State-of-the-art models at every university and institute rely on fine-tuning. ${'They need data. '.repeat(12)}` },
+    { id: '4', type: 'paragraph', page: 1, text: 'CCS Concepts: Information systems.' },
+    { id: '5', type: 'heading', level: 2, page: 2, text: '1 Introduction' },
+  ];
+  assert.deepEqual([...frontMatterRoles(journal).entries()], [[0, 'title'], [1, 'authors'], [2, 'authors']]);
+  assert.equal(frontMatterRoles(journal.slice(0, 5)).size, 0, 'no Introduction: not known to be a paper');
+  assert.equal(frontMatterRoles(journal.filter(block => block.id !== '1' && block.id !== '2')).size, 0, 'no author lines');
 
   const plainNote: DocumentBlock[] = [
     { id: '0', type: 'heading', level: 1, text: 'Reading across languages' },
