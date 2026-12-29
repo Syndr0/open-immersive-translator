@@ -11,6 +11,8 @@ interface Choices {
   models: string[];
 }
 
+const displayModelName = (model: string) => model.replace(/-(?:low|medium|high|xhigh)$/i, '');
+
 /**
  * The sidebar's translation service. It opens a menu to switch between services that
  * are set up and the models the active one lists; the others are shown as not configured.
@@ -59,17 +61,17 @@ export function ProviderMenu({ health, loading, onChanged, onSettings }: {
   return <Menu className="provider-switch" buttonClassName="provider-card" label={t('switchService')} title={t('switchService')} onOpen={() => void load()}
     button={() => <>
       <ChevronsUpDown size={20} strokeWidth={2.6} aria-hidden="true" />
-      <span><strong>{loading ? t('connecting') : !health ? t('serverOffline') : name(health.provider)}</strong>{health?.provider.model && <small>{health.provider.model}</small>}</span>
+      <span><strong>{loading ? t('connecting') : !health ? t('serverOffline') : name(health.provider)}</strong>{health?.provider.model && <small>{displayModelName(health.provider.model)}</small>}</span>
     </>}>
     {(close) => <>
       {!choices && !error && <div className="menu-loading"><LoaderCircle className="spin" size={16} /></div>}
       {choices && <>
         <div className="menu-heading">{t('serviceHeading')}</div>
-        {choices.services.map(service => item(`s:${service.kind}`, active?.kind === service.kind, name(service), service.configured ? service.model : t('notConfigured'),
+        {choices.services.map(service => item(`s:${service.kind}`, active?.kind === service.kind, name(service), service.configured ? displayModelName(service.model) : t('notConfigured'),
           () => active?.kind === service.kind ? close() : void choose(close, service.kind), service.configured))}
         {choices.models.length > 1 && active && <>
           <div className="menu-heading">{t('modelHeading')}</div>
-          {choices.models.map(model => item(`m:${model}`, active.model === model, model, '', () => active.model === model ? close() : void choose(close, active.kind, model)))}
+          {choices.models.map(model => item(`m:${model}`, active.model === model, displayModelName(model), '', () => active.model === model ? close() : void choose(close, active.kind, model)))}
         </>}
       </>}
       {error && <p className="menu-error" role="alert">{showMessage(error, t)}</p>}

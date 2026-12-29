@@ -22,13 +22,13 @@ test.afterEach(async ({ request }) => { await request.delete('/api/settings/prov
 test('services are listed in both interface languages with the active one selected', async ({ page }) => {
   await pretendService(page, { kind: 'compatible', model: 'deepseek-flash', configured: true }, { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', hasApiKey: true });
   await page.goto('/');
-  await expect(page.locator('.provider-card')).toContainText('OpenAI-compatible API');
+  await expect(page.locator('.provider-card')).toContainText('OpenAI API');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   let dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Translation service' })).toBeVisible();
   await expect(dialog.getByRole('radio')).toHaveCount(4);
-  await expect(dialog.getByRole('radio', { name: /OpenAI-compatible API/ })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /OpenAI API/ })).toBeChecked();
   await expect(dialog).toContainText('Any OpenAI-compatible chat API.');
   await expect(dialog.getByRole('link', { name: 'DeepSeek API keys' })).toHaveAttribute('href', 'https://platform.deepseek.com/api_keys');
   // A saved key is never sent back to the page; the field only says one exists.
@@ -40,12 +40,12 @@ test('services are listed in both interface languages with the active one select
 
   await openSettings(page);
   await page.getByTestId('ui-language').click();
-  await expect(page.locator('.provider-card')).toContainText('OpenAI 兼容接口');
+  await expect(page.locator('.provider-card')).toContainText('OpenAI 接口');
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
   dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: '翻译服务' })).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: /OpenAI 兼容接口/ })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /OpenAI 接口/ })).toBeChecked();
   await expect(dialog.getByRole('link', { name: '获取 DeepSeek API 密钥' })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -125,7 +125,7 @@ test('switching service in the app takes effect at once, survives a reload, and 
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-    await dialog.getByRole('radio', { name: /OpenAI-compatible API/ }).check();
+    await dialog.getByRole('radio', { name: /OpenAI API/ }).check();
     await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).click();
     await expect(dialog.getByLabel('Name (optional)')).toHaveValue('DeepSeek');
     await expect(dialog.getByLabel('Server URL')).toHaveValue('https://api.deepseek.com/v1');
@@ -144,7 +144,7 @@ test('switching service in the app takes effect at once, survives a reload, and 
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog.locator('.service-status')).toHaveText('Saved. New translations use this service.');
     await expect(page.getByText('Demo mode is active.')).toHaveCount(0);
-    await expect(page.locator('.provider-card')).toContainText('OpenAI-compatible API');
+    await expect(page.locator('.provider-card')).toContainText('OpenAI API');
     await expect(page.locator('.provider-card')).toContainText('paper-model');
     await expect(dialog.getByLabel('API key')).toHaveValue('');
     await expect(dialog.getByLabel('API key')).toHaveAttribute('placeholder', 'Saved. Leave blank to keep it.');
@@ -159,10 +159,10 @@ test('switching service in the app takes effect at once, survives a reload, and 
     expect(authorizations.every(value => value === 'Bearer e2e-dummy-key')).toBe(true);
 
     await page.reload();
-    await expect(page.locator('.provider-card')).toContainText('OpenAI-compatible API');
+    await expect(page.locator('.provider-card')).toContainText('OpenAI API');
     await page.locator('.provider-card').click();
     await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
-    await expect(page.getByRole('dialog').getByRole('radio', { name: /OpenAI-compatible API/ })).toBeChecked();
+    await expect(page.getByRole('dialog').getByRole('radio', { name: /OpenAI API/ })).toBeChecked();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove key', exact: true }).click();
     await expect(page.getByRole('dialog').getByRole('button', { name: 'Remove key', exact: true })).toHaveCount(0);
     expect(settingsBodies.length).toBeGreaterThan(3);
@@ -177,7 +177,7 @@ test('the sidebar menu switches to another service that is set up, without openi
   await page.locator('.provider-card').click();
   const menu = page.getByRole('menu');
   // Services that are not set up are listed but cannot be chosen.
-  const compatible = menu.getByRole('menuitemradio', { name: /OpenAI-compatible API/ });
+  const compatible = menu.getByRole('menuitemradio', { name: /OpenAI API/ });
   await expect(compatible).toContainText('Not configured');
   await expect(compatible).toBeDisabled();
   await menu.getByRole('menuitemradio', { name: /Microsoft Translator \(free\)/ }).click();
@@ -212,7 +212,7 @@ test('multiple named APIs can be added, switched from the sidebar, and deleted',
     await page.getByRole('menuitem', { name: /Translation settings|翻译设置/ }).click();
     const dialog = page.getByRole('dialog');
 
-    await dialog.getByRole('radio', { name: /OpenAI-compatible API/ }).check();
+    await dialog.getByRole('radio', { name: /OpenAI API/ }).check();
     await dialog.getByLabel('Name (optional)').fill('Alpha API');
     await dialog.getByLabel('Server URL').fill(first.baseUrl);
     await dialog.getByLabel('API key').fill('alpha-key');
@@ -274,7 +274,7 @@ test('changing server host clears unsaved API key and window focus refreshes ext
   await page.locator('.provider-card').click();
   await page.getByRole('menuitem', { name: 'Translation settings', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('radio', { name: /OpenAI-compatible API/ }).check();
+  await dialog.getByRole('radio', { name: /OpenAI API/ }).check();
   await dialog.getByLabel('Server URL').fill('https://first.example.com/v1');
   await dialog.getByLabel('API key').fill('sk-secret-first-host');
   await dialog.getByLabel('Server URL').fill('https://second.example.com/v1');

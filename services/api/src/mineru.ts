@@ -81,6 +81,14 @@ function validBBox(bbox: unknown): bbox is MineruBBox {
 function clean(text: string): string {
   return text
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _t: string, inner: string) => {
+      const core = inner.trim();
+      return core ? `${/^\s*/.exec(inner)![0]}**${core}**${/\s*$/.exec(inner)![0]}` : inner;
+    })
+    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _t: string, inner: string) => {
+      const core = inner.trim();
+      return core ? `${/^\s*/.exec(inner)![0]}*${core}*${/\s*$/.exec(inner)![0]}` : inner;
+    })
     .replace(/<sup>(.*?)<\/sup>/g, '$1').replace(/<sub>(.*?)<\/sub>/g, '$1').replace(/<\/?(?:span|b|i|em|strong|u)\b[^>]*>/g, '')
     .replace(/&(amp|lt|gt|quot|apos|nbsp);|&#(\d+);|&#x([0-9a-f]+);/gi, (match, name?: string, decimal?: string, hex?: string) => {
       if (name) return ENTITIES[name.toLowerCase()] ?? match;

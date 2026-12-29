@@ -69,15 +69,15 @@ test('changing interface language preserves document, target and translations', 
   const { document } = await uploadResponse.json() as { document: { id: string } };
   await expect(page.getByRole('heading', { name: 'interface-language-notes.md' })).toBeVisible();
 
-  await openSettings(page);
   const target = targetLanguage(page);
   await target.selectOption('es');
   await expect(target).toHaveValue('es');
   const translate = page.getByRole('button', { name: 'Translate document', exact: true });
   await expect(translate).toBeEnabled();
   await translate.click();
-  // Translation has finished once Download is available; nothing announces it.
+  // Translation has finished once Download is available; the target selector hides once complete.
   await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeEnabled();
+  await expect(target).toHaveCount(0);
   await expect(page.locator('.message[role="status"]')).toHaveCount(0);
   await expect(page.locator('.translated-content')).toHaveCount(3);
   const originalSource = await page.locator('.source-content').allTextContents();
@@ -92,14 +92,14 @@ test('changing interface language preserves document, target and translations', 
   // The heading is the open document's name in either language; the controls change language.
   await expect(page.getByRole('button', { name: '双语对照', exact: true })).toBeVisible();
   await expect(page.locator('.page-heading h1')).toHaveText('interface-language-notes.md');
-  await expect(target).toHaveValue('es');
+  await expect(page).toHaveURL(/targetLanguage=es/);
   await expect(page.locator('.source-content')).toHaveText(originalSource);
   await expect(page.locator('.translated-content')).toHaveCount(3);
 
   await openSettings(page);
   await page.getByTestId('ui-language').click();
   await expect(page.getByRole('button', { name: 'Bilingual', exact: true })).toBeVisible();
-  await expect(target).toHaveValue('es');
+  await expect(page).toHaveURL(/targetLanguage=es/);
   await expect(page.locator('.source-content')).toHaveText(originalSource);
   await expect(page.locator('.translated-content')).toHaveText(originalTranslations);
 
