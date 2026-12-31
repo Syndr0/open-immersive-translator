@@ -11,9 +11,28 @@ export type ExportMode = 'bilingual' | 'translated' | 'source';
 export type ExportFormat = 'pdf' | 'html' | 'md' | 'epub';
 export type FrontMatterRole = 'title' | 'authors' | 'abstract' | 'abstract-body' | 'keywords' | 'ignored';
 
-/** Authors, affiliations, and ignored front-page header/footer notes are never sent for translation. */
-export const isBlockTranslatable = (block: Pick<DocumentBlock, 'type'>, role?: FrontMatterRole) =>
-  isTranslatable(block) && role !== 'authors' && role !== 'ignored';
+/** Authors, affiliations, bylines and ignored front-page header/footer notes are never sent for translation. */
+export const isBlockTranslatable = (block: Pick<DocumentBlock, 'type' | 'text'>, role?: FrontMatterRole) =>
+  isTranslatable(block) && role !== 'authors' && role !== 'ignored' && !isByline(block);
+
+const CREDIT = '(?:written|authored|edited|translated|illustrated|reviewed|compiled|contributed)';
+const BYLINE_START = new RegExp(`^[\\s*_[]*(?:${CREDIT}|by)\\b`, 'i');
+const BYLINE_LEAD = new RegExp(`^(${CREDIT}(?:\\s*(?:,|and|&)\\s*${CREDIT})*\\s+)?by:?\\s+`, 'i');
+const NAME_WORD = "(?:(?:\\p{Lu}\\.)+|(?:St|Dr|Jr|Sr|Prof|Mr|Ms|Mrs)\\.|\\p{Lu}[\\p{L}\\p{M}'’-]*)";
+const PERSON = `${NAME_WORD}(?:\\s+(?:(?:van|von|der|den|de|del|della|da|di|dos|du|la|le|bin|ibn|al|el)\\s+)*${NAME_WORD}){1,4}`;
+const PEOPLE = new RegExp(`^${PERSON}(?:\\s*(?:,\\s*(?:and\\s+|&\\s*)?|and\\s+|&\\s*)${PERSON})*$`, 'u');
+/** "By Business Segment" breaks something down; it names nobody. */
+const BREAKDOWN = /\b(?:age|area|categor(?:y|ie)|channel|city|class|countr(?:y|ie)|customer|dataset|date|default|demand|department|design|division|example|function|gender|group|industr(?:y|ie)|language|level|location|method|metric|model|month|number|period|phase|product|quarter|region|role|sector|segment|service|size|source|stage|state|status|task|team|technique|topic|type|unit|year)s?$/i;
+
+/** A line that only credits people by name, such as "Written by Ada Lovelace and Alan Turing". */
+export function isByline(block: Pick<DocumentBlock, 'type' | 'text'>): boolean {
+  if ((block.type !== 'paragraph' && block.type !== 'heading') || block.text.length > 400 || !BYLINE_START.test(block.text)) return false;
+  const text = plainHeadingText(block.text);
+  const lead = BYLINE_LEAD.exec(text);
+  if (!lead) return false;
+  const people = text.slice(lead[0].length).replace(/(?<=\p{Ll})\.$/u, '');
+  return PEOPLE.test(people) && (!!lead[1] || !BREAKDOWN.test(people));
+}
 
 /** Returns the blocks of a document that should be translated (excluding non-prose blocks and paper authors/affiliations). */
 export function translatableBlocks<T extends Pick<DocumentBlock, 'type' | 'text' | 'level' | 'page'>>(blocks: ReadonlyArray<T>, start = 0, end = blocks.length): T[] {
@@ -208,6 +227,9 @@ export function frontMatterRoles(blocks: ReadonlyArray<Pick<DocumentBlock, 'type
   return roles;
 }
 
+/** A footnote's back link, or a bare address: notes that layout parsers take for headings. */
+const OUTLINE_NOTE = /^\[\d{1,3}\]\([^)]*#[^)]*(?:fn|note|marker)[^)]*\)/i;
+const OUTLINE_ADDRESS = /^(?:\d{1,3}[.\s]\s*)?https?:\/\/\S+$/i;
 const OUTLINE_MULTI_DECIMAL = /^(\d{1,2}(?:\.\d{1,2})+)(?:\.\s+\S|[)）、．]\s*\S|\s+\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
 const OUTLINE_MULTI_APPENDIX = /^(?:Appendix\s+)?([A-Z](?:\.\d{1,2})+)(?:\.\s+\S|[)）、．]\s*\S|\s+\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
 const OUTLINE_PUNCTUATED_DECIMAL = /^(\d{1,2})(?:\.\s+\S|[)）、．]\s*\S|\.(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))/u;
@@ -258,9 +280,9 @@ export function documentOutline(
     if (role === 'abstract-body') {
       return [{ id: block.id, text: 'Abstract', rawLevel: 2, isTitle: false, isAbstract: true }];
     }
-    if (block.type !== 'heading') return [];
+    if (block.type !== 'heading' || isByline(block) || OUTLINE_NOTE.test(block.text.trim())) return [];
     const text = plainHeadingText(block.text);
-    if (!text) return [];
+    if (!text || OUTLINE_ADDRESS.test(text)) return [];
     return [{
       id: block.id,
       text,
@@ -797,7 +819,31 @@ export function inferChapters(
   return [{ id: 'ch-1', title, level: 1, startBlock: 0, endBlock: blocks.length, ...pageRangeOf(blocks, 0, blocks.length) }];
 }
 
-/** Computes translated and total translatable block counts for each chapter in one pass. */
+const CHAPTER_LABEL = /^(?:(?:chapter|part|appendix)\s+(?:\d+|[IVXLC]+|[A-Z])\b|第\s*[一二三四五六七八九十百零\d]+\s*[章部篇])[\s.:：—–-]*/i;
+const headingKey = (text: string) => plainHeadingText(text).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+
+/** The heading that spells out a chapter's name at its start, or two where "CHAPTER 9" stands on its own line. */
+export function chapterHeadings(
+  blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text'>>,
+  chapter: Pick<DocumentChapter, 'title' | 'startBlock' | 'endBlock'>,
+): number[] {
+  const headings: Array<{ index: number; key: string }> = [];
+  for (let index = chapter.startBlock; index < Math.min(blocks.length, chapter.endBlock, chapter.startBlock + 6); index++) {
+    if (blocks[index]!.type === 'heading') headings.push({ index, key: headingKey(blocks[index]!.text) });
+  }
+  const full = headingKey(chapter.title), bare = headingKey(chapter.title.replace(CHAPTER_LABEL, ''));
+  const whole = headings.find(({ key }) => key && key === full);
+  if (whole) return [whole.index];
+  const split = headings.findIndex(({ key }, at) => key && key + (headings[at + 1]?.key ?? '') === full);
+  if (split >= 0) return [headings[split]!.index, headings[split + 1]!.index];
+  const unlabelled = headings.find(({ key }) => key && key === bare);
+  return unlabelled ? [unlabelled.index] : [];
+}
+
+/**
+ * Computes translated and total translatable block counts for each chapter in one pass. A chapter
+ * that is translated to the end also gets its name in the target language, taken from its heading.
+ */
 export function chapterProgress(
   blocks: ReadonlyArray<Pick<DocumentBlock, 'id' | 'type' | 'text' | 'level' | 'page'>>,
   chapters: ReadonlyArray<DocumentChapter>,
@@ -814,7 +860,9 @@ export function chapterProgress(
       total++;
       if (Object.prototype.hasOwnProperty.call(units, block.id)) translated++;
     }
-    progress[chapter.id] = { translated, total };
+    const names = total > 0 && translated >= total ? chapterHeadings(blocks, chapter).map(index => units[blocks[index]!.id]) : [];
+    const title = names.length && names.every(name => name?.trim()) ? plainHeadingText(names.join(' ')) : undefined;
+    progress[chapter.id] = { translated, total, ...(title ? { title } : {}) };
   }
   return progress;
 }

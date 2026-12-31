@@ -577,6 +577,7 @@ test('source mode exports original-only files before translation, navigation pre
 
   await page.getByRole('button', { name: 'Translate document', exact: true }).click();
   await expect(page.locator('.translation-progress')).toBeVisible();
+  await expect(page.locator('.translation-progress')).toHaveText('');
   // A single 503 poll blip retries without failing or cancelling.
   await expect.poll(() => pollCalls).toBeGreaterThanOrEqual(2);
   expect(cancelCalls).toBe(0);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, bookGlossarySample, chapterProgress, chaptersFromOutline, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatKeywordsText, formatTable, frontMatterRoles, glossarySample, inferChapters, isBlockTranslatable, isTranslatable, outlineChaptersByPage, parseTable, plainHeadingText, protect, repairLatex, restore, splitInlineAbstract, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
+import { assembleTranslation, blockContexts, bookGlossarySample, chapterHeadings, chapterProgress, chaptersFromOutline, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatKeywordsText, formatTable, frontMatterRoles, glossarySample, inferChapters, isBlockTranslatable, isByline, isTranslatable, outlineChaptersByPage, parseTable, plainHeadingText, protect, repairLatex, restore, splitInlineAbstract, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -185,7 +185,7 @@ test('chaptersFromOutline maps textbook parts and chapters onto page-indexed blo
   ]);
   assert.deepEqual(chapterProgress(blocks, chapters, { b0: '统计学习', b2: '第 1 章', b3: '定义 1.1' }), {
     'ch-1': { translated: 1, total: 2 },
-    'ch-2': { translated: 2, total: 2 },
+    'ch-2': { translated: 2, total: 2, title: '第 1 章' },
     'ch-3': { translated: 0, total: 2 },
   });
 });
@@ -471,4 +471,47 @@ test('documentOutline groups flat parser headings into major chapters and collap
     { id: 'n2', depth: 0 },
     { id: 'n3', depth: 0 },
   ]);
+});
+
+test('bylines name people, stay in the original and stay out of the outline', () => {
+  const paragraph = (text: string) => ({ type: 'paragraph' as const, text });
+  for (const text of ['Written by Tom Manshreck and Caitlin Sadowski', '**Edited by Lisa Carey**', 'By Hyrum Wright', 'by Titus Winters , Tom Manshreck , and Hyrum Wright',
+    'Written and edited by Ludwig van Beethoven & Ana María López', 'By J. K. Rowling', 'Written by Alexander Neubeck and Ben St. John.', 'WRITTEN BY TIM O’REILLY']) {
+    assert.equal(isByline(paragraph(text)), true, text);
+    assert.equal(isBlockTranslatable(paragraph(text)), false, text);
+  }
+  for (const text of ['By Business Segment', 'By Geographic Region', 'By Popular Demand', 'By default', 'By Design', 'By comparison, testing helps.', 'Written by the platform team', 'By Adam Smith. Published in 1776', 'Edited by hand']) {
+    assert.equal(isByline(paragraph(text)), false, text);
+    assert.equal(isBlockTranslatable(paragraph(text)), true, text);
+  }
+  assert.equal(isByline({ type: 'code', text: 'By Hyrum Wright' }), false);
+  const heading = (id: string, text: string) => ({ id, type: 'heading' as const, text, level: 2 });
+  const outline = documentOutline([
+    heading('a', 'Ownership'), heading('b', 'By Hyrum Wright'), heading('c', '[3](https://example.com/ch09.html#ch01fn105-marker) [https://example.com/status/1](https://example.com/status/1)'),
+    heading('d', '12 https://example.com/search/'), heading('e', '[12](https://example.com/ch16.html#ch01fn160-marker) See [Chapter 14](#ch14)'), heading('f', 'Code Review Benefits'),
+  ]);
+  assert.deepEqual(outline.map(node => node.text), ['Ownership', 'Code Review Benefits']);
+});
+
+test('a chapter takes its translated name from its heading once all of it is translated', () => {
+  const block = (id: string, type: DocumentBlock['type'], text: string): DocumentBlock => ({ id, type, text, ...(type === 'heading' ? { level: 1 } : {}) });
+  const blocks = [
+    block('h1', 'heading', '**Chapter 1.** Code Review'), block('a1', 'paragraph', 'Written by Ada Lovelace'), block('p1', 'paragraph', 'Reviews catch mistakes.'),
+    block('n2', 'heading', 'CHAPTER 2'), block('h2', 'heading', 'Testing'), block('p2', 'paragraph', 'Tests catch more.'),
+    block('h3', 'heading', 'Builds'), block('p3', 'paragraph', 'Builds are quick.'),
+    block('p4', 'paragraph', 'No heading here.'),
+  ];
+  const chapters = [
+    { id: 'ch-1', title: 'Chapter 1. Code Review', startBlock: 0, endBlock: 3 }, { id: 'ch-2', title: 'Chapter 2: Testing', startBlock: 3, endBlock: 6 },
+    { id: 'ch-3', title: 'Chapter 3 – Builds', startBlock: 6, endBlock: 8 }, { id: 'ch-4', title: 'Afterword', startBlock: 8, endBlock: 9 },
+  ];
+  assert.deepEqual(chapters.map(chapter => chapterHeadings(blocks, chapter)), [[0], [3, 4], [6], []]);
+  const units = { h1: '第 1 章 代码审查', p1: '审查能发现错误。', n2: '第 2 章', h2: '测试', p2: '测试能发现更多。', h3: '构建', p4: '这里没有标题。' };
+  assert.deepEqual(chapterProgress(blocks, chapters, units), {
+    'ch-1': { translated: 2, total: 2, title: '第 1 章 代码审查' },
+    'ch-2': { translated: 3, total: 3, title: '第 2 章 测试' },
+    // Half done: it keeps its own name.
+    'ch-3': { translated: 1, total: 2 },
+    'ch-4': { translated: 1, total: 1 },
+  });
 });

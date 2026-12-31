@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  AlertCircle, ArrowDownToLine, BookOpen, ChevronLeft, ChevronRight, Columns2, List, LoaderCircle, Maximize, Minimize,
+  AlertCircle, ArrowDownToLine, ChevronLeft, ChevronRight, Columns2, LoaderCircle, Maximize, Minimize,
   Menu as MenuIcon, PanelLeft, Plus, Printer, RefreshCw, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import {
-  type ChapterProgress, type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
+  type ChapterProgress, type DocumentChapter, type DocumentResponse, type DocumentSummary, type Health, type ReadingDocument,
   type TranslationJob, MAX_UPLOAD_BYTES, isAborted, jsonOptions, readRecentIds,
   request, wait, writeRecentIds,
 } from './api';
-import { BookToc } from './book-toc';
 import { BrandMark } from './brand-mark';
 import { I18nProvider, LocalizedError, type UiMessage, showMessage, uiError, useI18n } from './i18n';
 import { readReaderLink } from './reader-links';
@@ -20,7 +19,7 @@ import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { chapterProgress, documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, isBookDocument, plainHeadingText, splitInlineAbstract, translatableBlocks, type FrontMatterRole, type OutlineNode } from '@oit/core/document';
+import { chapterHeadings, chapterProgress, documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, isBookDocument, plainHeadingText, splitInlineAbstract, translatableBlocks, type FrontMatterRole, type OutlineNode } from '@oit/core/document';
 
 interface DesktopReaderBridge {
   exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
@@ -29,7 +28,15 @@ const desktopReader = (): DesktopReaderBridge | undefined => (window as unknown 
 
 const languageName = (value: string) => LANGUAGES.find(([code]) => code === value)?.[1] ?? value;
 const isRunning = (job: TranslationJob | null) => !!job && ['queued', 'running'].includes(job.status);
-const isBookSummary = (item: DocumentSummary) => item.kind === 'book' || item.format.toLowerCase() === 'epub' || (item.chapterCount ?? 0) >= 2;
+const CHAPTER_OUTLINE_PREFIX = 'chapter:';
+const ADMONITION_HEADING_RE = /^(?:note|tip|warning|caution|important|sidebar|notice|注|提示|注意|警告)[\s.:：!！]*$/i;
+/** Drops callout-box noise headings ("NOTE", "TIP", …) and the given ones, while keeping their nested children. */
+function filterOutlineNoise(nodes: readonly OutlineNode[], dropped: ReadonlySet<string>): OutlineNode[] {
+  return nodes.flatMap((node) => {
+    const children = filterOutlineNoise(node.children, dropped);
+    return dropped.has(node.id) || ADMONITION_HEADING_RE.test(node.text.trim()) ? children : [{ ...node, children }];
+  });
+}
 /** `totalBlocks` is the size of the whole book when only one chapter is open. */
 const summarize = ({ id, name, format, kind, pageCount, chapters, blocks, createdAt }: ReadingDocument, totalBlocks = blocks.length): DocumentSummary => ({
   id, name, format, ...(kind ? { kind } : {}), pageCount, ...(chapters?.length ? { chapterCount: chapters.length } : {}), blockCount: totalBlocks, createdAt,
@@ -52,6 +59,7 @@ function withKnownBlocks(current: ReadingDocument, next: ReadingDocument): Readi
   return { ...next, blocks: next.blocks.map(block => { const old = previous.get(block.id); return old && JSON.stringify(old) === JSON.stringify(block) ? old : block; }) };
 }
 const NO_ROLES: ReadonlyMap<number, FrontMatterRole> = new Map();
+const NO_CHAPTERS: DocumentChapter[] = [];
 const SIDEBAR_KEY = 'oit.sidebar-collapsed.v1';
 const SIDEBAR_WIDTH_KEY = 'oit.sidebar-width.v1';
 const LIBRARY_ORDER_KEY = 'oit.library-order.v1';
@@ -67,7 +75,6 @@ interface PendingUpload {
   file: File;
   name: string;
   format: string;
-  asBook: boolean;
 }
 
 const hasDraggedFiles = (dataTransfer: DataTransfer | null) =>
@@ -166,7 +173,6 @@ function ReaderApp() {
   const [activeChapterId, setActiveChapterId] = useState('');
   const [chapterStats, setChapterStats] = useState<Record<string, ChapterProgress>>({});
   const [chapterLoading, setChapterLoading] = useState<'load' | 'parse' | null>(null);
-  const [tocOpen, setTocOpen] = useState(false);
   const [target, setTarget] = useState(initialLink.targetLanguage);
   const [mode, setMode] = useState<Mode>('bilingual');
   const [busy, setBusy] = useState<'upload' | 'load' | null>(null);
@@ -192,7 +198,7 @@ function ReaderApp() {
     width: number;
   } | null>(null);
   const suppressLibraryClick = useRef(false);
-  const [sidebarTab, setSidebarTab] = useState<'library' | 'books' | 'outline'>('library');
+  const [sidebarTab, setSidebarTab] = useState<'library' | 'outline'>('library');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -203,6 +209,7 @@ function ReaderApp() {
   const searchBox = useRef<HTMLDivElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
   const libraryList = useRef<HTMLUListElement>(null);
+  const outlineNav = useRef<HTMLElement>(null);
   const jumpCleanup = useRef<(() => void) | null>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
@@ -288,7 +295,7 @@ function ReaderApp() {
     }
   }, []);
 
-  /** Opens a loaded document; a book opens on one chapter with its chapter list beside it. */
+  /** Opens a loaded document; a multi-chapter book opens directly to Contents in the sidebar. */
   const showDocument = useCallback((response: DocumentResponse, language: string) => {
     let { document: next } = response;
     const chapters = next.chapters ?? [];
@@ -297,15 +304,23 @@ function ReaderApp() {
     setChapterStats(response.chapterProgress ?? (chapters.length ? chapterProgress(next.blocks, chapters, units) : {}));
     // An import is answered with the whole book.
     if (chapter && !response.chapterId) next = { ...next, blocks: next.blocks.slice(chapter.startBlock, chapter.endBlock) };
+    const previous = openDocumentRef.current;
+    const openedMultiChapter = !!chapter && (previous?.id !== next.id || (previous.chapters?.length ?? 0) < 2);
     setDocument(next);
     setUnits(units);
     setActiveChapterId(chapter?.id ?? '');
-    if (openDocumentRef.current?.id !== next.id) setTocOpen(!!chapter && window.innerWidth > 1100);
-    setSidebarTab(tab => tab === 'outline' ? tab : isBookDocument(next) ? 'books' : 'library');
+    if (openedMultiChapter) {
+      setSidebarTab('outline');
+      setSearchOpen(false);
+      setSearchQuery('');
+      setSearchResults(null);
+      setSearchActiveId(null);
+      setSearchMounted(false);
+    }
   }, []);
 
   const closeDocument = useCallback(() => {
-    setDocument(null); setUnits({}); setActiveChapterId(''); setChapterStats({}); setTocOpen(false);
+    setDocument(null); setUnits({}); setActiveChapterId(''); setChapterStats({});
   }, []);
 
   const monitorJob = useCallback(async (jobId: string, documentId: string, targetLanguage: string, generation: number, signal: AbortSignal) => {
@@ -537,7 +552,7 @@ function ReaderApp() {
     const previous = activeChapterId;
     activeChapterRef.current = chapterId;
     setActiveChapterId(chapterId); setError('');
-    if (window.matchMedia(NARROW).matches) setTocOpen(false);
+    if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
     (fullscreen && readerCard.current ? readerCard.current : window).scrollTo({ top: 0 });
     // One nobody opened yet is read by the effect below.
     if (document.chapters?.find(chapter => chapter.id === chapterId)?.parsed === false) return;
@@ -569,11 +584,9 @@ function ReaderApp() {
     }
   }
 
-  const uploadHeaders = (name: string, asBook: boolean) => ({
-    'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name), ...(asBook ? { 'X-Document-Kind': 'book' } : {}),
+  const uploadHeaders = (name: string) => ({
+    'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name),
   });
-  /** What is added under Books is read as a book, and so is any EPUB. */
-  const readAsBook = (name: string) => sidebarTab === 'books' || /\.epub$/i.test(name);
 
   async function upload(file?: File) {
     if (!file) return;
@@ -584,7 +597,7 @@ function ReaderApp() {
     setBusy('upload'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
     try {
       const response = await request<DocumentResponse>('/api/documents', {
-        method: 'POST', headers: uploadHeaders(file.name, readAsBook(file.name)),
+        method: 'POST', headers: uploadHeaders(file.name),
         body: file, signal,
       });
       if (generation !== epoch.current) return;
@@ -607,13 +620,13 @@ function ReaderApp() {
         try {
           const response = await request<DocumentResponse>('/api/documents', {
             method: 'POST',
-            headers: uploadHeaders(entry.file.name, entry.asBook),
+            headers: uploadHeaders(entry.file.name),
             body: entry.file,
           });
           remember(response.document);
           if (!openDocumentRef.current) {
-            openDocumentRef.current = response.document;
             showDocument(response, target);
+            openDocumentRef.current = response.document;
             setJob(null);
             setOriginal(false);
             setOriginalClosing(false);
@@ -649,12 +662,11 @@ function ReaderApp() {
         file,
         name: file.name,
         format: fileFormatLabel(file.name),
-        asBook: readAsBook(file.name),
       });
     });
     setError(rejected);
     if (!valid.length) return;
-    setSidebarTab(valid.every(item => item.asBook) ? 'books' : 'library');
+    setSidebarTab('library');
     closeSearch();
     uploadQueue.current.push(...valid);
     setPendingUploads((previous) => [...previous, ...valid]);
@@ -812,7 +824,7 @@ function ReaderApp() {
   }
 
   const book = !!document && isBookDocument(document);
-  const chapters = document?.chapters ?? [];
+  const chapters = document?.chapters ?? NO_CHAPTERS;
   const multiChapter = chapters.length >= 2;
   const chapterIndex = multiChapter ? chapters.findIndex(chapter => chapter.id === activeChapterId) : -1;
   const chapter = chapters[chapterIndex];
@@ -828,12 +840,14 @@ function ReaderApp() {
   // Only a document's own opening has a title page; a later chapter that starts with an abstract does not.
   const opensDocument = !chapter || chapter.startBlock === 0;
   const frontMatter = useMemo(() => document && opensDocument ? frontMatterRoles(document.blocks) : NO_ROLES, [document, opensDocument]);
+  // A chapter goes by its translated name once all of it is translated, which also tells it is done.
+  const chapterName = useCallback((item: DocumentChapter) => (mode !== 'source' && chapterStats[item.id]?.title) || item.title, [mode, chapterStats]);
   const outline = useMemo<OutlineEntry[]>(() => {
     if (!document) return [];
     const inlineAbstractIds = new Set(
       document.blocks.flatMap((block, index) => frontMatter.get(index) === 'abstract-body' ? [block.id] : []),
     );
-    const decorate = (nodes: readonly OutlineNode[]): OutlineEntry[] => nodes.map((node) => {
+    const decorate = (nodes: readonly OutlineNode[], depthOffset: number): OutlineEntry[] => nodes.map((node) => {
       const rawTranslated = typeof units[node.id] === 'string' && units[node.id]!.trim() ? units[node.id]! : undefined;
       const translated = rawTranslated
         ? inlineAbstractIds.has(node.id)
@@ -842,16 +856,42 @@ function ReaderApp() {
         : undefined;
       const label = mode === 'source' ? node.text : (translated || node.text);
       const title = mode === 'bilingual' && translated && translated !== node.text ? `${translated}\n${node.text}` : label;
-      return { id: node.id, label, title, depth: node.depth, children: decorate(node.children) };
+      const depth = Math.min(3, Math.max(0, node.depth + depthOffset));
+      return { id: node.id, label, title, depth, children: decorate(node.children, depthOffset) };
     });
-    return decorate(documentOutline(document.blocks, frontMatter));
-  }, [document, frontMatter, units, mode, target]);
+    const headings = documentOutline(document.blocks, frontMatter);
+    if (!multiChapter) return decorate(filterOutlineNoise(headings, new Set()), 0);
+    // The chapter's row already carries its name, so the heading that repeats it is left out.
+    const sections = chapter && !chapterLoading && !chapterUnread
+      ? filterOutlineNoise(headings, new Set(chapterHeadings(document.blocks, { title: chapter.title, startBlock: 0, endBlock: document.blocks.length }).map((index) => document.blocks[index]!.id)))
+      : [];
+    const minDepth = sections.length ? Math.min(...sections.map((node) => node.depth)) : 0;
+    const activeChildren = decorate(sections, 1 - minDepth);
+    return chapters.map((item) => {
+      const isActive = item.id === activeChapterId;
+      const indent = Math.min(2, Math.max(0, (item.level ?? 1) - 1));
+      return {
+        id: `${CHAPTER_OUTLINE_PREFIX}${item.id}`,
+        label: chapterName(item),
+        title: mode === 'bilingual' && chapterName(item) !== item.title ? `${chapterName(item)}\n${item.title}` : chapterName(item),
+        depth: 0,
+        ...(indent ? { indent } : {}),
+        ...(isActive ? { selected: true } : {}),
+        children: isActive ? activeChildren : [],
+      };
+    });
+  }, [document, frontMatter, units, mode, target, multiChapter, chapters, chapter, chapterName, activeChapterId, chapterLoading, chapterUnread]);
   const collapsibleOutlineIds = useMemo(() => collectCollapsibleIds(outline), [outline]);
   const allOutlineCollapsed = collapsibleOutlineIds.length > 0 && collapsibleOutlineIds.every((id) => collapsedSections.has(id));
 
   useEffect(() => {
-    if (!document) setSidebarTab(tab => tab === 'outline' ? 'library' : tab);
+    if (!document) setSidebarTab('library');
   }, [document]);
+
+  useEffect(() => {
+    if (sidebarTab !== 'outline' || !activeChapterId) return;
+    outlineNav.current?.querySelector<HTMLElement>('[data-outline-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [sidebarTab, activeChapterId]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
@@ -910,12 +950,11 @@ function ReaderApp() {
   useEffect(() => () => { jumpCleanup.current?.(); }, []);
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
-  // Each shelf lists its own kind; a search covers both.
   const visibleLibrary = useMemo(() => {
-    if (!trimmedQuery) return library.filter((item) => isBookSummary(item) === (sidebarTab === 'books'));
+    if (!trimmedQuery) return library;
     if (searchResults !== null) return searchResults;
     return library.filter((item) => item.name.toLowerCase().includes(trimmedQuery) || item.format.toLowerCase().includes(trimmedQuery));
-  }, [library, trimmedQuery, searchResults, sidebarTab]);
+  }, [library, trimmedQuery, searchResults]);
 
   const activeSearchIndex = useMemo(() => {
     if (!searchOpen || visibleLibrary.length === 0) return -1;
@@ -941,7 +980,7 @@ function ReaderApp() {
     }
   }
 
-  function changeSidebarTab(next: 'library' | 'books' | 'outline') {
+  function changeSidebarTab(next: 'library' | 'outline') {
     setSidebarTab(next);
     if (next === 'outline') {
       closeSearch();
@@ -960,6 +999,21 @@ function ReaderApp() {
 
   function toggleAllOutlineSections() {
     setCollapsedSections(allOutlineCollapsed ? new Set() : new Set(collapsibleOutlineIds));
+  }
+
+  function selectOutlineItem(id: string) {
+    if (id.startsWith(CHAPTER_OUTLINE_PREFIX)) {
+      const chapterId = id.slice(CHAPTER_OUTLINE_PREFIX.length);
+      if (chapterId === activeChapterId) {
+        if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        (fullscreen && readerCard.current ? readerCard.current : window).scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+        return;
+      }
+      void selectChapter(chapterId);
+      return;
+    }
+    jumpToHeading(id);
   }
 
   function jumpToHeading(id: string) {
@@ -1007,14 +1061,12 @@ function ReaderApp() {
 
   function moveLibraryItem(fromIndex: number, insertIndex: number) {
     if (insertIndex === fromIndex || insertIndex === fromIndex + 1) return;
-    // The list shows one shelf of the library, so places are told by the neighbouring entries.
-    const moved = visibleLibrary[fromIndex], before = visibleLibrary[insertIndex], last = visibleLibrary.at(-1);
-    if (!moved || !last) return;
     setLibrary((previous) => {
-      const next = previous.filter((item) => item.id !== moved.id);
-      if (next.length === previous.length) return previous;
-      const at = next.findIndex((item) => item.id === (before ?? last).id);
-      next.splice(at < 0 ? next.length : before ? at : at + 1, 0, moved);
+      if (fromIndex < 0 || fromIndex >= previous.length) return previous;
+      const next = [...previous];
+      const [moved] = next.splice(fromIndex, 1);
+      const targetIndex = fromIndex < insertIndex ? insertIndex - 1 : insertIndex;
+      next.splice(Math.max(0, Math.min(next.length, targetIndex)), 0, moved!);
       writeLibraryOrder(next.map((item) => item.id));
       return next;
     });
@@ -1133,7 +1185,6 @@ function ReaderApp() {
     : mode === 'source' ? document.blocks.length > 0 : totalCount === 0 ? document.blocks.length > 0 : translatedCount >= totalCount);
   const canTranslate = !!health?.provider.configured;
   const documentTitle = document ? document.metadata?.title || document.name : '';
-  const booksTab = sidebarTab === 'books';
   // The server's progress counts pages still being read, so it never runs ahead and falls back.
   const progress = Math.min(100, Math.round((job?.progress ?? (job?.total ? job.completed / job.total : 0)) * 100));
   const offline = !health && !healthLoading;
@@ -1151,7 +1202,7 @@ function ReaderApp() {
         type="file"
         multiple
         accept=".pdf,.epub,.txt,.md,.markdown,.html,.htm,.docx"
-        aria-label={t(booksTab ? 'importBook' : 'importDocument')}
+        aria-label={t('importDocument')}
         onChange={(event) => {
           const files = Array.from(event.target.files ?? []);
           event.target.value = '';
@@ -1184,14 +1235,23 @@ function ReaderApp() {
       >
         <div className="sidebar-head">
           <span className="brand" aria-hidden="true"><BrandMark size={28} /></span>
-          {/* Beside the brand, so the three tabs below have the whole width. */}
-          <div className="sidebar-heading-actions">
-            {sidebarTab !== 'outline' ? (
-              <>
-                <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
-                <button className="icon-button" aria-label={t(booksTab ? 'newBook' : 'newDocument')} title={t(booksTab ? 'newBook' : 'newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
-              </>
-            ) : collapsibleOutlineIds.length > 0 && (
+          <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
+        </div>
+        <div className="library-heading">
+          <Segmented
+            className="sidebar-segmented"
+            label={t('sidebarView')}
+            value={sidebarTab}
+            onChange={changeSidebarTab}
+            options={[['library', t('library')], ['outline', t('outline')]]}
+          />
+          {sidebarTab === 'library' ? (
+            <div className="sidebar-heading-actions">
+              <button ref={searchToggle} type="button" className={`icon-button ${searchOpen ? 'selected' : ''}`} aria-label={t('searchDocuments')} aria-expanded={searchOpen} title={t('searchDocuments')} onClick={toggleSearch}><Search size={16} /></button>
+              <button className="icon-button" aria-label={t('newDocument')} title={t('newDocument')} onClick={() => fileInput.current?.click()} disabled={busy === 'upload'}><Plus size={18} /></button>
+            </div>
+          ) : collapsibleOutlineIds.length > 0 && (
+            <div className="sidebar-heading-actions">
               <button
                 type="button"
                 className="icon-button outline-collapse-all"
@@ -1201,20 +1261,10 @@ function ReaderApp() {
               >
                 <OutlineFoldIcon expanded={!allOutlineCollapsed} />
               </button>
-            )}
-            <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
-          </div>
+            </div>
+          )}
         </div>
-        <div className="library-heading">
-          <Segmented
-            className="sidebar-segmented"
-            label={t('sidebarView')}
-            value={sidebarTab}
-            onChange={changeSidebarTab}
-            options={[['library', t('library')], ['books', t('books')], ['outline', t('outline')]]}
-          />
-        </div>
-        {sidebarTab !== 'outline' ? <div className="sidebar-pane sidebar-pane-library">
+        {sidebarTab === 'library' ? <div className="sidebar-pane sidebar-pane-library">
           <div className={`sidebar-search-slot${searchOpen ? ' is-open' : ''}`} aria-hidden={!searchOpen || undefined}>
             <div className="sidebar-search-slot-inner">
               {searchMounted && (
@@ -1271,7 +1321,7 @@ function ReaderApp() {
             </div>
           </div>
           <ul ref={libraryList} className="library-list">
-            {!trimmedQuery && pendingUploads.filter((item) => item.asBook === booksTab).map((item) => (
+            {!trimmedQuery && pendingUploads.map((item) => (
               <li key={item.id} className="library-item library-item-uploading" aria-busy="true">
                 <div className="library-open">
                   <strong>{item.name}</strong>
@@ -1308,7 +1358,7 @@ function ReaderApp() {
                     aria-current={isSelected ? 'true' : undefined}
                   >
                     <strong>{item.name}</strong>
-                    <small>{item.format.toUpperCase()}{(item.chapterCount ?? 0) >= 2 && ` · ${t('chaptersCount', { count: item.chapterCount! })}`}</small>
+                    <small>{item.format.toUpperCase()}</small>
                   </button>
                   <button className="icon-button library-delete" aria-label={t('deleteDocument', { name: item.name })} title={t('deleteDocument', { name: item.name })} onClick={() => void removeDocument(item)}><Trash2 size={15} /></button>
                 </li>
@@ -1316,7 +1366,7 @@ function ReaderApp() {
             })}
           </ul>
         </div> : (
-          <nav className="sidebar-pane sidebar-pane-outline outline-list" aria-label={t('outline')}>
+          <nav ref={outlineNav} className="sidebar-pane sidebar-pane-outline outline-list" aria-label={t('outline')}>
             {outline.length === 0 ? (
               <p className="sidebar-empty">{t('noHeadings')}</p>
             ) : (
@@ -1324,7 +1374,7 @@ function ReaderApp() {
                 nodes={outline}
                 collapsed={collapsedSections}
                 onToggle={toggleOutlineSection}
-                onSelect={jumpToHeading}
+                onSelect={selectOutlineItem}
               />
             )}
           </nav>
@@ -1357,7 +1407,7 @@ function ReaderApp() {
           <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><MenuIcon size={20} /></button>
           {collapsed && <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={20} /></button>}
           {/* The open document's name is the page heading; without one it is the document list. */}
-          <h1 title={document?.name}>{documentTitle || t(booksTab ? 'books' : 'documents')}</h1>
+          <h1 title={document?.name}>{documentTitle || t('documents')}</h1>
         </header>
 
         <div className="workspace-content">
@@ -1367,13 +1417,12 @@ function ReaderApp() {
 
           {!document && !busy ? (
             <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); importFiles(event.dataTransfer.files, { openSingle: true }); }}>
-              {booksTab ? <BookOpen size={28} strokeWidth={1.6} aria-hidden="true" /> : <Upload size={28} strokeWidth={1.6} aria-hidden="true" />}
-              <h2>{dragging ? t('dropHere') : t(booksTab ? 'dropBook' : 'dropDocument')}</h2>
-              {booksTab && <p className="dropzone-hint">{t('dropBookHint')}</p>}
-              <button className="button primary" onClick={() => fileInput.current?.click()}>{t(booksTab ? 'chooseBook' : 'chooseDocument')}</button>
+              <Upload size={28} strokeWidth={1.6} aria-hidden="true" />
+              <h2>{dragging ? t('dropHere') : t('dropDocument')}</h2>
+              <button className="button primary" onClick={() => fileInput.current?.click()}>{t('chooseDocument')}</button>
             </section>
           ) : busy ? (
-            <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{t(busy === 'upload' ? (booksTab ? 'preparingBook' : 'preparingDocument') : (booksTab ? 'openingBook' : 'openingDocument'))}</span></section>
+            <section className="loading-card" role="status"><LoaderCircle className="spin" size={28} /><span>{t(busy === 'upload' ? 'preparingDocument' : 'openingDocument')}</span></section>
           ) : document && (
             <section ref={readerCard} className="reader-card">
               <div className="translation-toolbar">
@@ -1381,7 +1430,6 @@ function ReaderApp() {
                 {fullscreen
                   ? <h2 className="fullscreen-title" title={document.name}>{documentTitle}</h2>
                   : <div className="language-group">
-                    {multiChapter && <button className={`icon-button ${tocOpen ? 'selected' : ''}`} aria-pressed={tocOpen} aria-label={t('chapters')} title={t('chapters')} onClick={() => setTocOpen(open => !open)}><List size={18} /></button>}
                     <Segmented label={t('readingMode')} value={mode} onChange={setMode} options={[['bilingual', t('bilingual')], ['translated', t('translation')], ['source', t('source')]]} />
                   </div>}
                 <div className="toolbar-actions">
@@ -1415,22 +1463,28 @@ function ReaderApp() {
                     ) : <button className="button primary" onClick={() => void translate(book ? { resume: true } : {})} disabled={!canTranslate || totalCount === 0}>{t(book ? (translatedCount > 0 ? 'continueBook' : 'translateBook') : translatedCount > 0 ? 'translateAgain' : 'translateDocument')}</button>}
                 </div>
               )}
-              {running && <div className="translation-progress" role="status" aria-label={t('translatingTo', { language: languageName(target) })}><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><span>{job?.total === 0 && unreadChapters ? t('parsingChapter') : `${job?.completed ?? 0} / ${job?.total ?? totalCount}`}</span></div>}
+              {running && (
+                <div
+                  className="translation-progress"
+                  role="progressbar"
+                  aria-label={t('translatingTo', { language: languageName(target) })}
+                  aria-valuenow={job?.total === 0 && unreadChapters ? undefined : progress}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div className="progress-track">
+                    <div
+                      className={job?.total === 0 && unreadChapters ? 'indeterminate' : undefined}
+                      style={job?.total === 0 && unreadChapters ? undefined : { width: `${progress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
               <div className={`reading-layout ${original && !originalClosing ? 'with-original' : ''}`}>
-                {tocOpen && multiChapter && <>
-                  <button className="toc-scrim" aria-label={t('closeChapters')} onClick={() => setTocOpen(false)} />
-                  <BookToc documentId={document.id} name={document.name} metadata={document.metadata} chapters={chapters} activeChapterId={activeChapterId} progress={chapterStats} parsing={document.parsing} onSelect={(id) => void selectChapter(id)} onClose={() => setTocOpen(false)} />
-                </>}
                 {original && <div className={`original-preview ${originalClosing ? 'closing' : ''}`}><iframe title={t('originalTitle', { name: document.name })} src={`/api/documents/${encodeURIComponent(document.id)}/source${chapter?.startPage ? `#page=${chapter.startPage}` : ''}`} /></div>}
                 <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{documentTitle}</h1><p>{languageName(target)}</p></div>
-                  {chapter && (
-                    <div className="chapter-banner">
-                      <span className="chapter-banner-title">{chapter.title}</span>
-                      {chapter.startPage !== undefined && <span className="chapter-banner-pages">{t('pageShort', { page: chapter.endPage && chapter.endPage > chapter.startPage ? `${chapter.startPage}–${chapter.endPage}` : chapter.startPage })}</span>}
-                    </div>
-                  )}
-                  {chapterLoading || chapterUnread ? (!error || chapterLoading) && <div className="loading-card" role="status"><LoaderCircle className="spin" size={24} /><span>{t(chapterLoading === 'load' ? 'openingBook' : 'parsingChapter')}</span></div>
+                  {chapterLoading || chapterUnread ? (!error || chapterLoading) && <div className="loading-card" role="status" aria-label={t(chapterLoading === 'load' ? 'openingDocument' : 'parsingChapter')}><LoaderCircle className="spin" size={24} /></div>
                   : document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} frontMatter={frontMatter.get(index)} onZoom={openLightbox} />)}
                   {document.parsing && (
                     <div className="parsing-indicator" role="status" aria-label={t('preparingDocument')}>
@@ -1440,13 +1494,13 @@ function ReaderApp() {
                   {(previousChapter || nextChapter) && !chapterLoading && (
                     <nav className="chapter-nav" aria-label={t('chapters')}>
                       {previousChapter ? (
-                        <button type="button" className="chapter-nav-button prev" onClick={() => void selectChapter(previousChapter.id)}>
-                          <ChevronLeft size={18} /><span><small>{t('previousChapter')}</small><strong>{previousChapter.title}</strong></span>
+                        <button type="button" className="chapter-nav-button prev" aria-label={`${t('previousChapter')}: ${chapterName(previousChapter)}`} onClick={() => void selectChapter(previousChapter.id)}>
+                          <ChevronLeft size={18} /><strong>{chapterName(previousChapter)}</strong>
                         </button>
                       ) : <span />}
                       {nextChapter && (
-                        <button type="button" className="chapter-nav-button next" onClick={() => void selectChapter(nextChapter.id)}>
-                          <span><small>{t('nextChapter')}</small><strong>{nextChapter.title}</strong></span><ChevronRight size={18} />
+                        <button type="button" className="chapter-nav-button next" aria-label={`${t('nextChapter')}: ${chapterName(nextChapter)}`} onClick={() => void selectChapter(nextChapter.id)}>
+                          <strong>{chapterName(nextChapter)}</strong><ChevronRight size={18} />
                         </button>
                       )}
                     </nav>

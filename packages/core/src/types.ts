@@ -56,6 +56,8 @@ export interface DocumentChapter {
 export interface ChapterProgress {
   translated: number;
   total: number;
+  /** The chapter's name in the target language, once the whole chapter is translated. */
+  title?: string;
 }
 export interface DocumentBlock {
   id: string;

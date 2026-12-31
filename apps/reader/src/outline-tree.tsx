@@ -6,6 +6,8 @@ export interface OutlineEntry {
   label: string;
   title: string;
   depth: number;
+  indent?: number;
+  selected?: boolean;
   children: OutlineEntry[];
 }
 
@@ -41,13 +43,14 @@ export function OutlineTree({
       const hasChildren = node.children.length > 0;
       const isCollapsed = hasChildren && collapsed.has(node.id);
       const childHidden = hiddenByAncestor || isCollapsed;
+      const indentClass = node.indent ? ` outline-indent-${Math.min(2, node.indent)}` : '';
 
       return (
         <li
           key={node.id}
-          className={`outline-branch outline-depth-${node.depth}${node.depth === 0 ? ' outline-chapter' : ''}${hasChildren ? ' has-children' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
+          className={`outline-branch outline-depth-${node.depth}${node.depth === 0 ? ' outline-chapter' : ''}${indentClass}${hasChildren ? ' has-children' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
         >
-          <div className="outline-row">
+          <div className={`outline-row${node.selected ? ' selected' : ''}`} data-outline-selected={node.selected ? 'true' : undefined}>
             {hasChildren ? (
               <button
                 type="button"
@@ -68,6 +71,7 @@ export function OutlineTree({
               type="button"
               className="outline-item"
               tabIndex={hiddenByAncestor ? -1 : undefined}
+              aria-current={node.selected ? 'location' : undefined}
               title={node.title}
               onClick={() => onSelect(node.id)}
             >
