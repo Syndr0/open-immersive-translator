@@ -122,8 +122,8 @@ test('concurrency permits are released after errors and cancellation does not co
   assert.match((await broker.translate({ segments: [{ id: 'last', text: 'late' }], targetLanguage: 'fr' }, controller.signal)).errors[0]!.message, /cancelled/);
 });
 
-test('a provider runs as many requests at once as it declares, up to 16', async () => {
-  for (const [declared, expected] of [[12, 12], [99, 16]] as const) {
+test('a provider runs as many requests at once as it declares, up to 32', async () => {
+  for (const [declared, expected] of [[12, 12], [99, 32]] as const) {
     let running = 0, peak = 0;
     const provider: Provider = { kind: 'fixture', model: 'v1', configured: true, concurrency: declared, batch: { maxSegments: 1, maxCharacters: 100 },
       async translate(segments) { running++; peak = Math.max(peak, running); await new Promise(resolve => setTimeout(resolve, 5)); running--; return segments; } };

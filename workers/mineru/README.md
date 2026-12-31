@@ -51,6 +51,7 @@ Formula recognition itself (MinerU's formula model, its batching and image crops
 | `MINERU_URL` | | Use an already running MinerU service on this computer instead (loopback only) |
 | `MINERU_FIRST_PAGES` | `2` | Pages in the first part, shown first |
 | `MINERU_CHUNK_PAGES` | `8` | Pages in each later part |
+| `MINERU_RETRY_MS` | `5000` | First of three growing waits before a chapter read ahead for a book translation, which MinerU failed to read, is taken from its text layer |
 | `MINERU_PARSE_CONCURRENCY` | `2` | Concurrent later chunks submitted to MinerU |
 | `MINERU_CONCURRENCY` | `2` | Worker concurrency passed to a managed `mineru-kit api-server` |
 | `MINERU_PYTHON` | `python` beside `MINERU_COMMAND` | MinerU's Python, used to classify each PDF once |

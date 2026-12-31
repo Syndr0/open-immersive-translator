@@ -476,7 +476,7 @@ test('documentOutline groups flat parser headings into major chapters and collap
 test('bylines name people, stay in the original and stay out of the outline', () => {
   const paragraph = (text: string) => ({ type: 'paragraph' as const, text });
   for (const text of ['Written by Tom Manshreck and Caitlin Sadowski', '**Edited by Lisa Carey**', 'By Hyrum Wright', 'by Titus Winters , Tom Manshreck , and Hyrum Wright',
-    'Written and edited by Ludwig van Beethoven & Ana María López', 'By J. K. Rowling', 'Written by Alexander Neubeck and Ben St. John.', 'WRITTEN BY TIM O’REILLY']) {
+    'Written and edited by Ludwig van Beethoven & Ana María López', 'By J. K. Rowling', 'Written by Alexander Neubeck and Ben St. John.', 'WRITTEN BY TIM O’REILLY', 'Curated by Titus Winters, Tom Manshreck & Hyrum Wright']) {
     assert.equal(isByline(paragraph(text)), true, text);
     assert.equal(isBlockTranslatable(paragraph(text)), false, text);
   }

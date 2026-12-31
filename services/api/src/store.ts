@@ -208,6 +208,12 @@ export class Store implements TranslationCache {
     return { document: JSON.parse(row.body) as SourceDocument, translations, ...(row.latest_language ? { latestLanguage: row.latest_language } : {}) };
   }
 
+  /** A document without its translations, for work that only follows its blocks. */
+  async document(id: string): Promise<SourceDocument | undefined> {
+    const row = ID.test(id) ? this.statements.document.get(id) as { body: string } | undefined : undefined;
+    return row && JSON.parse(row.body) as SourceDocument;
+  }
+
   async list(query?: string): Promise<DocumentSummary[]> {
     const trimmed = query?.trim().slice(0, 200);
     const rows = trimmed

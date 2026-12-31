@@ -15,7 +15,7 @@ export type FrontMatterRole = 'title' | 'authors' | 'abstract' | 'abstract-body'
 export const isBlockTranslatable = (block: Pick<DocumentBlock, 'type' | 'text'>, role?: FrontMatterRole) =>
   isTranslatable(block) && role !== 'authors' && role !== 'ignored' && !isByline(block);
 
-const CREDIT = '(?:written|authored|edited|translated|illustrated|reviewed|compiled|contributed)';
+const CREDIT = '(?:written|authored|edited|translated|illustrated|reviewed|compiled|curated|contributed)';
 const BYLINE_START = new RegExp(`^[\\s*_[]*(?:${CREDIT}|by)\\b`, 'i');
 const BYLINE_LEAD = new RegExp(`^(${CREDIT}(?:\\s*(?:,|and|&)\\s*${CREDIT})*\\s+)?by:?\\s+`, 'i');
 const NAME_WORD = "(?:(?:\\p{Lu}\\.)+|(?:St|Dr|Jr|Sr|Prof|Mr|Ms|Mrs)\\.|\\p{Lu}[\\p{L}\\p{M}'’-]*)";

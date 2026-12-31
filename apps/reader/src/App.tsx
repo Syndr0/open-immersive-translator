@@ -142,6 +142,9 @@ function initialReaderLink() {
 const readCollapsed = () => { try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; } };
 /** Up to this width the sidebar is a drawer opened from the top bar rather than a column. */
 const NARROW = '(max-width: 1000px)';
+/** The width of the text at its widest, and the space to keep between it and a sidebar beside it. */
+const TEXT_WIDTH = 784;
+const TEXT_GAP = 16;
 
 /** Outward/inward vertical arrow pair for expanding or collapsing all outline sections. */
 function OutlineFoldIcon({ expanded }: { expanded: boolean }) {
@@ -185,6 +188,7 @@ function ReaderApp() {
   const [original, setOriginal] = useState(false);
   // The side-by-side original shrinks away before it unmounts.
   const [originalClosing, setOriginalClosing] = useState(false);
+  // Whether the drawer is open: on a narrow window, and at any width in full screen.
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
@@ -214,9 +218,11 @@ function ReaderApp() {
   const collapseButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const sidebarToggled = useRef(false);
+  const [marginFitsSidebar, setMarginFitsSidebar] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const errorBar = useRef<HTMLDivElement>(null);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const openLightbox = useCallback((image: LightboxImage) => setLightbox(image), []);
   const closeLightbox = useCallback(() => setLightbox(null), []);
@@ -470,17 +476,49 @@ function ReaderApp() {
     let was = false;
     const update = () => {
       const card = readerCard.current;
-      const now = !!card && globalThis.document.fullscreenElement === card;
+      const now = globalThis.document.fullscreenElement === globalThis.document.documentElement;
       // Leaving full screen is instant in the browser; the document settles back in with a short fade.
       if (was && !now && card && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) card.animate([{ opacity: .4 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
       was = now;
       setFullscreen(now);
+      // Full screen starts with the sidebar closed; the window's own state is `collapsed`, which it never touches.
+      setMobileSidebar(false);
     };
     globalThis.document.addEventListener('fullscreenchange', update);
     return () => globalThis.document.removeEventListener('fullscreenchange', update);
   }, []);
+  // An error stays above the toolbar in full screen, and may run over several lines.
+  useEffect(() => {
+    const bar = fullscreen && error ? errorBar.current : null;
+    if (!bar) return;
+    const root = globalThis.document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty('--error-height', `${bar.offsetHeight}px`));
+    observer.observe(bar);
+    return () => { observer.disconnect(); root.style.removeProperty('--error-height'); };
+  }, [fullscreen, error]);
+  // Full screen without a document would be an empty screen with no button to leave it.
+  useEffect(() => {
+    if (fullscreen && !document && !busy) void globalThis.document.exitFullscreen().catch(() => {});
+  }, [fullscreen, document, busy]);
+  useEffect(() => {
+    const media = window.matchMedia(`(min-width: ${TEXT_WIDTH + 2 * (sidebarWidth + TEXT_GAP)}px)`);
+    const update = () => setMarginFitsSidebar(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [sidebarWidth]);
+  // In full screen the sidebar slides over the page, so the text never moves. A wide screen has room for it in
+  // the margin; anywhere else it covers the text and behaves as on a narrow window.
+  const sidebarInMargin = fullscreen && marginFitsSidebar && !original;
+  const sidebarCollapsed = fullscreen ? !mobileSidebar : collapsed;
   // The collapsed sidebar is remembered; focus moves to the button that undoes it.
   function setSidebarCollapsed(next: boolean) {
+    if (fullscreen) {
+      // After a mouse click focus stays with the page, where Space goes on scrolling it.
+      sidebarToggled.current = !!globalThis.document.querySelector(':focus-visible');
+      setMobileSidebar(!next);
+      return;
+    }
     sidebarToggled.current = true;
     setCollapsed(next);
     try { localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0'); } catch { /* Still applies until the page reloads. */ }
@@ -488,11 +526,34 @@ function ReaderApp() {
   useEffect(() => {
     if (!sidebarToggled.current) return;
     sidebarToggled.current = false;
-    (collapsed ? expandButton : collapseButton).current?.focus();
-  }, [collapsed]);
+    (sidebarCollapsed ? expandButton : collapseButton).current?.focus({ preventScroll: true });
+  }, [sidebarCollapsed]);
+  function closeDrawer() {
+    if (fullscreen && mobileSidebar) setSidebarCollapsed(true);
+    else setMobileSidebar(false);
+  }
+  /** Once something is picked in it, a drawer that covers the text gets out of the way. */
+  function closeCoveringDrawer() {
+    if (!sidebarInMargin) closeDrawer();
+  }
+  // Escape belongs to the browser in full screen, so the keyboard has a shortcut to open and close the sidebar.
+  useEffect(() => {
+    if (!fullscreen || settingsOpen || lightbox) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'b') return;
+      event.preventDefault();
+      if (event.repeat) return;
+      sidebarToggled.current = true;
+      setMobileSidebar(open => !open);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullscreen, settingsOpen, lightbox]);
 
   function toggleOriginal() {
     if (original && !originalClosing) { setOriginalClosing(true); return; }
+    // The PDF takes the margin the sidebar was in.
+    if (fullscreen) closeDrawer();
     setOriginal(true); setOriginalClosing(false);
   }
   useEffect(() => {
@@ -504,7 +565,9 @@ function ReaderApp() {
   async function toggleFullscreen() {
     try {
       if (globalThis.document.fullscreenElement) await globalThis.document.exitFullscreen();
-      else await readerCard.current?.requestFullscreen();
+      // The whole page rather than the card: only what is inside the full-screen element is drawn, and the
+      // sidebar, its menus and the settings are outside the card.
+      else await globalThis.document.documentElement.requestFullscreen();
     } catch { /* A browser may refuse full screen; the reader simply stays as it is. */ }
   }
 
@@ -529,7 +592,7 @@ function ReaderApp() {
     const { generation, signal } = beginAction();
     activeJob.current = null;
     closeSearch();
-    setBusy('load'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
+    setBusy('load'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); closeCoveringDrawer();
     try {
       const chapters = library.find(item => item.id === id)?.chapterCount ?? 0;
       const response = await fetchDocumentView(id, chosenLanguage, signal, chapterId ?? (chapters >= 2 ? 'ch-1' : undefined));
@@ -552,8 +615,8 @@ function ReaderApp() {
     const previous = activeChapterId;
     activeChapterRef.current = chapterId;
     setActiveChapterId(chapterId); setError('');
-    if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
-    (fullscreen && readerCard.current ? readerCard.current : window).scrollTo({ top: 0 });
+    closeCoveringDrawer();
+    window.scrollTo({ top: 0 });
     // One nobody opened yet is read by the effect below.
     if (document.chapters?.find(chapter => chapter.id === chapterId)?.parsed === false) return;
     if (!(await loadChapter(document.id, chapterId, target, false)) && activeChapterRef.current === chapterId) setActiveChapterId(previous);
@@ -594,7 +657,7 @@ function ReaderApp() {
     if (file.size > MAX_UPLOAD_BYTES) { setError({ key: 'fileTooLarge' }); return; }
     const { generation, signal } = beginAction();
     activeJob.current = null;
-    setBusy('upload'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); setMobileSidebar(false);
+    setBusy('upload'); setError(''); setJob(null); setOriginal(false); setOriginalClosing(false); closeCoveringDrawer();
     try {
       const response = await request<DocumentResponse>('/api/documents', {
         method: 'POST', headers: uploadHeaders(file.name),
@@ -928,7 +991,7 @@ function ReaderApp() {
   useEffect(() => {
     if (!mobileSidebar || settingsOpen || lightbox) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMobileSidebar(false);
+      if (event.key === 'Escape') closeDrawer();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -1005,9 +1068,9 @@ function ReaderApp() {
     if (id.startsWith(CHAPTER_OUTLINE_PREFIX)) {
       const chapterId = id.slice(CHAPTER_OUTLINE_PREFIX.length);
       if (chapterId === activeChapterId) {
-        if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
+        closeCoveringDrawer();
         const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        (fullscreen && readerCard.current ? readerCard.current : window).scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+        window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
         return;
       }
       void selectChapter(chapterId);
@@ -1018,13 +1081,12 @@ function ReaderApp() {
 
   function jumpToHeading(id: string) {
     jumpCleanup.current?.();
-    if (window.matchMedia(NARROW).matches) setMobileSidebar(false);
+    closeCoveringDrawer();
     const find = () => globalThis.document.querySelector<HTMLElement>(`.paper [data-block-id="${CSS.escape(id)}"]`);
     const element = find();
     if (!element) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const scroller: Window | HTMLElement = fullscreen && readerCard.current ? readerCard.current : window;
-    const expectedTop = fullscreen ? 76 : 84;
+    const expectedTop = parseFloat(getComputedStyle(element).scrollMarginTop);
     element.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
 
     // Offscreen blocks use `content-visibility: auto`, so their real height is only measured
@@ -1035,7 +1097,7 @@ function ReaderApp() {
       if (!active) return;
       active = false;
       for (const timer of timers) window.clearTimeout(timer);
-      scroller.removeEventListener('scrollend', align);
+      window.removeEventListener('scrollend', align);
       window.removeEventListener('wheel', cancel);
       window.removeEventListener('touchstart', cancel);
       window.removeEventListener('keydown', cancel);
@@ -1050,7 +1112,7 @@ function ReaderApp() {
         targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
       }
     };
-    scroller.addEventListener('scrollend', align, { once: true });
+    window.addEventListener('scrollend', align, { once: true });
     window.addEventListener('wheel', cancel, { passive: true, once: true });
     window.addEventListener('touchstart', cancel, { passive: true, once: true });
     window.addEventListener('keydown', cancel, { once: true });
@@ -1168,9 +1230,16 @@ function ReaderApp() {
     window.addEventListener('pointercancel', onUp);
   }
 
+  /** A click on the page goes back to reading; one on a control, or that ends a text selection, does not. */
+  function closeDrawerFromPage(event: React.MouseEvent) {
+    if ((event.target as HTMLElement).closest('button, a, select, label, .lightbox-backdrop')) return;
+    if (globalThis.document.getSelection()?.isCollapsed === false) return;
+    closeDrawer();
+  }
+
   const hasDesktopPdf = Boolean(desktopReader());
 
-  const openSettings = () => { setSettingsOpen(true); setMobileSidebar(false); };
+  const openSettings = () => { setSettingsOpen(true); if (!sidebarInMargin) setMobileSidebar(false); };
   const translatedCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index)) && Object.hasOwn(units, block.id)).length ?? 0;
   const totalCount = document?.blocks.filter((block, index) => isBlockTranslatable(block, frontMatter.get(index))).length ?? 0;
   const running = isRunning(job);
@@ -1189,10 +1258,13 @@ function ReaderApp() {
   const progress = Math.min(100, Math.round((job?.progress ?? (job?.total ? job.completed / job.total : 0)) * 100));
   const offline = !health && !healthLoading;
   const demo = health?.provider.kind === 'demo';
+  const sidebarShortcut = fullscreen ? 'Meta+B Control+B' : undefined;
+  // In the top bar of the window, and in the document's toolbar in full screen.
+  const expandSidebar = <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} aria-expanded={false} aria-controls="sidebar" aria-keyshortcuts={sidebarShortcut} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={fullscreen ? 17 : 20} /></button>;
 
   return (
     <div
-      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}${libraryDrag ? ' library-dragging' : ''}`}
+      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${sidebarInMargin && mobileSidebar ? ' sidebar-in-margin' : ''}${resizingSidebar ? ' sidebar-resizing' : ''}${libraryDrag ? ' library-dragging' : ''}`}
       style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
     >
       <input
@@ -1209,8 +1281,9 @@ function ReaderApp() {
           importFiles(files, { openSingle: true });
         }}
       />
-      {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={() => setMobileSidebar(false)} />}
+      {mobileSidebar && <button className="sidebar-scrim" aria-label={t('closeLibrary')} onClick={closeDrawer} />}
       <aside
+        id="sidebar"
         className={`sidebar ${mobileSidebar ? 'is-open' : ''}${sidebarFileDrag ? ' file-dragging' : ''}`}
         onDragEnter={(event) => {
           if (!hasDraggedFiles(event.dataTransfer)) return;
@@ -1235,7 +1308,7 @@ function ReaderApp() {
       >
         <div className="sidebar-head">
           <span className="brand" aria-hidden="true"><BrandMark size={28} /></span>
-          <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} onClick={() => window.matchMedia(NARROW).matches ? setMobileSidebar(false) : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
+          <button ref={collapseButton} className="icon-button sidebar-toggle" aria-label={t('collapseSidebar')} title={t('collapseSidebar')} aria-expanded={true} aria-controls="sidebar" aria-keyshortcuts={sidebarShortcut} onClick={() => window.matchMedia(NARROW).matches ? closeDrawer() : setSidebarCollapsed(true)}><PanelLeft size={20} /></button>
         </div>
         <div className="library-heading">
           <Segmented
@@ -1402,10 +1475,10 @@ function ReaderApp() {
         />
       </aside>
 
-      <main className="main-workspace">
+      <main className="main-workspace" onClick={fullscreen && mobileSidebar ? closeDrawerFromPage : undefined}>
         <header className="topbar page-heading">
           <button className="icon-button mobile-menu" aria-label={t('openLibrary')} onClick={() => setMobileSidebar(true)}><MenuIcon size={20} /></button>
-          {collapsed && <button ref={expandButton} className="icon-button sidebar-expand" aria-label={t('expandSidebar')} title={t('expandSidebar')} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={20} /></button>}
+          {collapsed && !fullscreen && expandSidebar}
           {/* The open document's name is the page heading; without one it is the document list. */}
           <h1 title={document?.name}>{documentTitle || t('documents')}</h1>
         </header>
@@ -1413,7 +1486,7 @@ function ReaderApp() {
         <div className="workspace-content">
           {offline && <div className="message warning"><AlertCircle size={18} /><span>{t('serverOfflineTitle')}</span><button className="text-button" onClick={() => void refreshHealth()}><RefreshCw size={14} />{t('reconnect')}</button></div>}
           {demo && <div className="message warning"><AlertCircle size={18} /><span>{t('demoTitle')}</span><button className="text-button" onClick={openSettings}>{t('setupProvider')}</button></div>}
-          {error && <div className="message error" role="alert"><AlertCircle size={18} /><span>{showMessage(error, t)}</span><button className="icon-button" aria-label={t('dismissError')} onClick={() => setError('')}><X size={16} /></button></div>}
+          {error && <div ref={errorBar} className="message error" role="alert"><AlertCircle size={18} /><span>{showMessage(error, t)}</span><button className="icon-button" aria-label={t('dismissError')} onClick={() => setError('')}><X size={16} /></button></div>}
 
           {!document && !busy ? (
             <section className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={(event) => { event.preventDefault(); setDragging(false); importFiles(event.dataTransfer.files, { openSingle: true }); }}>
@@ -1426,6 +1499,7 @@ function ReaderApp() {
           ) : document && (
             <section ref={readerCard} className="reader-card">
               <div className="translation-toolbar">
+                {fullscreen && !mobileSidebar && expandSidebar}
                 {/* Full screen shows the document alone: its name in place of the reading controls. */}
                 {fullscreen
                   ? <h2 className="fullscreen-title" title={document.name}>{documentTitle}</h2>

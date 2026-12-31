@@ -451,6 +451,8 @@ test('figureCropJobs collects normalized figure boxes with vertical and horizont
     max_y: 0.4,
     min_x: null,
     max_x: 0.55,
+    others: [[0.1, 0.08, 0.9, 0.14], [0.55, 0.18, 0.92, 0.42]],
+    own: [[0.1, 0.4, 0.5, 0.44]],
   });
 });
 

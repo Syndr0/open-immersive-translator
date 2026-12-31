@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { openSettings } from './settings';
 
 test('import, translate, persist and export a bilingual document', async ({ page }) => {
@@ -47,10 +47,11 @@ test('import, translate, persist and export a bilingual document', async ({ page
 
   // Full screen shows the document alone, and the same button leaves it.
   await page.getByRole('button', { name: 'Full screen', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains('reader-card') ?? false)).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === document.documentElement)).toBe(true);
   // Its name stands in for the reading controls at the top left.
   await expect(page.locator('.translation-toolbar .fullscreen-title')).toHaveText('reading-notes.md');
   await expect(page.getByRole('group', { name: 'Reading mode', exact: true })).toHaveCount(0);
+  await expect(page.locator('.topbar')).toBeHidden();
   await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
   await expect(page.getByRole('group', { name: 'Reading mode', exact: true })).toBeVisible();
@@ -78,6 +79,148 @@ test('the sidebar collapses from its corner, stays collapsed after a reload, and
   await expect(page.locator('.sidebar')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Collapse sidebar', exact: true })).toBeFocused();
+});
+
+/** Where the text being read is: the first block below the toolbar, its height on the page and its width. */
+const readingPlace = (page: Page) => page.evaluate(() => {
+  const block = [...document.querySelectorAll<HTMLElement>('.reading-block')].find(element => element.getBoundingClientRect().bottom > 120)!;
+  const { top, left, width } = block.getBoundingClientRect();
+  return { id: block.dataset.blockId, top, left, width };
+});
+const isFullscreen = (page: Page) => page.evaluate(() => document.fullscreenElement === document.documentElement);
+const LONG_NOTES = Array.from({ length: 12 }, (_, index) => `# Section ${index + 1}\n\n${Array.from({ length: 5 }, (_, line) => `Paragraph ${line + 1} of section ${index + 1} is long enough to wrap over a few lines, so that any change to the width of the text would move what comes after it. ${'Readers keep their place on the page. '.repeat(4)}`).join('\n\n')}`).join('\n\n');
+
+test('full screen opens and closes the one sidebar over the page margin without moving the text', async ({ page }) => {
+  await page.goto('/');
+  const upload = async (name: string, body: string) => {
+    await page.getByLabel('Import document', { exact: true }).setInputFiles({ name, mimeType: 'text/markdown', buffer: Buffer.from(body) });
+    await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible();
+  };
+  await upload('fullscreen-other.md', '# Another document\n\nA short text.\n');
+  await upload('fullscreen-long.md', LONG_NOTES);
+  const sidebar = page.locator('.sidebar');
+  const expand = page.getByRole('button', { name: 'Expand sidebar', exact: true });
+  const collapse = page.getByRole('button', { name: 'Collapse sidebar', exact: true });
+  await expect(sidebar).toBeVisible();
+
+  // It starts closed although the window shows it, and leaves one icon button in the toolbar and no text.
+  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await expect.poll(() => isFullscreen(page)).toBe(true);
+  await expect(sidebar).toBeHidden();
+  await expect(expand).toHaveCount(1);
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.translation-toolbar')).toHaveText('fullscreen-long.md');
+
+  await page.evaluate(() => window.scrollTo(0, 1500));
+  await page.waitForTimeout(300);
+  const before = await readingPlace(page);
+  await expand.click();
+  await expect(sidebar).toBeVisible();
+  await expect(collapse).toHaveAttribute('aria-expanded', 'true');
+  await expect(expand).toHaveCount(0);
+  // The same sidebar, not a second one, beside the text rather than on it.
+  await expect(page.locator('aside')).toHaveCount(1);
+  await expect(page.getByRole('group', { name: 'Sidebar view', exact: true })).toHaveCount(1);
+  await expect(page.locator('.sidebar-scrim')).toBeHidden();
+  await expect.poll(() => sidebar.evaluate(element => element.getBoundingClientRect().left)).toBe(0);
+  expect(await readingPlace(page)).toEqual(before);
+  expect((await sidebar.boundingBox())!.width).toBeLessThan(before.left);
+
+  // A section of Contents scrolls the page; the sidebar has room, so it stays.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByRole('group', { name: 'Sidebar view', exact: true }).getByRole('button', { name: 'Contents', exact: true }).click();
+  await page.locator('.outline-item', { hasText: 'Section 7' }).click();
+  const heading = page.locator('.paper .block-heading', { hasText: 'Section 7' });
+  await expect.poll(async () => Math.abs((await heading.boundingBox())!.y - 84)).toBeLessThan(30);
+  await expect(sidebar).toBeVisible();
+
+  // Menus and dialogs opened from it are drawn in full screen too.
+  await openSettings(page);
+  await expect.poll(() => page.evaluate(() => {
+    const popover = document.querySelector('.settings-popover')!, box = popover.getBoundingClientRect();
+    return document.fullscreenElement!.contains(popover) && popover.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+  await page.getByRole('button', { name: 'Translation settings', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: false }).first().click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // A click on the page closes it and leaves the text alone.
+  await page.waitForTimeout(300);
+  const place = await readingPlace(page);
+  await page.mouse.click(1300, 600);
+  await expect(sidebar).toBeHidden();
+  expect(await readingPlace(page)).toEqual(place);
+
+  // The shortcut opens and closes it, and focus goes along. It keeps the tab it was on.
+  await page.keyboard.press('ControlOrMeta+b');
+  await expect(collapse).toBeFocused();
+  await expect(page.getByRole('navigation', { name: 'Contents', exact: true })).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+b');
+  await expect(sidebar).toBeHidden();
+  await expect(expand).toBeFocused();
+  await expand.press('Enter');
+  await expect(collapse).toBeFocused();
+
+  // Another document opens without leaving full screen.
+  await page.getByRole('group', { name: 'Sidebar view', exact: true }).getByRole('button', { name: 'Library', exact: true }).click();
+  await page.locator('.library-item', { hasText: 'fullscreen-other.md' }).first().locator('.library-open').click();
+  await expect(page.locator('.fullscreen-title')).toHaveText('fullscreen-other.md');
+  expect(await isFullscreen(page)).toBe(true);
+  await expect(sidebar).toBeVisible();
+
+  // The window gets its own sidebar back: open here, collapsed below.
+  await collapse.click();
+  await expect(sidebar).toBeHidden();
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect.poll(() => isFullscreen(page)).toBe(false);
+  await expect(sidebar).toBeVisible();
+  await expect(page.locator('.topbar')).toBeVisible();
+  await collapse.click();
+  await expect(sidebar).toBeHidden();
+  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await expect.poll(() => isFullscreen(page)).toBe(true);
+  await expect(expand).toHaveCount(1);
+  await expand.click();
+  await expect(sidebar).toBeVisible();
+  await page.evaluate(() => document.exitFullscreen());
+  await expect.poll(() => isFullscreen(page)).toBe(false);
+  await expect(sidebar).toBeHidden();
+  await page.reload();
+  await expect(sidebar).toBeHidden();
+});
+
+test('without room in the margin the full-screen sidebar covers the text instead of squeezing it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Import document', { exact: true }).setInputFiles({ name: 'fullscreen-narrow.md', mimeType: 'text/markdown', buffer: Buffer.from(LONG_NOTES) });
+  await expect(page.getByRole('heading', { name: 'fullscreen-narrow.md', level: 1 })).toBeVisible();
+  const sidebar = page.locator('.sidebar');
+  const expand = page.getByRole('button', { name: 'Expand sidebar', exact: true });
+  for (const size of [{ width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+    await expect.poll(() => isFullscreen(page)).toBe(true);
+    await page.evaluate(() => window.scrollTo(0, 1500));
+    await page.waitForTimeout(400);
+    const before = await readingPlace(page);
+    await expand.click();
+    await expect(sidebar).toBeVisible();
+    expect(await readingPlace(page)).toEqual(before);
+    // The rest of the page is one target that closes it.
+    await expect(page.locator('.sidebar-scrim')).toBeVisible();
+    await page.mouse.click(size.width - 30, 500);
+    await expect(sidebar).toBeHidden();
+    expect(await readingPlace(page)).toEqual(before);
+    // Picking a section shows it, so the sidebar gets out of the way.
+    await expand.click();
+    await page.getByRole('group', { name: 'Sidebar view', exact: true }).getByRole('button', { name: 'Contents', exact: true }).click();
+    await page.locator('.outline-item', { hasText: 'Section 5' }).click();
+    await expect(sidebar).toBeHidden();
+    await expect.poll(async () => Math.abs((await page.locator('.paper .block-heading', { hasText: 'Section 5' }).boundingBox())!.y - 84)).toBeLessThan(30);
+    expect(await isFullscreen(page)).toBe(true);
+    await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+    await expect.poll(() => isFullscreen(page)).toBe(false);
+  }
 });
 
 test('the theme toggle switches between light and dark and remembers the choice', async ({ page }) => {
@@ -626,4 +769,46 @@ test('new document button opens file picker directly and dropping files onto the
   await expect(page.locator('.library-item', { hasText: 'batch-two.md' })).toBeVisible();
   // Currently open document remains uninterrupted.
   await expect(page.getByRole('heading', { name: 'active-doc.md', level: 1 })).toBeVisible();
+});
+
+test('leaving full screen does not slide the text, and a long error leaves the toolbar and headings free', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Import document', { exact: true }).setInputFiles({ name: 'fullscreen-error.md', mimeType: 'text/markdown', buffer: Buffer.from(LONG_NOTES) });
+  await expect(page.getByRole('heading', { name: 'fullscreen-error.md', level: 1 })).toBeVisible();
+  await page.getByRole('group', { name: 'Sidebar view', exact: true }).getByRole('button', { name: 'Contents', exact: true }).click();
+  await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+  await page.waitForTimeout(400);
+  const textLeft = () => page.locator('.reading-block').first().evaluate(element => Math.round(element.getBoundingClientRect().left));
+  const left = await textLeft();
+  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await expect.poll(() => isFullscreen(page)).toBe(true);
+  await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
+  await expect.poll(() => page.locator('.sidebar').evaluate(element => element.getBoundingClientRect().left)).toBe(0);
+
+  await page.route('**/translate', route => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The translation service gave a long answer about what went wrong. '.repeat(12) }) }));
+  await page.locator('.translation-bar .button.primary').click();
+  await expect(page.locator('.message.error')).toBeVisible();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('.outline-item', { hasText: 'Section 6' }).click();
+  const edges = () => page.evaluate(() => {
+    const at = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const heading = [...document.querySelectorAll('.paper .block-heading')].find(element => element.textContent!.includes('Section 6'))!;
+    return { error: at('.message.error').bottom, toolbar: at('.translation-toolbar').top, toolbarEnd: at('.translation-toolbar').bottom, heading: heading.getBoundingClientRect().top };
+  });
+  await expect.poll(async () => { const { toolbarEnd, heading } = await edges(); return heading >= toolbarEnd && heading < toolbarEnd + 60; }).toBe(true);
+  const { error, toolbar } = await edges();
+  expect(toolbar).toBeGreaterThanOrEqual(error - 1);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // Watched on every frame, since the sidebar used to push the text aside and slide back.
+  await page.evaluate(() => {
+    const seen = new Set<number>();
+    const watch = () => { seen.add(Math.round(document.querySelector('.reading-block')!.getBoundingClientRect().left)); requestAnimationFrame(watch); };
+    watch();
+    Object.assign(window, { textLefts: seen });
+  });
+  await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => [...(window as unknown as { textLefts: Set<number> }).textLefts])).toEqual([left]);
 });

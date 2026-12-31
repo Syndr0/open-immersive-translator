@@ -9,8 +9,7 @@ import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { chapterProgress, translatableBlocks, type Provider, type SourceDocument } from '@oit/core';
 import { createApp } from '../src/app.ts';
 import { parseDocument, spliceChapterBlocks } from '../src/parser.ts';
-
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+import { PNG, longOutlinedPdf } from './book-fixture.ts';
 
 function sampleEpub(): Buffer {
   const container = `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`;
@@ -192,38 +191,6 @@ test('PDF textbook imports extract embedded PDF outline bookmarks and metadata a
   }
 });
 
-/** Builds an N-page outlined PDF so deferred MinerU textbook parsing (>= 40 pages) can be tested end-to-end. */
-function longOutlinedPdf(totalPages: number, chapterStarts: Array<{ title: string; page: number }>, firstPage = ['Page 1 content.']): Buffer {
-  const numbered: string[] = [];
-  const push = (value: string) => { numbered.push(value); return numbered.length; };
-  push(''); push(''); push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  const pageObjs: number[] = [];
-  for (let p = 1; p <= totalPages; p++) {
-    const lines = p === 1 ? firstPage : [`Page ${p} content.`];
-    const stream = `BT /F1 12 Tf 72 720 Td ${lines.map(line => `(${line}) Tj 0 -16 Td`).join(' ')} ET`;
-    const c = push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
-    pageObjs.push(push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${c} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`));
-  }
-  const outlinesRoot = push('');
-  const outlineObjs: number[] = [];
-  for (let i = 0; i < chapterStarts.length; i++) outlineObjs.push(push(''));
-  for (let i = 0; i < chapterStarts.length; i++) {
-    const item = chapterStarts[i]!;
-    const prev = i > 0 ? `/Prev ${outlineObjs[i - 1]} 0 R ` : '';
-    const next = i + 1 < chapterStarts.length ? `/Next ${outlineObjs[i + 1]} 0 R ` : '';
-    numbered[outlineObjs[i]! - 1] = `<< /Title (${item.title}) /Parent ${outlinesRoot} 0 R ${prev}${next}/Dest [${pageObjs[item.page - 1]} 0 R /XYZ 0 792 0] >>`;
-  }
-  const info = push('<< /Title (Long RL Textbook) /Author (R. Sutton) >>');
-  numbered[outlinesRoot - 1] = `<< /Type /Outlines /First ${outlineObjs[0]} 0 R /Last ${outlineObjs.at(-1)} 0 R /Count ${outlineObjs.length} >>`;
-  numbered[1] = `<< /Type /Pages /Kids [${pageObjs.map(id => `${id} 0 R`).join(' ')}] /Count ${totalPages} >>`;
-  numbered[0] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${outlinesRoot} 0 R >>`;
-  let body = '%PDF-1.7\n';
-  const offsets = numbered.map((obj, idx) => { const off = body.length; body += `${idx + 1} 0 obj\n${obj}\nendobj\n`; return off; });
-  const xref = body.length;
-  body += `xref\n0 ${numbered.length + 1}\n0000000000 65535 f \n${offsets.map(off => `${String(off).padStart(10, '0')} 00000 n \n`).join('')}`;
-  return Buffer.from(`${body}trailer\n<< /Size ${numbered.length + 1} /Root 1 0 R /Info ${info} 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
-}
-
 test('spliceChapterBlocks maintains chapter ordering and stable block IDs regardless of parse order', () => {
   const base: SourceDocument = {
     id: 'doc-1', name: 'rl.pdf', format: 'pdf', kind: 'book', sourceHash: 'h', pageCount: 60, createdAt: '2026-01-01T00:00:00Z', warnings: [],
@@ -302,6 +269,7 @@ async function startBookApi(held: () => Promise<void> = async () => {}) {
   const close = async () => {
     await api.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
+    mineru.closeAllConnections();
     await new Promise<void>(resolve => mineru.close(() => resolve()));
     await rm(dataDir, { recursive: true, force: true });
   };
@@ -404,9 +372,10 @@ test('a chapter opened while the book is being translated still arrives when the
     // The reader asks for the chapter the translation is reading: one read serves both.
     const opened = post(`documents/${document.id}/chapters/ch-1/parse?targetLanguage=zh-Hans`);
     await delay(50);
-    assert.deepEqual(requestedRanges, ['1-15']);
+    const reads = () => requestedRanges.filter(range => range === '1-15').length;
+    assert.equal(reads(), 1);
     await post(`jobs/${jobId}/cancel`);
-    while (requestedRanges.length < 2) await delay(5);
+    while (reads() < 2) await delay(5);
     release();
     const response = await opened;
     assert.equal(response.status, 200);

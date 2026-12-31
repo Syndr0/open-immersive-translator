@@ -10,7 +10,7 @@ import {
 } from '@oit/core';
 import { layoutBlocks, type PdfPage } from './pdf-text.ts';
 import { arrangeBlocks } from './arrange.ts';
-import { createMineruAccumulator, type MineruBlocks, type MineruOutput, type MineruService, type OcrMode, type PageSizes } from './mineru.ts';
+import { createMineruAccumulator, type MineruBlocks, type MineruOutput, type MineruService, type OcrMode, type PageSizes, type ReadPriority } from './mineru.ts';
 import { parseEpub } from './epub.ts';
 import { ASSET_NAME, type DocumentAsset } from './store.ts';
 import { ClientError } from './errors.ts';
@@ -83,7 +83,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v10';
+const PARSER_VERSION = 'parser-v11';
 export const sourceHash = (input: Buffer) => hash(input);
 
 function basicFormat(extension: string): string {
@@ -142,6 +142,12 @@ async function pdfPageSizes(pdf: OpenPdf, fromPage = 1, toPage = pdf.numPages): 
     sizes.set(number, [width, height]);
   }
   return sizes;
+}
+
+/** Sizes of the 1-based pages `[fromPage, toPage]` of a PDF file. */
+export async function readPageSizes(input: Buffer, fromPage: number, toPage: number): Promise<PageSizes> {
+  const { pdf, close } = await loadPdf(input);
+  try { return await pdfPageSizes(pdf, fromPage, toPage); } finally { await close(); }
 }
 
 /** Whether the first page has an `Abstract` line with an abstract's worth of text after it. */
@@ -259,8 +265,9 @@ async function mineruInParts(
   const [firstStart, firstEnd] = ranges[0]!;
   signal?.throwIfAborted();
   const outputs: Array<MineruOutput | undefined> = new Array(ranges.length);
+  // Somebody waits for a document they added, so it does not queue behind chapters read ahead for a translation.
   const readPart = async (range: string) => {
-    const part = await mineru.read(name, input, range, signal, ocrMode, digest);
+    const part = await mineru.turn({ urgent: true }, signal, () => mineru.read(name, input, range, signal, ocrMode, digest));
     return mineru.padTableImages(input, part, signal);
   };
   const firstOutput = await readPart(ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`);
@@ -491,6 +498,7 @@ export async function parsePdfChapter(
   mineru: MineruService | undefined,
   env: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
+  priority: ReadPriority = { urgent: true },
 ): Promise<{ blocks: DocumentBlock[]; assets: DocumentAsset[]; warning?: string }> {
   const chapter = document.chapters?.find(item => item.id === chapterId);
   if (!chapter) throw new ClientError('Chapter not found', 404);
@@ -510,19 +518,16 @@ export async function parsePdfChapter(
       const chunkSize = Math.max(1, Number(env.MINERU_CHUNK_PAGES) || 8);
       const ranges: Array<[number, number]> = [];
       for (let start = startPage; start <= endPage; start += chunkSize) ranges.push([start, Math.min(endPage, start + chunkSize - 1)]);
-      const concurrency = Math.max(1, Math.min(4, Number(env.MINERU_PARSE_CONCURRENCY) || 2));
-      const outputs: Array<MineruOutput | undefined> = new Array(ranges.length);
-      let next = 0;
-      await Promise.all(Array.from({ length: Math.min(concurrency, ranges.length) }, async () => {
-        for (;;) {
-          const index = next++;
-          if (index >= ranges.length) return;
-          signal?.throwIfAborted();
-          const [s, e] = ranges[index]!;
-          outputs[index] = await mineru.padTableImages(input, await mineru.read(document.name, input, `${s}-${e}`, signal, ocrMode, document.sourceHash), signal);
-        }
-      }));
-      const pageSizes = await loadPdf(input).then(async ({ pdf, close }) => { try { return await pdfPageSizes(pdf, startPage, endPage); } finally { await close(); } });
+      // One part that fails ends the chapter's reading, so the parts still waiting give up their turns.
+      const failed = new AbortController();
+      const part = AbortSignal.any([failed.signal, ...(signal ? [signal] : [])]);
+      const [pageSizes, ...outputs]: [PageSizes, ...Array<MineruOutput | undefined>] = await Promise.all([
+        readPageSizes(input, startPage, endPage),
+        ...ranges.map(async ([s, e]) => {
+          const output = await mineru.turn(priority, part, () => mineru.read(document.name, input, `${s}-${e}`, part, ocrMode, document.sourceHash));
+          return mineru.padTableImages(input, output, part);
+        }),
+      ]).catch(error => { failed.abort(error); throw error; });
       const accumulator = createMineruAccumulator(`${chapter.id}-`, pageSizes);
       for (let i = 0; i < outputs.length; i++) {
         const output = outputs[i]!;

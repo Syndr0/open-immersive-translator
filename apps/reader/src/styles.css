@@ -245,7 +245,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .provider-card strong, .provider-card small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .provider-card strong { font-size: 15px; font-weight: 700; }
 .provider-card small { color: var(--text-secondary); font-size: 13px; }
-.sidebar-scrim { display: none; }
+.sidebar-scrim { position: fixed; inset: 0; z-index: 40; display: none; border: 0; background: var(--overlay); }
 /* Settings open upward from the gear beside the service, inside the sidebar's width. */
 .settings-button { width: 40px; height: 40px; color: var(--text-secondary); }
 .settings-button:hover, .settings-button.selected { color: var(--text); }
@@ -314,11 +314,25 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 .chapter-nav-button > svg { flex-shrink: 0; color: var(--text-secondary); }
 .chapter-nav-button strong { min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* Full screen shows the document alone; its toolbar stays at the top so full screen can be left. */
-.reader-card:fullscreen { overflow-y: auto; background: var(--bg); animation: fade-in .3s ease; }
-/* While full screen fades in, the page behind shows through instead of a black backdrop. */
-.reader-card::backdrop { background: transparent; }
-.reader-card:fullscreen .translation-toolbar { position: sticky; top: 0; z-index: 10; padding-top: 12px; background: var(--bg-backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-.reader-card:fullscreen .original-preview iframe { top: 76px; height: calc(100vh - 92px); }
+:root:fullscreen .reader-card { animation: fade-in .3s ease; }
+:root:fullscreen :is(.topbar, .message.warning) { display: none; }
+/* The page may be scrolled far down when something fails, so an error stays above the toolbar. */
+:root:fullscreen .message.error { position: sticky; top: 0; z-index: 11; background: var(--bg); }
+:root:fullscreen .translation-toolbar { position: sticky; top: var(--error-height, 0px); z-index: 10; padding-top: 12px; background: var(--bg-backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+:root:fullscreen .original-preview iframe { top: calc(76px + var(--error-height, 0px)); height: calc(100vh - 92px - var(--error-height, 0px)); }
+/* There the sidebar slides over the page instead of taking a column, so the text never moves or wraps anew. */
+:root:fullscreen .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; margin-left: 0; background: var(--bg); transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility 0s .2s; }
+/* A sidebar collapsed in the window keeps its margin here, or leaving full screen would slide the text aside and back. */
+@media not all and (max-width: 1000px) {
+  :root:fullscreen .sidebar-collapsed .sidebar { left: var(--sidebar-width, 275px); margin-left: calc(var(--sidebar-width, 275px) * -1); }
+}
+:root:fullscreen .sidebar.is-open { transform: none; visibility: visible; transition: transform .2s, visibility 0s; }
+:root:fullscreen :is(.library-list, .outline-list) { overscroll-behavior: contain; }
+:root:fullscreen .sidebar-expand { display: inline-flex; }
+:root:fullscreen .app-shell:not(.sidebar-in-margin) .sidebar-scrim { display: block; }
+/* Beside the text it would hide the start of these bars. */
+:root:fullscreen :is(.message, .translation-toolbar, .translation-bar) { transition: padding-left .2s; }
+.sidebar-in-margin :is(.message, .translation-toolbar, .translation-bar) { padding-left: calc(var(--sidebar-width, 275px) + 16px); }
 /* The original grows in from the left and shrinks away on close, while the paper eases to its new width.
    clip, not hidden, so the sticky preview inside still follows the page as it scrolls. */
 .original-preview { width: 50%; min-width: 0; padding: 16px; border-right: 1px solid var(--border); overflow: clip; animation: pane-open .28s ease; }
@@ -339,7 +353,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
    5,000-block paper scrolls like a short one. Unlike windowing, every block stays
    in the DOM for find-in-page, screen readers and print. `auto` remembers each
    block's real height once it has rendered. */
-.reading-block { position: relative; margin-bottom: 24px; scroll-margin-top: 84px; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
+.reading-block { position: relative; margin-bottom: 24px; scroll-margin-top: calc(84px + var(--error-height, 0px)); overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 120px; overflow-clip-margin: 8px; }
 .paper.printing .reading-block { content-visibility: visible; }
 .reading-block .source-content { font-family: var(--font-serif); }
 .reading-block strong { font-weight: 700; }
@@ -491,7 +505,7 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
   .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; width: 280px; background: var(--bg); border-right: 1px solid var(--border); transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility 0s .2s; }
   .sidebar-resizer { display: none; }
   .sidebar.is-open { transform: none; visibility: visible; transition: transform .2s, visibility 0s; }
-  .sidebar-scrim { position: fixed; inset: 0; z-index: 40; display: block; border: 0; background: var(--overlay); }
+  .sidebar-scrim { display: block; }
   .mobile-menu { display: inline-flex; margin-left: -8px; }
   .reading-layout.with-original { flex-direction: column; }
   .original-preview { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); animation-name: fade-in; }
@@ -511,6 +525,8 @@ select { appearance: none; min-height: 36px; padding: 0 34px 0 14px; border: 1px
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  /* Even .01ms would leave the opening sidebar hidden for the moment focus moves into it. */
+  .sidebar, .sidebar * { transition: none !important; }
 }
 @media print {
   @page { size: A4; margin: 16mm 17mm; }

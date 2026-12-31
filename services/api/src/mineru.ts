@@ -315,9 +315,14 @@ export interface TableCropJob {
   bbox: MineruBBox;
   min_y: number | null;
   max_y: number | null;
-  kind?: 'table' | 'image';
+  /** A `chart` is only cut again when it is one embedded picture; `page` asks whether the whole page is one, taken apart by MinerU. */
+  kind?: 'table' | 'image' | 'chart' | 'page';
   min_x?: number | null;
   max_x?: number | null;
+  /** For a figure, everything else MinerU read on its page but its own captions; for a page, everything on it. */
+  others?: MineruBBox[];
+  /** The figure's own captions and footnotes; they may be words inside the picture itself. */
+  own?: MineruBBox[];
 }
 
 /**
@@ -359,7 +364,7 @@ export function tableCropJobs(result: MineruResult, files: Record<string, Uint8A
 }
 
 /**
- * Finds MinerU figure (`image`) blocks with normalized page bboxes plus both vertical
+ * Finds MinerU figure (`image` and `chart`) blocks with normalized page bboxes plus both vertical
  * and horizontal neighbor bounds so padded re-cropping recovers clipped figure labels
  * (e.g. wide titles or axis labels extending slightly outside MinerU's detection box)
  * without bleeding into adjacent columns or captions.
@@ -375,7 +380,9 @@ export function figureCropJobs(result: MineruResult, files: Record<string, Uint8
       }
     }
     for (const block of page.blocks) {
-      if (block.type !== 'image' || !block.image_source || !files[block.image_source] || !validBBox(block.bbox)) continue;
+      if ((block.type !== 'image' && block.type !== 'chart') || !block.image_source || !files[block.image_source] || !validBBox(block.bbox)) continue;
+      const others = boxes.filter(other => other.owner !== block).map(other => other.bbox);
+      const own = boxes.filter(other => other.owner === block && !other.isSelf).map(other => other.bbox);
       const [x0, y0, x1, y1] = block.bbox;
       let minY: number | null = null;
       let maxY: number | null = null;
@@ -393,27 +400,123 @@ export function figureCropJobs(result: MineruResult, files: Record<string, Uint8
           if (ox0 >= x1 - 0.004) maxX = maxX === null ? ox0 : Math.min(maxX, ox0);
         }
       }
-      jobs.push({ kind: 'image', image_source: block.image_source, page_idx: page.page_idx, bbox: block.bbox, min_y: minY, max_y: maxY, min_x: minX, max_x: maxX });
+      jobs.push({ kind: block.type, image_source: block.image_source, page_idx: page.page_idx, bbox: block.bbox, min_y: minY, max_y: maxY, min_x: minX, max_x: maxX, others, own });
     }
   }
   return jobs;
 }
 
+/** A page without a text layer that holds more characters than this is a scanned page to read, not a cover or a plate to look at. */
+export const PICTURE_PAGE_TEXT = 400;
+
+/** A part MinerU shows as an image. A one-column table without a caption is boxed prose, which mineruBlocks() reads as text. */
+const isPiece = (block: MineruBlock) => FLOATS.has(block.type) && !!block.image_source
+  && !(block.type === 'table' && singleColumnRows(block.content ?? '') && !block.captions?.some(caption => clean(caption.content ?? '')));
+
+/**
+ * Pages that may be one picture MinerU took apart, such as a book cover: it cut a picture out of them
+ * and read only a few words. Whether they are is for the PDF itself to say.
+ */
+export function picturePageJobs(result: MineruResult, files: Record<string, Uint8Array>): TableCropJob[] {
+  return result.pages.flatMap((page): TableCropJob[] => {
+    const blocks = page.blocks.filter(block => !DROPPED.has(block.type));
+    const piece = blocks.find(block => isPiece(block) && files[block.image_source!]);
+    const others = blocks.map(block => block.bbox).filter(validBBox);
+    const characters = blocks.reduce((sum, block) => sum + (isPiece(block) ? 0 : clean(block.content ?? '').length), 0);
+    if (!piece || others.length < blocks.length || characters > PICTURE_PAGE_TEXT) return [];
+    return [{ kind: 'page', image_source: piece.image_source!, page_idx: page.page_idx, bbox: piece.bbox!, min_y: null, max_y: null, others }];
+  });
+}
+
+/**
+ * Puts pages that are one picture back together: the whole picture stands where its first piece stood.
+ * The words MinerU read in it stay where they are, since they may be all that names the book, and the
+ * picture's own words can be neither searched nor translated. `pictures` gives each such page its image.
+ */
+export function joinPicturePages(result: MineruResult, pictures: ReadonlyMap<number, string>): MineruResult {
+  return { ...result, pages: result.pages.map(page => {
+    const image_source = pictures.get(page.page_idx);
+    if (!image_source) return page;
+    const pieces = page.blocks.filter(isPiece);
+    const whole: MineruBlock = { type: 'image', image_source, captions: pieces.flatMap(piece => piece.captions ?? []), footnotes: pieces.flatMap(piece => piece.footnotes ?? []) };
+    return { ...page, blocks: page.blocks.flatMap(block => block === pieces[0] ? [whole] : pieces.includes(block) ? [] : [block]) };
+  }) };
+}
+
 const PAD_TABLE_SCRIPT = [
-  'import base64, io, json, sys',
+  'import base64, ctypes, io, json, sys',
   'import numpy as np',
   'import pypdfium2 as pdfium',
-  'jobs = json.loads(sys.argv[1])',
+  'import pypdfium2.raw as pdfium_c',
+  'jobs = json.loads(sys.stdin.buffer.readline())',
   'data = sys.stdin.buffer.read()',
   'if not jobs or not data:',
-  '    print("{}")',
+  '    print(json.dumps({"images": {}, "pictures": {}}))',
   '    sys.exit(0)',
   'doc = pdfium.PdfDocument(data)',
   'base_scale, max_edge, trim_margin = 200.0 / 72.0, 3500.0, 6',
+  '# What a page shows of a picture: LaTeX trims one by drawing it whole behind a clip path.',
+  'def visible(obj):',
+  '    l, b, r, t = obj.get_bounds()',
+  '    clip = pdfium_c.FPDFPageObj_GetClipPath(obj)',
+  '    for path in range(max(0, pdfium_c.FPDFClipPath_CountPaths(clip)) if clip else 0):',
+  '        points = []',
+  '        for part in range(max(0, pdfium_c.FPDFClipPath_CountPathSegments(clip, path))):',
+  '            x, y = ctypes.c_float(), ctypes.c_float()',
+  '            if pdfium_c.FPDFPathSegment_GetPoint(pdfium_c.FPDFClipPath_GetPathSegment(clip, path, part), x, y):',
+  '                points.append((x.value, y.value))',
+  '        if points:',
+  '            xs, ys = zip(*points)',
+  '            l, b, r, t = max(l, min(xs)), max(b, min(ys)), min(r, max(xs)), min(t, max(ys))',
+  '    return l, b, r, t',
+  '# The pictures embedded in a page: the share of the page each covers, and its corners in page units.',
+  'def embedded(page):',
+  '    left, bottom, right, top = page.get_bbox()',
+  '    found = []',
+  '    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):',
+  '        l, b, r, t = visible(obj)',
+  '        if r <= l or t <= b:',
+  '            continue',
+  '        corners = [(l, b), (l, t), (r, b), (r, t)]',
+  '        form = obj.container',
+  '        while form is not None:',
+  '            matrix = form.get_matrix()',
+  '            corners = [matrix.on_point(x, y) for x, y in corners]',
+  '            form = form.container',
+  '        xs, ys = zip(*corners)',
+  '        l, b, r, t = max(left, min(xs)), max(bottom, min(ys)), min(right, max(xs)), min(top, max(ys))',
+  '        if r > l and t > b:',
+  '            found.append(((r - l) * (t - b) / ((right - left) * (top - bottom)), (l, b, r, t)))',
+  '    return found',
+  '# In a scan every page is a picture; its pages are there to be read.',
+  'def is_scan():',
+  '    sample = range(0, len(doc), max(1, len(doc) // 20))',
+  '    return 2 * sum(any(share >= 0.4 for share, _ in embedded(doc[i])) for i in sample) > len(sample)',
+  'def on_bitmap(box, bitmap, page):',
+  '    convert = bitmap.get_posconv(page)',
+  '    (ax, ay), (bx, by) = convert.to_bitmap(box[0], box[1]), convert.to_bitmap(box[2], box[3])',
+  '    return max(0, min(ax, bx)), max(0, min(ay, by)), min(bitmap.width, max(ax, bx)), min(bitmap.height, max(ay, by))',
+  '# Whether the PDF has real text there. Words that are part of a picture are not.',
+  'def printed(o, w, h, bitmap, page):',
+  '    convert = bitmap.get_posconv(page)',
+  '    (ax, ay), (bx, by) = convert.to_page(int(o[0] * w), int(o[1] * h)), convert.to_page(int(o[2] * w), int(o[3] * h))',
+  '    return bool(page.get_textpage().get_text_bounded(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)).strip())',
+  'def overlap(a, b):',
+  '    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])), max(0.0, min(a[3], b[3]) - max(a[1], b[1]))',
+  'def inside(box, outer, part):',
+  '    x, y = overlap(box, outer)',
+  '    return x * y >= part * (box[2] - box[0]) * (box[3] - box[1])',
+  'def encode(crop, name):',
+  '    buf = io.BytesIO()',
+  '    if name.lower().endswith(".png"):',
+  '        crop.save(buf, format="PNG", optimize=True)',
+  '    else:',
+  '        crop.save(buf, format="JPEG", quality=92, subsampling=0)',
+  '    return base64.b64encode(buf.getvalue()).decode("ascii")',
   'by_page = {}',
   'for job in jobs:',
   '    by_page.setdefault(int(job["page_idx"]), []).append(job)',
-  'out = {}',
+  'out, pictures, scan = {}, {}, None',
   'for page_idx, page_jobs in by_page.items():',
   '    if page_idx < 0 or page_idx >= len(doc):',
   '        continue',
@@ -422,9 +525,27 @@ const PAD_TABLE_SCRIPT = [
   '    long_side = max(pw, ph)',
   '    scale = min(base_scale, max_edge / long_side) if long_side > 0 else base_scale',
   '    gap = 1.5 * scale',
-  '    img = page.render(scale=scale).to_pil().convert("RGB")',
+  '    bitmap = page.render(scale=scale)',
+  '    img = bitmap.to_pil().convert("RGB")',
   '    w, h = img.size',
-  '    for job in page_jobs:',
+  '    whole = next((job for job in page_jobs if job.get("kind") == "page"), None)',
+  '    try:',
+  '        drawn = [(share, on_bitmap(box, bitmap, page)) for share, box in embedded(page)]',
+  '        if drawn and scan is None:',
+  '            scan = is_scan()',
+  '        if scan:',
+  '            drawn = []',
+  '        if whole and drawn and page.get_textpage().get_text_range().strip():',
+  '            whole = None',
+  '    except Exception:',
+  '        drawn = []',
+  '    if whole and drawn:',
+  '        share, box = max(drawn)',
+  '        if share >= 0.4 and all(inside((o[0] * w, o[1] * h, o[2] * w, o[3] * h), box, 0.8) for o in whole["others"]):',
+  '            out[whole["image_source"]] = encode(img.crop(box), str(whole["image_source"]))',
+  '            pictures[page_idx] = whole["image_source"]',
+  '            continue',
+  '    for job in [job for job in page_jobs if job.get("kind") != "page"]:',
   '        is_image = job.get("kind") == "image"',
   '        pad_x = (40.0 if is_image else 8.0) * scale',
   '        pad_top = (14.0 if is_image else 6.0) * scale',
@@ -443,6 +564,16 @@ const PAD_TABLE_SCRIPT = [
   '        ny1 = min(float(h), py1 + pad_bottom)',
   '        if job.get("max_y") is not None:',
   '            ny1 = min(ny1, max(py1, float(job["max_y"]) * h - gap))',
+  '        # A figure that is one embedded picture is never cropped smaller than that picture, unless something else was read there.',
+  '        stops = (job.get("others") or []) + [o for o in job.get("own") or [] if drawn and printed(o, w, h, bitmap, page)]',
+  '        source = next((box for _, box in drawn if job.get("others") is not None and inside((px0, py0, px1, py1), box, 0.9)',
+  '            and not any(min(overlap((o[0] * w, o[1] * h, o[2] * w, o[3] * h), box)) > gap for o in stops)), None)',
+  '        if job.get("kind") == "chart":',
+  '            if source is None:',
+  '                continue',
+  '            nx0, ny0, nx1, ny1 = px0, py0, px1, py1',
+  '        if source:',
+  '            nx0, ny0, nx1, ny1 = min(nx0, source[0]), min(ny0, source[1]), max(nx1, source[2]), max(ny1, source[3])',
   '        if nx1 <= nx0 or ny1 <= ny0:',
   '            continue',
   '        crop = img.crop((int(nx0), int(ny0), int(nx1 + 0.999), int(ny1 + 0.999)))',
@@ -453,14 +584,9 @@ const PAD_TABLE_SCRIPT = [
   '                ys = np.where(mask.any(axis=1))[0]',
   '                xs = np.where(mask.any(axis=0))[0]',
   '                crop = crop.crop((max(0, int(xs[0]) - trim_margin), max(0, int(ys[0]) - trim_margin), min(crop.width, int(xs[-1]) + 1 + trim_margin), min(crop.height, int(ys[-1]) + 1 + trim_margin)))',
-  '        buf = io.BytesIO()',
-  '        if str(job["image_source"]).lower().endswith(".png"):',
-  '            crop.save(buf, format="PNG", optimize=True)',
-  '        else:',
-  '            crop.save(buf, format="JPEG", quality=92, subsampling=0)',
-  '        out[job["image_source"]] = base64.b64encode(buf.getvalue()).decode("ascii")',
+  '        out[job["image_source"]] = encode(crop, str(job["image_source"]))',
   'doc.close()',
-  'print(json.dumps(out))',
+  'print(json.dumps({"images": out, "pictures": pictures}))',
 ].join('\n');
 
 /** Reads MinerU's result archive: structured blocks plus the images they reference. */
@@ -471,6 +597,8 @@ export function readMineruArchive(zip: Uint8Array) {
 
 export type OcrMode = 'auto' | 'txt' | 'ocr';
 interface TaskFile { status: string; result_url?: string | null; error?: { message?: string } | null; upload?: { url: string } | null }
+/** How soon a part is wanted. It can become urgent while it waits: someone opened the chapter it belongs to. */
+export interface ReadPriority { urgent: boolean }
 interface Task { task_id: string; status: string; files: TaskFile[]; error?: { message?: string } | null }
 
 /**
@@ -480,10 +608,33 @@ interface Task { task_id: string; status: string; files: TaskFile[]; error?: { m
 export class MineruService {
   private child?: ChildProcess;
   private ready?: Promise<string>;
+  private reading = 0;
+  private waiting: Array<{ priority: ReadPriority; start: () => void }> = [];
   /** `root` resolves MINERU_COMMAND; MinerU's own lock and task files live in `workDirectory`. */
   constructor(private readonly env: NodeJS.ProcessEnv, private readonly root: string, private readonly workDirectory = root) {}
 
   get enabled() { return this.env.PARSER === 'mineru'; }
+
+  /**
+   * Runs `read` when it is its turn: urgent parts first, then in the order they were asked for.
+   * MinerU's models take one part at a time, so two at once keep them busy; any more would
+   * wait inside MinerU, ahead of a chapter someone opens meanwhile.
+   */
+  async turn<T>(priority: ReadPriority, signal: AbortSignal | undefined, read: () => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
+    const limit = Math.max(1, Math.min(4, Number(this.env.MINERU_PARSE_CONCURRENCY) || 2));
+    if (this.reading >= limit) await new Promise<void>((resolveTurn, reject) => {
+      const abort = () => { this.waiting = this.waiting.filter(item => item !== waiter); reject(signal!.reason); };
+      const waiter = { priority, start: () => { signal?.removeEventListener('abort', abort); resolveTurn(); } };
+      this.waiting.push(waiter);
+      signal?.addEventListener('abort', abort, { once: true });
+    }); else this.reading++;
+    try { return await read(); }
+    finally {
+      const next = this.waiting.find(item => item.priority.urgent) ?? this.waiting[0];
+      if (next) { this.waiting = this.waiting.filter(item => item !== next); next.start(); } else this.reading--;
+    }
+  }
 
   /** Starts loading models early so the first import does not wait for them. */
   warm() { if (this.enabled) this.origin().catch(() => { this.ready = undefined; }); }
@@ -568,20 +719,14 @@ export class MineruService {
     });
   }
 
-  /**
-   * Re-crops table and figure images from the source PDF with safe padding so MinerU's
-   * tight layout bounding boxes do not clip LaTeX table rules or wide figure labels.
-   * Fails open to MinerU's original crops if pypdfium2 is unavailable.
-   */
-  async padTableImages(input: Buffer, output: MineruOutput, signal?: AbortSignal): Promise<MineruOutput> {
-    const jobs = [...tableCropJobs(output.result, output.files), ...figureCropJobs(output.result, output.files)];
-    if (!jobs.length) return output;
+  /** Cuts images out of the PDF; undefined if pypdfium2 is unavailable. `pictures` names the image of each page that is one picture. */
+  private async crop(input: Buffer, jobs: TableCropJob[], signal?: AbortSignal): Promise<{ images: Record<string, Uint8Array>; pictures: Map<number, string> } | undefined> {
     const python = this.pythonExecutable();
     await mkdir(this.workDirectory, { recursive: true }).catch(() => {});
-    const replaced = await new Promise<Record<string, Uint8Array> | undefined>(resolveCrops => {
+    return new Promise(resolveCrops => {
       const chunks: Buffer[] = [];
       let total = 0;
-      const child = spawn(python, ['-I', '-c', PAD_TABLE_SCRIPT, JSON.stringify(jobs)], {
+      const child = spawn(python, ['-I', '-c', PAD_TABLE_SCRIPT], {
         cwd: this.workDirectory, stdio: ['pipe', 'pipe', 'ignore'], shell: false,
         signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
       });
@@ -593,20 +738,37 @@ export class MineruService {
       child.on('close', code => {
         if (code !== 0 || !chunks.length || total > 64 * 1024 * 1024) { resolveCrops(undefined); return; }
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, string>;
-          const next: Record<string, Uint8Array> = { ...output.files };
-          for (const [key, b64] of Object.entries(parsed)) {
-            if (typeof b64 === 'string' && b64.length > 0 && output.files[key]) {
-              next[key] = new Uint8Array(Buffer.from(b64, 'base64'));
-            }
-          }
-          resolveCrops(next);
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { images: Record<string, string>; pictures: Record<string, string> };
+          resolveCrops({
+            images: Object.fromEntries(Object.entries(parsed.images).filter(([, b64]) => b64.length > 0).map(([name, b64]) => [name, new Uint8Array(Buffer.from(b64, 'base64'))])),
+            pictures: new Map(Object.entries(parsed.pictures).map(([page, name]) => [Number(page), name])),
+          });
         } catch { resolveCrops(undefined); }
       });
       child.stdin.on('error', () => {});
+      // The jobs go ahead of the PDF: as an argument, the boxes of a crowded page can be too long.
+      child.stdin.write(`${JSON.stringify(jobs)}\n`);
       child.stdin.end(input);
     });
-    return replaced ? { result: output.result, files: replaced } : output;
+  }
+
+  /**
+   * Re-crops table and figure images from the source PDF with safe padding so MinerU's
+   * tight layout bounding boxes do not clip LaTeX table rules or wide figure labels, and
+   * shows a page that is one picture, such as a cover, whole.
+   * Fails open to MinerU's original crops if pypdfium2 is unavailable.
+   */
+  async padTableImages(input: Buffer, output: MineruOutput, signal?: AbortSignal): Promise<MineruOutput> {
+    const jobs = [...tableCropJobs(output.result, output.files), ...figureCropJobs(output.result, output.files), ...picturePageJobs(output.result, output.files)];
+    const cropped = jobs.length ? await this.crop(input, jobs, signal) : undefined;
+    return cropped ? { result: joinPicturePages(output.result, cropped.pictures), files: { ...output.files, ...cropped.images } } : output;
+  }
+
+  /** The picture a page (1-based) consists of, or undefined if it is not one picture. */
+  async pagePicture(input: Buffer, page: number, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+    const name = 'page.jpg';
+    const cropped = await this.crop(input, [{ kind: 'page', image_source: name, page_idx: page - 1, bbox: [0, 0, 1, 1], min_y: null, max_y: null, others: [] }], signal);
+    return cropped?.pictures.has(page - 1) ? cropped.images[name] : undefined;
   }
 
   private async healthy(origin: string) {
@@ -636,7 +798,9 @@ export class MineruService {
     const json = { 'Content-Type': 'application/json' };
     const digest = sha256sum ?? createHash('sha256').update(input).digest('hex');
     const post = (origin: string, mode: OcrMode) => this.call(origin, '/v1/tasks', { method: 'POST', headers: json,
-      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, deadline);
+      body: JSON.stringify({ files: [{ file_name: name.replace(/[/\\:\p{Cc}]/gu, '_') || 'document.pdf', bytes: input.length, sha256sum: digest }], output_formats: ['default'], tier: this.env.MINERU_TIER || 'basic', ...(mode === 'auto' ? {} : { ocr_mode: mode }), ...(pageRange ? { page_range: pageRange } : {}) }) }, AbortSignal.timeout(30_000));
+    // Not ended by `signal`: MinerU may have the task already, and without its id it could not be cancelled.
+    deadline.throwIfAborted();
     const create = async (origin: string) => {
       try { return await post(origin, ocrMode); }
       catch (error) {
@@ -658,15 +822,16 @@ export class MineruService {
     }
     const created = await response.json() as Task;
     const firstFile = created.files[0];
-    // When sha256sum matches an already-uploaded PDF on MinerU, the file starts pending with no upload needed.
-    if (firstFile?.status === 'waiting-file') {
-      const upload = firstFile.upload?.url;
-      // The upload link must stay on the same local service.
-      if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
-      await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, deadline);
-    }
     let task = created;
     try {
+      deadline.throwIfAborted();
+      // When sha256sum matches an already-uploaded PDF on MinerU, the file starts pending with no upload needed.
+      if (firstFile?.status === 'waiting-file') {
+        const upload = firstFile.upload?.url;
+        // The upload link must stay on the same local service.
+        if (!upload || new URL(upload).origin !== origin) throw new Error('MinerU returned an unexpected upload address');
+        await this.call(origin, new URL(upload).pathname, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(input) }, deadline);
+      }
       // A loopback status check is cheap; checking often matters when a PDF is read in several parts.
       while (!['completed', 'failed', 'canceled'].includes(task.status)) {
         await delay(100, undefined, { signal: deadline });

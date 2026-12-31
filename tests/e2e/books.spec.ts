@@ -114,3 +114,18 @@ test('import EPUB textbook in unified Library, auto-open Contents with chapter o
   await expect(page.locator('.translated-content').first()).toContainText('[Demo');
   expect(errors).toEqual([]);
 });
+
+test('another chapter opens from the sidebar without leaving full screen', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Import document', { exact: true }).setInputFiles({ name: 'fullscreen-textbook.epub', mimeType: 'application/epub+zip', buffer: buildE2eTextbookEpub() });
+  await expect(page.getByRole('heading', { name: 'Calculus Textbook', level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
+  const contents = page.getByRole('navigation', { name: 'Contents', exact: true });
+  await contents.getByRole('button', { name: 'Chapter 2: Integrals', exact: true }).click();
+  await expect(page.locator('.paper')).toContainText('The fundamental theorem links derivatives and integrals.');
+  await expect(contents.getByRole('button', { name: 'Chapter 2: Integrals', exact: true })).toHaveAttribute('aria-current', 'location');
+  expect(await page.evaluate(() => document.fullscreenElement === document.documentElement)).toBe(true);
+  await expect(page.locator('.sidebar')).toBeVisible();
+});

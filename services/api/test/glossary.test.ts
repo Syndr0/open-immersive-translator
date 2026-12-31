@@ -81,3 +81,29 @@ test('a saved glossary with two forms is extracted again once, then reused', asy
     assert.equal(contexts.length, 0);
   } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
 });
+
+test('a paper that fits one large call still gets a glossary, a short note does not', async () => {
+  const dataDir = await mkdtemp(`${tmpdir()}/oit-glossary-size-`);
+  let joint = 0;
+  const answer = (segments: Array<{ id: string; text: string }>) => segments.map(segment => ({ ...segment, text: `译：${segment.text}` }));
+  const provider: Provider = {
+    kind: 'mock-llm', model: 'm', configured: true, batch: { maxSegments: 80, maxCharacters: 24_000 }, concurrency: 2,
+    async translateWithGlossary(segments) { joint++; return { results: answer(segments), glossary: 'Glossary:\nLLM=LLM' }; },
+    async translate(segments) { return answer(segments); },
+  };
+  const api = await createApp({ dataDir, provider });
+  const server = api.app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    for (const [paragraphs, expected] of [[12, 0], [60, 1]] as const) {
+      joint = 0;
+      const body = Array.from({ length: paragraphs }, (_, index) => `Paragraph ${index} of ${paragraphs} is about an LLM.`).join('\n\n');
+      const { document } = await fetch(`${base}/api/documents`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': `${paragraphs}.md` }, body }).then(r => r.json());
+      const { jobId } = await fetch(`${base}/api/documents/${document.id}/translate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLanguage: 'zh-Hans' }) }).then(r => r.json());
+      let job = { status: 'queued', completed: 0 };
+      for (let i = 0; i < 400 && ['queued', 'running'].includes(job.status); i++) { await new Promise(resolve => setTimeout(resolve, 5)); job = await fetch(`${base}/api/jobs/${jobId}`).then(r => r.json()); }
+      assert.deepEqual([job.status, job.completed], ['completed', paragraphs]);
+      assert.equal(joint, expected, `${paragraphs} paragraphs`);
+    }
+  } finally { api.close(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dataDir, { recursive: true, force: true }); }
+});

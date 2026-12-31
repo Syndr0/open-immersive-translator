@@ -42,6 +42,7 @@ process.stdin.on('end', () => {
   if (mode === 'flood') { process.stdout.write('x'.repeat(65536)); setInterval(() => {}, 1000); return; }
   if (mode === 'auth') { process.stdout.write(JSON.stringify({type:'error',message:'Unauthorized 401 token=fake-secret-token /private/fake-auth.json'})); process.exitCode = 1; return; }
   if (mode === 'rate') { process.stderr.write('Usage limit 429 fake-secret-token /private/fake-auth.json'); process.exitCode = 1; return; }
+  if (mode === 'busy') { process.stderr.write('Rate limit reached, 429 Too Many Requests'); process.exitCode = 1; return; }
   if (mode === 'exit') { process.stderr.write('private detail fake-secret-token /private/fake-auth.json'); process.exitCode = 12; return; }
   if (mode === 'missing') return;
   if (input.excerpt !== undefined) {
@@ -71,7 +72,7 @@ process.stdin.on('end', () => {
 `, { mode: 0o700 });
   return {
     executable, directory,
-    provider: (options: Parameters<typeof codexProvider>[1] = {}) => codexProvider({ CODEX_CLI_PATH: executable, CODEX_MODEL: 'fixture-model' }, options),
+    provider: (options: Parameters<typeof codexProvider>[1] = {}) => codexProvider({ CODEX_CLI_PATH: executable, CODEX_MODEL: 'fixture-model', TRANSLATION_RETRIES: '2', TRANSLATION_RETRY_BASE_MS: '20' }, options),
     audit: async () => JSON.parse(await readFile(auditPath, 'utf8')) as Audit,
     async ready() {
       for (let attempt = 0; attempt < 300; attempt++) {
@@ -212,7 +213,7 @@ test('codex extracts a compact bilingual glossary (standalone and Batch-0 joint)
   assert.equal(await cli.runs(), 2);
 });
 
-for (const [mode, expected] of [['auth', /Sign in with codex login/], ['rate', /usage or rate limit/], ['exit', /No automatic retry/]] as const) {
+for (const [mode, expected] of [['auth', /Sign in with codex login/], ['rate', /usage or rate limit/], ['exit', /could not translate/]] as const) {
   test(`codex ${mode} errors provide safe guidance without raw CLI output`, async t => {
     const cli = await fixture(t, mode);
     await assert.rejects(translate(cli.provider()), error => {
@@ -224,6 +225,19 @@ for (const [mode, expected] of [['auth', /Sign in with codex login/], ['rate', /
     assert.equal(await cli.runs(), 1);
   });
 }
+
+test('codex tries a rate-limited call again a few times, and asks again only for the segment that came back damaged', async t => {
+  const busy = await fixture(t, 'busy');
+  await assert.rejects(translate(busy.provider()), /usage or rate limit/);
+  assert.equal(await busy.runs(), 3, 'one call and two more tries');
+
+  const cli = await fixture(t, 'one-bad-marker');
+  const batch = ['One.', 'BAD_SEG ⟪OIT_0⟫.', 'Three.', 'Four.'].map((text, index) => ({ id: `s${index}`, text }));
+  const results = await cli.provider().translate(batch, 'auto', 'fr', new AbortController().signal);
+  assert.deepEqual(results.map(result => 'error' in result ? 'failed' : result.text), ['Traduit: One.', 'failed', 'Traduit: Three.', 'Traduit: Four.']);
+  assert.equal(await cli.runs(), 2);
+  assert.deepEqual((await cli.audit()).input, { '0': batch[1]!.text });
+});
 
 test('codex enforces diagnostic stream and final artifact byte limits', async t => {
   for (const mode of ['flood', 'artifact-large']) {
