@@ -812,3 +812,35 @@ test('leaving full screen does not slide the text, and a long error leaves the t
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => [...(window as unknown as { textLefts: Set<number> }).textLefts])).toEqual([left]);
 });
+
+test('lists read as groups, code and emphasis show as type, and a boxed passage shares one bare frame', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Import document', { exact: true }).setInputFiles({ name: 'structure.md', mimeType: 'text/markdown', buffer: Buffer.from('# Structure\n\nBefore the list.\n\n- Run `gofmt` on *every* file\n  - A nested item\n- Another item\n\nAfter the list.\n\nPolicy evaluation\n\nStep by step\n') });
+  await expect(page.locator('.reading-block.block-list')).toHaveCount(3);
+  await expect(page.locator('.list-marker')).toHaveText(['•', '•', '•']);
+  const first = page.locator('.block-list').first();
+  await expect(first.locator('code')).toHaveText('gofmt');
+  await expect(first.locator('em')).toHaveText('every');
+  await expect(first).not.toContainText('`');
+  const gap = (locator: ReturnType<typeof page.locator>) => locator.evaluate(element => parseFloat(getComputedStyle(element).marginBottom));
+  expect(await gap(first)).toBeLessThan(await gap(page.locator('.block-paragraph').first()));
+  const left = (index: number) => page.locator('.list-marker').nth(index).evaluate(element => element.getBoundingClientRect().left);
+  expect(await left(1)).toBeGreaterThan(await left(0) + 10);
+
+  const id = new URL(page.url()).searchParams.get('document');
+  await page.route(`**/api/documents/${id}**`, async route => {
+    const response = await route.fetch(), record = await response.json();
+    for (const block of record.document?.blocks ?? []) if (/^(Policy|Step)/.test(block.text)) block.box = 1;
+    await route.fulfill({ response, json: record });
+  });
+  await page.reload();
+  const boxed = page.locator('.reading-block.boxed');
+  await expect(boxed).toHaveCount(2);
+  const frame = (index: number) => boxed.nth(index).evaluate(element => { const style = getComputedStyle(element); return [style.borderTopWidth, style.borderBottomWidth, style.borderLeftWidth, element.getBoundingClientRect().top, element.getBoundingClientRect().bottom] as const; });
+  const [top, bottom] = [await frame(0), await frame(1)];
+  expect([top.slice(0, 3), bottom.slice(0, 3)]).toEqual([['1px', '0px', '1px'], ['0px', '1px', '1px']]);
+  expect(Math.abs(Number(top[4]) - Number(bottom[3]))).toBeLessThan(1);
+  // The frame is a hairline and nothing more: no label, badge or counter.
+  await expect(boxed.first()).toHaveText('Policy evaluation');
+  await expect(page.locator('.boxed small, .boxed .badge, .chapter-banner')).toHaveCount(0);
+});

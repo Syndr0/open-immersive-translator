@@ -46,6 +46,17 @@ export interface OutlineNode {
   children: OutlineNode[];
 }
 
+const SYMBOLS: Record<string, string> = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ϵ', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ',
+  pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω', Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  approx: '≈', times: '×', infty: '∞', square: '□',
+};
+/** A formula of single symbols (`\lambda`, `q_{*}`) as plain characters; undefined for anything more. */
+function plainSymbols(latex: string): string | undefined {
+  const plain = latex.replace(/\\math(?:bf|rm|it|cal|bb)\s*(?=\{)/g, '').replace(/\\([A-Za-z]+)\s*/g, (command, name: string) => SYMBOLS[name] ?? command).replace(/[{}_^\s]/g, '');
+  return plain && plain.length <= 12 && !plain.includes('\\') ? plain : undefined;
+}
+
 /** Strips inline Markdown emphasis/code/links from a heading for clean TOC display and pattern checks. */
 export function plainHeadingText(text: string): string {
   return text
@@ -53,6 +64,7 @@ export function plainHeadingText(text: string): string {
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
+    .replace(/(?<![\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (math, latex: string) => plainSymbols(latex) ?? math)
     .replace(/\\([\\*_`[\]])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
@@ -410,7 +422,18 @@ export function translationSegments(block: DocumentBlock): Segment[] {
 
 /** The saved translation for a block from its segment results, or undefined while missing. */
 export function assembleTranslation(block: DocumentBlock, results: ReadonlyMap<string, string>): string | undefined {
-  return results.get(block.id);
+  const text = results.get(block.id);
+  if (text === undefined || !block.text.includes('\n')) return text;
+  // The lines of an algorithm keep the indents they have in the source, which models tend to drop.
+  const source = block.text.split('\n'), lines = text.split('\n');
+  return lines.length === source.length ? lines.map((line, index) => /^\u2003*/.exec(source[index]!)![0] + line.trimStart()).join('\n') : text;
+}
+
+/** Classes for a block in a box the source draws: neighbours in the same box share one frame. Empty outside of boxes. */
+export function frameClasses(blocks: ReadonlyArray<Pick<DocumentBlock, 'box'>>, index: number): string {
+  const box = blocks[index]?.box;
+  if (box === undefined) return '';
+  return `boxed${blocks[index - 1]?.box === box ? '' : ' box-start'}${blocks[index + 1]?.box === box ? '' : ' box-end'}`;
 }
 
 export type InlinePart = { kind: 'text'; value: string } | { kind: 'math'; value: string; display: boolean };
@@ -448,7 +471,7 @@ export function splitMath(text: string): InlinePart[] {
   return parts;
 }
 
-export type RichPart = InlinePart & { strong?: boolean; em?: boolean; href?: string };
+export type RichPart = InlinePart & { strong?: boolean; em?: boolean; code?: boolean; href?: string };
 type Delimiter = { kind: 'delimiter'; value: '*' | '**' | '_' | '__'; open: boolean; close: boolean; matched?: 'open' | 'close' };
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 const ASCII_WORD = /[A-Za-z0-9]/;
@@ -458,7 +481,7 @@ const unescape = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 
 /**
  * Splits prose for display. Parsers write the PDF's bold as Markdown `**…**` (or `__…__`),
- * italic as `*…*` (or `_…_`) and links as `[text](url)`, and escape punctuation (`\*`, `\_`,
+ * italic as `*…*` (or `_…_`), code as `` `…` `` and links as `[text](url)`, and escape punctuation (`\*`, `\_`,
  * `\~`); these become formatting, links and plain characters. A formula counts as one character,
  * so bold text may hold math. A `*` without a partner stays as written, and a single `*` or `_`
  * inside an ASCII word (`5*3*2`, `foo_bar_baz`) is not italic, while CJK emphasis works inline.
@@ -477,6 +500,8 @@ export function splitRich(text: string): RichPart[] {
       if (value[i] === '\\' && ESCAPABLE.test(value[i + 1] ?? '')) { plain += value[i + 1]; i += 2; continue; }
       const link = value[i] === '[' ? LINK.exec(value.slice(i)) : null;
       if (link) { flush(); tokens.push({ kind: 'text', value: unescape(link[1]!), href: link[2]! } as RichPart); i += link[0].length; continue; }
+      const code = value[i] === '`' ? /^`([^`\n]+)`/.exec(value.slice(i)) : null;
+      if (code) { flush(); tokens.push({ kind: 'text', value: code[1]!, code: true } as RichPart); i += code[0].length; continue; }
       const ch = value[i];
       if (ch !== '*' && ch !== '_') { plain += ch; i++; continue; }
       let end = i;
@@ -526,7 +551,7 @@ export function splitRich(text: string): RichPart[] {
     if (strong) part.strong = true;
     if (em) part.em = true;
     const previous = output.at(-1);
-    if (part.kind === 'text' && previous?.kind === 'text' && !part.href && !previous.href && !previous.strong === !part.strong && !previous.em === !part.em) previous.value += part.value;
+    if (part.kind === 'text' && previous?.kind === 'text' && !part.href && !previous.href && !part.code && !previous.code && !previous.strong === !part.strong && !previous.em === !part.em) previous.value += part.value;
     else output.push(part);
   }
   return output;

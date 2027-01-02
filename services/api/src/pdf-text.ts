@@ -1,4 +1,5 @@
 import type { DocumentBlock } from '@oit/core';
+import { ListDepth, bulletItem, listItem } from './list-marker.ts';
 
 /** The subset of a PDF.js text item this layout pass reads; `mono` when its font is monospaced. */
 export interface PdfTextItem { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean; mono?: boolean }
@@ -27,8 +28,6 @@ const CAPTION = /^(?:Figure|Fig\.|Table|Algorithm)\s*[A-Z]?\d+(?:\.\d+)?\s*[:.|]
 const NUMBERED_HEADING = /^(?:\d+(?:\.\d+)*\.?|[A-Z](?:\.\d+)+|[IVX]+\.)\s+\p{Lu}/u;
 const CHAPTER_HEADING = /^(?:(?:Part|Book|Unit|Module|Chapter|Ch\.?|Appendix|Lecture)\s+(?:[IVXLCDM]+|\d+|[A-Z])(?:\b|[:.\-–—\s])|第\s*[零一二三四五六七八九十百千万0-9]+\s*[部卷篇章回节])/i;
 const NAMED_HEADING = /^(?:Abstract|Introduction|Preface|Foreword|Prologue|Epilogue|Afterword|Related Work|Background|Method(?:s|ology)?|Experiments?|Results|Discussion|Conclusions?|Summary|Exercises|Problems|Limitations|Acknowledge?ments?|References|Bibliography|Glossary|Index|Appendix(?:\s+[A-Z])?)\s*$/i;
-const BULLET = /^([•◦▪‣∙·\-–—*])\s+/;
-const ENUMERATED = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)])\s+/;
 const REFERENCE_START = /^\[\d{1,3}\]\s/;
 // A footnote's mark: a symbol, or its number right before a capital or a link, as in "1The…" or "2 https://…".
 const FOOTNOTE_MARK = /^(?:[*∗†‡⋆]|(\d{1,3})\s?(?=\p{Lu}|https?:|www\.))/u;
@@ -166,8 +165,10 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
   let inReferences = false;
   // Whether the open footnote's mark was set raised, so the next footnote's will be too; the last footnote number.
   let raisedMarks = false, footnoteNumber = 0;
-  // How many lines the open block has, and where its widest one ends.
-  let openLines = 0, openRight = 0;
+  // How deep the current list goes, from where its items start.
+  const depth = new ListDepth(body * 0.8);
+  // How many lines the open block has, where its widest one ends and where its first one starts.
+  let openLines = 0, openRight = 0, openLeft = 0;
   // The last body block, so a paragraph broken by a page footer or footnote can resume.
   let lastProse: (Block & { last: Fragment }) | undefined, lastProseIndex = -1;
   const close = () => {
@@ -221,12 +222,21 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
         : edge && inset < (edge.right - edge.left) * 0.25 ? edge.right - Math.max(0, inset) : undefined;
       return right !== undefined && above.x1 + word(line, 0.45) > right;
     };
-    for (const line of lines) {
+    // Short steps numbered one right after the other are a list; headings have text between them.
+    const step = (line: Fragment | undefined) => line && /^\d{1,2}[.)]\s/.test(line.text) ? parseInt(line.text, 10) : undefined;
+    const numberedStep = (index: number) => {
+      const line = lines[index]!, number = step(line);
+      return number !== undefined && [-1, 1].some(side => {
+        const other = lines[index + side];
+        return step(other) === number + side && other!.column === line.column && Math.abs(other!.x0 - line.x0) < line.size && Math.abs(other!.y - line.y) < pitch * 1.6;
+      });
+    };
+    for (const [index, line] of lines.entries()) {
       const text = line.text;
       const larger = line.size >= body * 1.12;
       const smaller = small(line.size);
       const heading = text.length <= 120 && !SENTENCE_END.test(text.replace(/\s*\.$/, ''))
-        && (NAMED_HEADING.test(text) || CHAPTER_HEADING.test(text) || (larger && text.length > 1) || (NUMBERED_HEADING.test(text) && text.length <= 80 && !/[,;]$/.test(text) && line.size >= body * 0.98));
+        && (NAMED_HEADING.test(text) || CHAPTER_HEADING.test(text) || (larger && text.length > 1) || (NUMBERED_HEADING.test(text) && !numberedStep(index) && text.length <= 80 && !/[,;]$/.test(text) && line.size >= body * 0.98));
       if (heading && !(open?.type === 'heading' && open.last.page === page && Math.abs(open.last.size - line.size) < 0.5 && open.last.y - line.y < line.size * 1.8)) {
         close();
         const numbering = /^(\d+(?:\.\d+)*)\.?\s/.exec(text)?.[1];
@@ -242,9 +252,11 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       const columnJump = !!open && open.last.page === page && gap < -body;
       const continuesColumn = columnJump && open!.type !== 'heading' && !SENTENCE_END.test(open!.text) && /^[\p{Ll}(,]/u.test(text);
       const sameColumn = open && open.last.page === page && open.last.column === line.column;
+      // Text that starts left of an item's own bullet is no part of the item.
+      const outdented = open?.type === 'list' && open.last.page === page && !columnJump && line.x0 < openLeft - body * 0.4;
       const indented = sameColumn && line.x0 - open!.last.x0 > body * 0.8;
       // Sub-items such as "(d) …" inside a caption stay part of it.
-      const startsList = BULLET.exec(text) ?? (!inReferences && open?.type !== 'caption' ? ENUMERATED.exec(text) : null);
+      const startsList = !inReferences && open?.type !== 'caption' ? listItem(text) : bulletItem(text);
       const startsReference = inReferences && REFERENCE_START.test(text);
       // Footnotes run on as on main. A line opening with a mark starts the next one only once the footnote above has
       // ended, with a full stop or a last line that stops short (by more than the next word, or four letter widths if
@@ -273,7 +285,7 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
       const newBlock = !open || open.type === 'heading' || CAPTION.test(text) || startsList || startsReference || startsFootnote
         || (columnJump && !continuesColumn)
         || (!continuesPage && (open.last.page !== page || gap > Math.max(pitch * 1.3, open.last.size * 1.15) || (indented && !inReferences && SENTENCE_END.test(open.text))))
-        || smallBreak || leavesSmall;
+        || smallBreak || leavesSmall || outdented;
       if (newBlock && !continuesPage) {
         const before = open;
         close();
@@ -284,13 +296,15 @@ export function layoutBlocks(pages: PdfPage[]): Block[] {
         const tall = !!line.mark && line.y < height * 0.5 && (!before || before.type === 'footnote' || !small(before.last.size));
         const footnote = smaller && (line.y < height * 0.25 || tall) && (!inReferences || marked);
         const type: Block['type'] = CAPTION.test(text) ? 'caption' : footnote ? 'footnote' : startsReference || inReferences ? 'reference' : startsList ? 'list' : 'paragraph';
-        open = { type, text: startsList && type === 'list' ? text.slice(startsList[0].length) : text, page, last: line, ...(type === 'list' ? { marker: startsList![1] } : {}) };
+        if (type !== 'list' && type !== 'footnote') depth.reset();
+        const level = type === 'list' ? depth.next(line.x0, edges[line.column]?.right ?? line.x1) : 1;
+        open = { type, text: startsList && type === 'list' ? startsList.text : text, page, last: line, ...(type === 'list' ? { marker: startsList!.marker, ...(level > 1 ? { level } : {}) } : {}) };
         if (type === 'footnote') {
           raisedMarks = !!line.mark;
           const number = line.mark ? /^\d{1,3}/.exec(text)?.[0] : FOOTNOTE_MARK.exec(text)?.[1];
           if (number) footnoteNumber = Number(number);
         }
-        openLines = 1; openRight = line.x1;
+        openLines = 1; openRight = line.x1; openLeft = line.x0;
       } else {
         open!.text = join(open!.text, text); open!.last = line;
         openLines++; openRight = Math.max(openRight, line.x1);

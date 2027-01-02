@@ -22,11 +22,11 @@ export function render(latex: string, displayMode: boolean): string {
 export function RichText({ text }: { text: string }) {
   const parts = useMemo(() => splitRich(text).map(part => part.kind === 'text' ? part : { ...part, html: render(part.value, part.display) }), [text]);
   const only = parts[0];
-  if (parts.length === 1 && only!.kind === 'text' && !only!.strong && !only!.em && !only!.href) return <>{only!.value}</>;
+  if (parts.length === 1 && only!.kind === 'text' && !only!.strong && !only!.em && !only!.code && !only!.href) return <>{only!.value}</>;
   return <>{parts.map((part, index) => {
     let node: ReactNode = 'html' in part
       ? <span className={part.display ? 'math-display' : 'math-inline'} dangerouslySetInnerHTML={{ __html: part.html }} />
-      : part.href ? <a href={part.href} target="_blank" rel="noopener noreferrer">{part.value}</a> : part.value;
+      : part.href ? <a href={part.href} target="_blank" rel="noopener noreferrer">{part.value}</a> : part.code ? <code dir="ltr">{part.value}</code> : part.value;
     if (part.em) node = <em>{node}</em>;
     if (part.strong) node = <strong>{node}</strong>;
     return <Fragment key={index}>{node}</Fragment>;

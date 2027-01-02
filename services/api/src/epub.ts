@@ -362,6 +362,16 @@ function safeExternalHref(href: string | undefined): string | undefined {
   return /^(?:https?:\/\/|mailto:)/i.test(trimmed) ? trimmed : undefined;
 }
 
+/** The number of an `<ol>` item as its `type` shows it: `3.`, `c.`, `C.`, `iii.` or `III.`. */
+function orderedMarker(value: number, type?: string): string {
+  if ((type === 'a' || type === 'A') && value >= 1 && value <= 26) return `${String.fromCharCode(type.charCodeAt(0) + value - 1)}.`;
+  if ((type === 'i' || type === 'I') && value >= 1 && value < 40) {
+    const roman = 'x'.repeat(Math.floor(value / 10)) + ['', 'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix'][value % 10]!;
+    return `${type === 'I' ? roman.toUpperCase() : roman}.`;
+  }
+  return `${value}.`;
+}
+
 function cleanProse(text: string): string {
   return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/[ \t\r\n]+/g, ' ').trim();
 }
@@ -670,6 +680,7 @@ export function parseEpub(input: Buffer, fallbackName: string): ParsedEpub {
       if (asset) blocks.push({ type: 'figure', text: '', asset });
     };
 
+    let listLevel = 0;
     const walk = (container: XmlElement, inBibliography: boolean) => {
       let pendingInline = '';
       const flushInline = (type: BlockType = inBibliography ? 'reference' : 'paragraph') => {
@@ -740,22 +751,26 @@ export function parseEpub(input: Buffer, fallbackName: string): ParsedEpub {
         if (tag === 'ul' || tag === 'ol') {
           flushInline();
           let counter = Math.max(1, Number(child.attrs.start) || 1);
+          listLevel++;
           for (const li of elementChildren(child)) {
             if (li.tag !== 'li') continue;
-            const marker = tag === 'ol' ? `${counter++}.` : '•';
+            if (tag === 'ol' && /^\d+$/.test(li.attrs.value ?? '')) counter = Number(li.attrs.value);
+            const marker = tag === 'ol' ? orderedMarker(counter++, child.attrs.type) : '•';
+            const place = { marker, ...(listLevel > 1 ? { level: listLevel } : {}) };
             if (hasBlockChild(li)) {
               const before = blocks.length;
               walk(li, inBibliography);
               if (blocks.length > before && blocks[before]!.type === 'paragraph') {
-                blocks[before] = { type: 'list', marker, text: blocks[before]!.text };
+                blocks[before] = { type: 'list', ...place, text: blocks[before]!.text };
               }
             } else {
               const imgs: string[] = [];
               const text = cleanProse(inlineText(li, src => imgs.push(src)));
-              if (text) blocks.push({ type: inBibliography ? 'reference' : 'list', ...(inBibliography ? {} : { marker }), text });
+              if (text) blocks.push({ type: inBibliography ? 'reference' : 'list', ...(inBibliography ? {} : place), text });
               for (const src of imgs) emitImage(src);
             }
           }
+          listLevel--;
           continue;
         }
         if (tag === 'p' || tag === 'dt' || tag === 'dd') {

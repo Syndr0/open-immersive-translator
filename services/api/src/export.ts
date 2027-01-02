@@ -1,6 +1,6 @@
 import { zipSync, strToU8, type Zippable } from 'fflate';
 import katex from 'katex';
-import { displayTaggedMath, formatKeywordsText, frontMatterRoles, isBlockTranslatable, repairLatex, parseTable, splitInlineAbstract, splitRich, type DocumentBlock, type DocumentChapter, type FrontMatterRole } from '@oit/core';
+import { displayTaggedMath, formatKeywordsText, frameClasses, frontMatterRoles, isBlockTranslatable, repairLatex, parseTable, splitInlineAbstract, splitRich, type DocumentBlock, type DocumentChapter, type FrontMatterRole } from '@oit/core';
 import { assetMimeType, type DocumentRecord } from './store.ts';
 
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
@@ -13,6 +13,7 @@ export const usesAssetImage = (block: DocumentBlock) =>
   Boolean(block.asset && (block.type === 'figure' || block.type === 'table' || (block.type === 'formula' && !block.text.trim())));
 const rich = (text: string, xhtml = false) => splitRich(text).map(part => {
   let html = part.kind === 'text' ? escapeHtml(part.value).replace(/\n/g, xhtml ? '<br/>' : '<br>') : math(part.value, part.display);
+  if (part.code) html = `<code>${html}</code>`;
   if (part.href) html = `<a href="${escapeHtml(part.href)}">${html}</a>`;
   if (part.em) html = `<em>${html}</em>`;
   if (part.strong) html = `<strong>${html}</strong>`;
@@ -31,6 +32,14 @@ function tableHtml(text: string, translation?: string, xhtml = false) {
 function imageHtml(src: string, widthPt: number | undefined, xhtml: boolean) {
   const valid = typeof widthPt === 'number' && Number.isFinite(widthPt) && widthPt > 0 ? Math.round(widthPt * 10) / 10 : undefined;
   return `<img src="${escapeHtml(src)}" alt=""${valid ? ` style="--asset-width:${valid}pt"` : ''}${xhtml ? '/' : ''}>`;
+}
+
+/** A list item Markdown reads as one: bullets as `-`, nested items indented, with a marker it has no form for kept in the text. */
+function markdownItem(block: DocumentBlock, text: string): string {
+  const marker = block.marker ?? '•', number = /^\d+[.)]$/.test(marker);
+  const indent = '    '.repeat(Math.min(6, block.level ?? 1) - 1);
+  const opening = number ? marker : marker === '☐' ? '- [ ]' : marker === '☑' || marker === '☒' ? '- [x]' : /^[•◦▪▫‣⁃·∙●○■□–—-]$/u.test(marker) ? '-' : `- ${marker}`;
+  return `${indent}${opening} ${text.replace(/\n/g, `\n${indent}  `)}`;
 }
 
 function blockHtml(block: DocumentBlock, text: string, image?: string, widthPt?: number, xhtml = false) {
@@ -54,7 +63,7 @@ p{margin:0;orphans:3;widows:3;overflow-wrap:anywhere}
 .front-title .translation{display:inline-block;margin-top:10px;padding:8px 18px}.front-title .translation :is(h1,h2){font-size:18px;font-weight:600}
 .front-authors{max-width:680px;margin:0 auto 20px;text-align:center}.front-authors:has(+ .front-authors){margin-bottom:6px}.front-authors p{font-size:15px;line-height:1.6}.front-authors .translation{display:inline-block;margin-top:4px;padding:4px 12px}
 .front-abstract{justify-content:center;text-align:center;margin:22px 0 12px}.front-abstract .source :is(h1,h2,h3,h4){font-size:17px;font-weight:700}
-.list{display:flex;gap:10px;padding-left:8px}.list>.marker{min-width:1.4em;text-align:right}.list>div{flex:1;min-width:0}
+.list{display:flex;gap:10px;padding-left:8px}.list:has(+ .list){margin-bottom:10px}.list>.marker{min-width:1.4em;text-align:right}.list>div{flex:1;min-width:0}
 .caption p,.reference p{font-size:14px;line-height:1.55}.footnote p{font-size:12.5px;color:#536471;line-height:1.5}
 .figure,.table,.formula{text-align:center;break-inside:avoid}
 .figure img,.formula img{width:auto;max-width:min(100%,calc(var(--asset-width,100%) * var(--asset-scale)));height:auto}
@@ -63,20 +72,26 @@ math[display=block]{margin:8px 0;overflow-x:auto}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9f9;border:1px solid #e5e7eb;padding:14px;border-radius:10px;font-family:Menlo,Consolas,monospace;font-size:13px;break-inside:avoid}
 table{border-collapse:collapse;width:100%;break-inside:avoid;font-size:14px}th,td{border:1px solid #cfd9de;padding:6px 8px;text-align:start;vertical-align:top;overflow-wrap:anywhere}thead{display:table-header-group}
 .cell-translation{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;display:block;margin-top:3px;padding:1px 6px;border-radius:5px;background:#f3f4f6;font-size:13px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.note{font-family:"PingFang SC",-apple-system,sans-serif;font-size:13px;color:#536471}@page{size:A4;margin:16mm 17mm}@media print{body{--asset-scale:1;max-width:none;margin:0;padding:0;font-size:9.8pt;line-height:1.56}.note{display:none}.translation{font-size:9.2pt;padding:2.2mm 3.5mm;border-radius:2mm}.figure img,.formula img{max-height:225mm}.table img{max-width:min(100%,calc(var(--asset-width,100%) * var(--asset-scale) + 7mm));max-height:225mm;padding:2mm 3mm;border:.5pt solid #e5e7eb;border-radius:1.5mm}a{color:inherit}}`;
+.note{font-family:"PingFang SC",-apple-system,sans-serif;font-size:13px;color:#536471}@page{size:A4;margin:16mm 17mm}@media print{body{--asset-scale:1;max-width:none;margin:0;padding:0;font-size:9.8pt;line-height:1.56}.note{display:none}.translation{font-size:9.2pt;padding:2.2mm 3.5mm;border-radius:2mm}.figure img,.formula img{max-height:225mm}.table img{max-width:min(100%,calc(var(--asset-width,100%) * var(--asset-scale) + 7mm));max-height:225mm;padding:2mm 3mm;border:.5pt solid #e5e7eb;border-radius:1.5mm}a{color:inherit}}
+.boxed{margin:0;padding:6px 20px;border:0 solid #cfd9de;border-left-width:1px;border-right-width:1px}.boxed.box-start{margin-top:24px;padding-top:16px;border-top-width:1px;border-radius:10px 10px 0 0}.boxed.box-end{margin-bottom:24px;padding-bottom:16px;border-bottom-width:1px;border-radius:0 0 10px 10px}.boxed.box-start.box-end{border-radius:10px}
+:not(pre)>code{padding:.1em .35em;border-radius:4px;background:rgba(128,128,128,.13);font-family:Menlo,Consolas,monospace;font-size:.86em}
+.translation:lang(zh) em,.translation:lang(ja) em,.translation:lang(ko) em{font-style:normal;font-weight:600}`;
 
 const EPUB_STYLE = `body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",serif;line-height:1.65;margin:1em}
 h1,h2,h3,h4,h5,h6{line-height:1.3;page-break-after:avoid;break-after:avoid;margin:1.4em 0 .5em}
 section{margin:0 0 1em}p{margin:0;overflow-wrap:anywhere}
 .translation{background:rgba(128,128,128,0.1);border-left:3px solid rgba(128,128,128,0.35);border-radius:4px;padding:.5em .75em;margin-top:.45em}
 .heading .translation{display:inline-block;padding:.2em .6em;margin-top:.3em}.heading .translation h1,.heading .translation h2,.heading .translation h3,.heading .translation h4,.heading .translation h5,.heading .translation h6{margin:0;font-size:.92em}
-.list{margin:0 0 .8em;padding-left:.6em}.list .marker{font-weight:600;margin-right:.45em}
+.list{margin:0 0 .5em;padding-left:.6em}.list .source,.list .translation{display:block}.list .marker{font-weight:600;margin-right:.45em}
 .caption p,.reference p{font-size:.9em}.footnote p{font-size:.82em;opacity:.78}
 .figure,.table{text-align:center;page-break-inside:avoid;break-inside:avoid;margin:1.2em 0}.figure img,.table img{max-width:100%;height:auto}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(128,128,128,0.08);padding:.7em .9em;border-radius:6px;font-size:.85em;font-family:monospace}
 table{border-collapse:collapse;width:100%;font-size:.88em;margin:.8em 0}th,td{border:1px solid rgba(128,128,128,0.35);padding:.35em .5em;text-align:start;vertical-align:top}
 .cell-translation{display:block;margin-top:.25em;padding:.15em .4em;background:rgba(128,128,128,0.1);border-radius:3px;font-size:.9em}
-.note{font-size:.82em;opacity:.7}.cover-wrap{text-align:center;margin:1.5em 0}.cover-wrap img{max-width:100%;max-height:85vh;height:auto}`;
+.note{font-size:.82em;opacity:.7}.cover-wrap{text-align:center;margin:1.5em 0}.cover-wrap img{max-width:100%;max-height:85vh;height:auto}
+.boxed{margin:0;padding:6px 20px;border:0 solid #cfd9de;border-left-width:1px;border-right-width:1px}.boxed.box-start{margin-top:24px;padding-top:16px;border-top-width:1px;border-radius:10px 10px 0 0}.boxed.box-end{margin-bottom:24px;padding-bottom:16px;border-bottom-width:1px;border-radius:0 0 10px 10px}.boxed.box-start.box-end{border-radius:10px}
+:not(pre)>code{padding:.1em .35em;border-radius:4px;background:rgba(128,128,128,.13);font-family:Menlo,Consolas,monospace;font-size:.86em}
+.translation:lang(zh) em,.translation:lang(ja) em,.translation:lang(ko) em{font-style:normal;font-weight:600}`;
 
 interface SectionOptions {
   role: FrontMatterRole | undefined;
@@ -88,10 +103,12 @@ interface SectionOptions {
   widthPt: number | undefined;
   /** EPUB chapters are XML, so void elements are closed. */
   xhtml: boolean;
+  /** Classes that join the block with its neighbours in one frame. */
+  frame: string;
 }
 
 /** One block as a page shows it, for the HTML and EPUB exports alike; empty for notes left out of the document. */
-function sectionHtml(block: DocumentBlock, { role, target, language, bilingual, sourceOnly, image, widthPt, xhtml }: SectionOptions): string {
+function sectionHtml(block: DocumentBlock, { role, target, language, bilingual, sourceOnly, image, widthPt, xhtml, frame }: SectionOptions): string {
   if (role === 'ignored') return '';
   if (role === 'abstract-body') {
     const parts = splitInlineAbstract(block.text, target);
@@ -114,7 +131,8 @@ function sectionHtml(block: DocumentBlock, { role, target, language, bilingual, 
   else if (bilingual && translatedText?.trim() === sourceText.trim()) inner = `<div class="source">${plain(sourceText)}</div>`;
   else inner = `${bilingual || translatedText === undefined ? `<div class="source">${plain(sourceText)}</div>` : ''}${translatedText !== undefined ? `<div class="translation" dir="auto">${plain(translatedText)}</div>` : '<p class="note">Untranslated source</p>'}`;
   if (block.type === 'list') inner = `<span class="marker">${escapeHtml(block.marker ?? '•')}</span><div>${inner}</div>`;
-  return `<section class="${block.type}${role ? ` front-${role}` : ''}">${inner}</section>`;
+  const indent = block.type === 'list' && (block.level ?? 1) > 1 ? ` style="margin-left:${(Math.min(6, block.level!) - 1) * 1.75}em"` : '';
+  return `<section class="${block.type}${role ? ` front-${role}` : ''}${frame ? ` ${frame}` : ''}"${indent}>${inner}</section>`;
 }
 
 /** The blocks to export with their front-matter roles, which are told from the whole document even for one chapter. */
@@ -147,7 +165,7 @@ export function exportDocument(
         : block.type === 'code' ? `\`\`\`\n${text}\n\`\`\`` : block.type === 'formula' ? (text.trim() ? `$$\n${repairLatex(text)}\n$$` : image ? `![](${image})` : '')
         : block.type === 'figure' ? (image ? `![](${image})` : '')
         : block.type === 'table' ? (image ? `![](${image})` : text)
-        : block.type === 'list' ? `${block.marker ?? '-'} ${text}` : text;
+        : block.type === 'list' ? markdownItem(block, text) : text;
       };
       if (role === 'ignored') return '';
       if (sourceOnly || !isBlockTranslatable(block, role)) return render(block.text);
@@ -157,7 +175,9 @@ export function exportDocument(
   }
   const htmlLang = sourceOnly ? 'und' : escapeHtml(language);
   const modeLabel = sourceOnly ? 'Source' : bilingual ? 'Bilingual' : 'Translated';
-  const sections = blocks.map(({ block, role }) => sectionHtml(block, {
+  const selected = blocks.map(({ block }) => block);
+  const sections = blocks.map(({ block, role }, index) => sectionHtml(block, {
+    frame: frameClasses(selected, index),
     role, target: translation?.units[block.id], language, bilingual, sourceOnly,
     image: block.asset ? images.get(block.asset) : undefined, widthPt: block.widthPt ?? (block.asset ? assetWidthsPt.get(block.asset) : undefined), xhtml: false,
   })).filter(Boolean).join('\n');
@@ -207,7 +227,7 @@ export function exportEpub(
         usedAssets.add(block.asset);
         imageHref = `images/${block.asset}`;
       }
-      return sectionHtml(block, { role: roles.get(chapter.startBlock + offset), target: translation?.units[block.id], language, bilingual, sourceOnly, image: imageHref, widthPt: undefined, xhtml: true });
+      return sectionHtml(block, { frame: frameClasses(record.document.blocks, chapter.startBlock + offset), role: roles.get(chapter.startBlock + offset), target: translation?.units[block.id], language, bilingual, sourceOnly, image: imageHref, widthPt: undefined, xhtml: true });
     });
     const body = sections.filter(Boolean).join('\n');
     const hasMath = body.includes('<math');

@@ -104,6 +104,11 @@ export interface ProviderOptions {
   mode?: 'document' | 'website';
 }
 
+/** Where the glossary of a document is kept, for every later translation with the same service to follow. */
+export const glossaryKey = (provider: Provider, sourceLanguage: string | undefined, targetLanguage: string, sourceHash: string) => createHash('sha256').update(JSON.stringify([
+  'glossary-v2', provider.cacheNamespace ?? provider.kind, provider.model, sourceLanguage ?? 'auto', targetLanguage, sourceHash,
+])).digest('hex');
+
 export function providerFromEnv(env: NodeJS.ProcessEnv = process.env, options: ProviderOptions = {}): Provider {
   const kind = currentKind(env.TRANSLATION_PROVIDER) || 'microsoft-free';
   if (kind === 'codex') return codexProvider(env);

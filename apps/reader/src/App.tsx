@@ -19,7 +19,7 @@ import { LANGUAGES, SettingsMenu } from './settings-menu';
 import { Segmented } from './segmented';
 import { ImageLightbox, type LightboxImage } from './image-lightbox';
 import { type Mode, ReadingBlock } from './reading-block';
-import { chapterHeadings, chapterProgress, documentOutline, exportFilename, frontMatterRoles, isBlockTranslatable, isBookDocument, plainHeadingText, splitInlineAbstract, translatableBlocks, type FrontMatterRole, type OutlineNode } from '@oit/core/document';
+import { chapterHeadings, chapterProgress, documentOutline, exportFilename, frameClasses, frontMatterRoles, isBlockTranslatable, isBookDocument, plainHeadingText, splitInlineAbstract, translatableBlocks, type FrontMatterRole, type OutlineNode } from '@oit/core/document';
 
 interface DesktopReaderBridge {
   exportPdf(filename: string): Promise<{ saved: boolean; cancelled?: boolean; path?: string }>;
@@ -1559,7 +1559,7 @@ function ReaderApp() {
                 <article className={`paper mode-${mode}${frontMatter.size ? ' has-front-matter' : ''}${printing ? ' printing' : ''}`} lang={mode === 'translated' ? target : 'und'}>
                   <div className="print-title"><h1>{documentTitle}</h1><p>{languageName(target)}</p></div>
                   {chapterLoading || chapterUnread ? (!error || chapterLoading) && <div className="loading-card" role="status" aria-label={t(chapterLoading === 'load' ? 'openingDocument' : 'parsingChapter')}><LoaderCircle className="spin" size={24} /></div>
-                  : document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} frontMatter={frontMatter.get(index)} onZoom={openLightbox} />)}
+                  : document.blocks.length === 0 ? <div className="no-text"><h3>{t('noReadableText')}</h3><p>{t('needsOcr')}</p></div> : document.blocks.map((block, index) => <ReadingBlock key={block.id} documentId={document.id} block={block} translation={units[block.id]} mode={mode} language={target} frontMatter={frontMatter.get(index)} frame={frameClasses(document.blocks, index)} onZoom={openLightbox} />)}
                   {document.parsing && (
                     <div className="parsing-indicator" role="status" aria-label={t('preparingDocument')}>
                       <span /><span /><span /><span />

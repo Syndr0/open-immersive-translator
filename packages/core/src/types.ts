@@ -28,7 +28,7 @@ export interface TranslationResponse {
  * only its cropped `asset` image is known (`hint` then holds the PDF's own text
  * for it); table: `asset` names the original table image from a PDF, or `text` is
  * a Markdown pipe table when imported from Markdown; list: `marker` is the original
- * bullet or number.
+ * bullet or number, and `level` how deep the item is nested (from 1, left out for 1).
  */
 export type BlockType = 'heading' | 'paragraph' | 'list' | 'caption' | 'reference' | 'footnote' | 'table' | 'code' | 'formula' | 'figure';
 export type DocumentKind = 'document' | 'book';
@@ -70,6 +70,8 @@ export interface DocumentBlock {
   /** Physical width of the cropped asset in PDF points (1 pt = 1/72 in), so high-DPI crops render at true scale. */
   widthPt?: number;
   hint?: string;
+  /** The box the source draws around the block: neighbours with the same number stand in one. */
+  box?: number;
 }
 export interface SourceDocument {
   id: string;

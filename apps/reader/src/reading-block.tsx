@@ -11,9 +11,11 @@ export type Mode = 'bilingual' | 'translated' | 'source';
  * One paragraph, heading, table or formula. Memoized, so a job poll re-renders
  * only the blocks whose props changed.
  */
-export const ReadingBlock = memo(function ReadingBlock({ block, documentId, translation, mode, language, frontMatter, onZoom }: {
+export const ReadingBlock = memo(function ReadingBlock({ block, documentId, translation, mode, language, frontMatter, frame, onZoom }: {
   block: DocumentBlock; documentId: string; translation?: string; mode: Mode; language: string;
   frontMatter?: FrontMatterRole;
+  /** Classes that join the block with its neighbours in one frame. */
+  frame?: string;
   onZoom?: (image: LightboxImage) => void;
 }) {
   const { t } = useI18n();
@@ -61,7 +63,8 @@ export const ReadingBlock = memo(function ReadingBlock({ block, documentId, tran
     </div> : null}
   </>;
 
-  return <section className={`reading-block block-${block.type}${translated ? ' has-translation' : ''}${frontMatter ? ` front-${frontMatter}` : ''}`} data-block-id={block.id}>
+  return <section className={`reading-block block-${block.type}${translated ? ' has-translation' : ''}${frontMatter ? ` front-${frontMatter}` : ''}${frame ? ` ${frame}` : ''}`}
+    style={block.type === 'list' && (block.level ?? 1) > 1 ? { '--list-level': Math.min(6, block.level!) - 1 } as CSSProperties : undefined} data-block-id={block.id}>
     {block.type === 'list' ? <><span className="list-marker" aria-hidden="true">{block.marker ?? '•'}</span><div className="list-body">{body}</div></> : body}
   </section>;
 });

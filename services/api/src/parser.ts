@@ -10,6 +10,7 @@ import {
 } from '@oit/core';
 import { layoutBlocks, type PdfPage } from './pdf-text.ts';
 import { arrangeBlocks } from './arrange.ts';
+import { ListDepth, bulletGlyph, bulletItem, isBullet } from './list-marker.ts';
 import { createMineruAccumulator, type MineruBlocks, type MineruOutput, type MineruService, type OcrMode, type PageSizes, type ReadPriority } from './mineru.ts';
 import { parseEpub } from './epub.ts';
 import { ASSET_NAME, type DocumentAsset } from './store.ts';
@@ -48,20 +49,52 @@ export function validateDocxArchive(input: Buffer): void {
   if (offset > end) throw new ClientError('DOCX has an invalid ZIP directory size', 422);
 }
 
+/** The marker, indent and text of a line that opens a list item in Markdown or plain text. */
+function listLine(line: string): { marker: string; indent: number; text: string } | undefined {
+  // `* * *` and `---` are rules, and `**bold**` opens a paragraph.
+  if (/^\s*(?:([-*_])\s*)(?:\1\s*){2,}$/.test(line)) return undefined;
+  const [, space, rest] = /^(\s*)(.*)$/s.exec(line)!;
+  const indent = space!.replace(/\t/g, '    ').length;
+  const item = /^([-*+]|\d{1,3}[.)])\s+(?=\S)/.exec(rest!);
+  if (item) {
+    const text = rest!.slice(item[0].length), box = /^\[([ xX])\]\s+/.exec(text);
+    if (box) return { marker: box[1] === ' ' ? '☐' : '☑', indent, text: text.slice(box[0].length) };
+    return { marker: /\d/.test(item[1]!) ? item[1]! : '•', indent, text };
+  }
+  const bullet = rest && isBullet([...rest][0]!) ? bulletItem(rest) : undefined;
+  return bullet?.text ? { ...bullet, indent } : undefined;
+}
+
 export function markdownBlocks(markdown: string): Omit<DocumentBlock, 'id'>[] {
   const blocks: Omit<DocumentBlock, 'id'>[] = [];
-  let lines: string[] = [], code: string[] | undefined;
-  const flush = () => { const text = lines.join('\n').trim(); if (text) blocks.push({ type: /^\|.*\|\s*\n\|?\s*:?-/.test(text) ? 'table' : 'paragraph', text }); lines = []; };
+  let lines: string[] = [], code: string[] | undefined, item: { marker: string; level: number } | undefined;
+  // Two spaces already nest an item in Markdown.
+  const depth = new ListDepth(1);
+  const flush = () => {
+    const text = lines.join('\n').trim();
+    lines = [];
+    if (text && item) blocks.push({ type: 'list', marker: item.marker, text, ...(item.level > 1 ? { level: item.level } : {}) });
+    else if (text) { depth.reset(); blocks.push({ type: /^\|.*\|\s*\n\|?\s*:?-/.test(text) ? 'table' : 'paragraph', text }); }
+    item = undefined;
+  };
   for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
     if (/^\s*```/.test(line)) {
       if (code) { blocks.push({ type: 'code', text: code.join('\n') }); code = undefined; }
       else { flush(); code = []; }
     } else if (code) code.push(line);
     else if (/^#{1,6}\s/.test(line)) {
-      flush(); const match = /^(#{1,6})\s+(.*)$/.exec(line)!;
+      flush(); depth.reset(); const match = /^(#{1,6})\s+(.*)$/.exec(line)!;
       blocks.push({ type: 'heading', text: match[2]!, level: match[1]!.length });
     } else if (!line.trim()) flush();
-    else lines.push(line);
+    else {
+      const next = listLine(line);
+      // A wrapped line of prose can start with a year or a number: only a list that begins at 1 follows text directly.
+      if (next && (item || !lines.length || !/^\d/.test(next.marker) || /^1[.)]$/.test(next.marker))) {
+        flush();
+        item = { marker: next.marker, level: depth.next(next.indent, Infinity) };
+        lines.push(next.text);
+      } else lines.push(item ? line.trim() : line);
+    }
   }
   if (code) blocks.push({ type: 'code', text: code.join('\n') });
   flush();
@@ -70,10 +103,23 @@ export function markdownBlocks(markdown: string): Omit<DocumentBlock, 'id'>[] {
 
 export function htmlToText(input: string): string {
   // No HTML is executed or mounted. This adapter intentionally extracts prose only.
-  return input.replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+  const lists: Array<{ next?: number }> = [];
+  return input.replace(/[\uE000\uE001]/g, '').replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    // Items keep their marker and depth as Markdown; the private-use pair holds them until the tags are gone.
+    .replace(/<(\/?)(ul|ol|menu|li)\b([^>]*)>/gi, (_, close: string, tag: string, attributes: string) => {
+      if (tag.toLowerCase() !== 'li') {
+        if (close) lists.pop();
+        else lists.push(tag.toLowerCase() === 'ol' ? { next: Number(/\bstart\s*=\s*["']?(\d{1,3})\b/i.exec(attributes)?.[1] ?? 1) } : {});
+        return '\n\n';
+      }
+      if (close) return '\n\n';
+      const list = lists.at(-1);
+      return `\n\n\uE000${'    '.repeat(Math.max(0, lists.length - 1))}${list?.next === undefined ? '-' : `${list.next++}.`}\uE001`;
+    })
     .replace(/<h([1-6])\b[^>]*>/gi, (_, n: string) => `\n\n${'#'.repeat(Number(n))} `)
-    .replace(/<\/(?:p|div|h[1-6]|section|article|li|tr)>/gi, '\n\n')
+    .replace(/<\/(?:p|div|h[1-6]|section|article|tr)>/gi, '\n\n')
     .replace(/<br\b[^>]*>/gi, '\n').replace(/<[^>]*>/g, '')
+    .replace(/\uE000([^\uE001]*)\uE001\s*/g, '$1 ')
     .replace(/&(?:amp|lt|gt|quot|apos|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi, entity => {
       const named: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&nbsp;': ' ' };
       if (named[entity.toLowerCase()]) return named[entity.toLowerCase()]!;
@@ -83,7 +129,7 @@ export function htmlToText(input: string): string {
 }
 
 /** Bumped when parsing changes, so cached results and block IDs from older parsers are not reused. */
-const PARSER_VERSION = 'parser-v11';
+const PARSER_VERSION = 'parser-v12';
 export const sourceHash = (input: Buffer) => hash(input);
 
 function basicFormat(extension: string): string {
@@ -105,6 +151,12 @@ export function parserKey(name: string, env: NodeJS.ProcessEnv = process.env, ki
   if (env.PARSER === 'docling') return `docling:${env.DOCLING_FORMULAS === 'local' ? 'local' : 'images'}:${PARSER_VERSION}${book}`;
   return `basic:pdf:${PARSER_VERSION}${book}`;
 }
+
+/** Word's own styles for a title and for nested lists, which carry no list level of their own. */
+const DOCX_STYLES = ["p[style-name='Title'] => h1:fresh", ...[['Bullet', 'ul'], ['Number', 'ol']].flatMap(([style, list]) => [
+  `p[style-name='List ${style} 2'] => ul|ol > li > ${list} > li:fresh`,
+  `p[style-name='List ${style} 3'] => ul|ol > li > ul|ol > li > ${list} > li:fresh`,
+])];
 
 export interface ParseOptions {
   mineru?: MineruService;
@@ -221,7 +273,11 @@ async function pdfTextBlocks(input: Buffer, fromPage = 1, toPage?: number): Prom
       if (number < fromPage) { pages.push({ width, height, items: [] }); continue; }
       const content = await page.getTextContent();
       // A monospaced font marks code, which the layout pass keeps line by line.
-      const items = content.items.filter(item => 'str' in item).map(item => ({ ...item, mono: content.styles[item.fontName]?.fontFamily === 'monospace' }));
+      const items = content.items.filter(item => 'str' in item).map(item => {
+        const mono = content.styles[item.fontName]?.fontFamily === 'monospace';
+        // Word sets its second-level bullet as a letter o of a typewriter font.
+        return { ...item, mono, ...(mono && item.str.trim() === 'o' ? { str: '◦' } : {}) };
+      });
       pages.push({ width, height, items });
     }
     return { blocks: layoutBlocks(pages), pageCount: pdf.numPages, info };
@@ -268,7 +324,7 @@ async function mineruInParts(
   // Somebody waits for a document they added, so it does not queue behind chapters read ahead for a translation.
   const readPart = async (range: string) => {
     const part = await mineru.turn({ urgent: true }, signal, () => mineru.read(name, input, range, signal, ocrMode, digest));
-    return mineru.padTableImages(input, part, signal);
+    return mineru.complete(input, part, signal);
   };
   const firstOutput = await readPart(ranges.length === 1 ? '' : `${firstStart}-${firstEnd}`);
   const firstChunk = accumulator.push(firstOutput.result, firstOutput.files);
@@ -458,10 +514,12 @@ export async function parseDocument(name: string, input: Buffer, env: NodeJS.Pro
     } else if (extension === '.docx') {
       validateDocxArchive(input);
       const mammoth = await import('mammoth');
-      const result = await mammoth.extractRawText({ buffer: input }).catch(() => { throw new ClientError('This DOCX could not be read', 422); });
-      raw = markdownBlocks(result.value);
+      // Headings and lists are only in the HTML; its images would be inlined, and they are not kept.
+      const result = await mammoth.convertToHtml({ buffer: input }, { styleMap: DOCX_STYLES, convertImage: mammoth.images.imgElement(async () => ({ src: '' })) })
+        .catch(() => { throw new ClientError('This DOCX could not be read', 422); });
+      raw = markdownBlocks(htmlToText(result.value));
       warnings.push('DOCX text is reflowed. Images, run styling, headers and original-layout DOCX export are not preserved.');
-      warnings.push(...result.messages.map(message => message.message));
+      warnings.push(...result.messages.filter(message => !/^Unrecognised|^An unrecognised/i.test(message.message)).map(message => message.message));
       chapters = inferChapters(raw, { force: requestedBook, name });
     } else {
       let text: string;
@@ -525,7 +583,7 @@ export async function parsePdfChapter(
         readPageSizes(input, startPage, endPage),
         ...ranges.map(async ([s, e]) => {
           const output = await mineru.turn(priority, part, () => mineru.read(document.name, input, `${s}-${e}`, part, ocrMode, document.sourceHash));
-          return mineru.padTableImages(input, output, part);
+          return mineru.complete(input, output, part);
         }),
       ]).catch(error => { failed.abort(error); throw error; });
       const accumulator = createMineruAccumulator(`${chapter.id}-`, pageSizes);
@@ -625,7 +683,7 @@ async function docling(input: Buffer, env: NodeJS.ProcessEnv): Promise<{ blocks:
       blocks.push({ type, text: value.text,
         ...(Number.isInteger(value.page) ? { page: value.page as number } : {}),
         ...(type === 'heading' && Number.isInteger(value.level) ? { level: Math.min(6, Math.max(1, value.level as number)) } : {}),
-        ...(type === 'list' && typeof value.marker === 'string' ? { marker: value.marker.slice(0, 16) } : {}),
+        ...(type === 'list' && typeof value.marker === 'string' ? { marker: bulletGlyph(value.marker.slice(0, 16)) } : {}),
         ...((type === 'figure' || type === 'formula' || type === 'table') && asset ? { asset, ...(widthPt ? { widthPt } : {}) } : {}),
         ...(type === 'formula' && asset && typeof value.hint === 'string' && value.hint.trim() ? { hint: value.hint.trim().slice(0, 2000) } : {}) });
     }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleTranslation, blockContexts, bookGlossarySample, chapterHeadings, chapterProgress, chaptersFromOutline, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatKeywordsText, formatTable, frontMatterRoles, glossarySample, inferChapters, isBlockTranslatable, isByline, isTranslatable, outlineChaptersByPage, parseTable, plainHeadingText, protect, repairLatex, restore, splitInlineAbstract, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
+import { assembleTranslation, blockContexts, bookGlossarySample, chapterHeadings, chapterProgress, chaptersFromOutline, displayTaggedMath, documentContext, documentOutline, exportFilename, exportLanguageTag, formatKeywordsText, formatTable, frameClasses, frontMatterRoles, glossarySample, inferChapters, isBlockTranslatable, isByline, isTranslatable, outlineChaptersByPage, parseTable, plainHeadingText, protect, repairLatex, restore, splitInlineAbstract, splitMath, splitRich, translatableBlocks, translationSegments, type DocumentBlock, type OutlineNode } from '../src/index.ts';
 
 const table: DocumentBlock = { id: 't', type: 'table', text: formatTable([['Model', 'Size (#params)', 'Success Rate (%)'], ['CodeGen | multi', '16B', '50.20 ± 0.12'], ['prior only', '2B', '$N = 4$']]) };
 
@@ -514,4 +514,24 @@ test('a chapter takes its translated name from its heading once all of it is tra
     'ch-3': { translated: 1, total: 2 },
     'ch-4': { translated: 1, total: 1 },
   });
+});
+
+test('inline code is a part of its own, literal inside', () => {
+  assert.deepEqual(splitRich('Run `go *fmt* x_y` *now*'), [{ kind: 'text', value: 'Run ' }, { kind: 'text', value: 'go *fmt* x_y', code: true }, { kind: 'text', value: ' ' }, { kind: 'text', value: 'now', em: true }]);
+  assert.deepEqual(splitRich('A lone ` stays'), [{ kind: 'text', value: 'A lone ` stays' }]);
+});
+
+test('headings show single symbols as characters in the contents, and leave formulas alone', () => {
+  assert.equal(plainHeadingText('12.1 The $\\lambda$-return and $q_{*}$'), '12.1 The λ-return and q*');
+  assert.equal(plainHeadingText('Costs of $\\frac{a}{b}$'), 'Costs of $\\frac{a}{b}$');
+});
+
+test('a translated algorithm keeps the indents of its source, line by line', () => {
+  const block = { id: 'b', type: 'paragraph' as const, text: 'Loop:\n\u2003step\n\u2003\u2003inner' };
+  assert.equal(assembleTranslation(block, new Map([['b', '循环：\n步骤\n 内层']])), '循环：\n\u2003步骤\n\u2003\u2003内层');
+  assert.equal(assembleTranslation(block, new Map([['b', '循环：步骤 内层']])), '循环：步骤 内层');
+});
+
+test('neighbours in one box share a frame', () => {
+  assert.deepEqual([{ box: 1 }, { box: 1 }, { box: 2 }, {}].map((_, index, blocks) => frameClasses(blocks, index)), ['boxed box-start', 'boxed box-end', 'boxed box-start box-end', '']);
 });

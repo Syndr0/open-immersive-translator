@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import cors from 'cors';
 import { z } from 'zod';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,7 +15,7 @@ import type { ParsedDocument } from './parser.ts';
 import { Store, assetMimeType, type DocumentRecord } from './store.ts';
 import { parseDocument, parsePdfChapter, parserKey, sourceHash, spliceChapterBlocks } from './parser.ts';
 import { MineruService } from './mineru.ts';
-import { providerFromEnv } from './provider.ts';
+import { glossaryKey, providerFromEnv } from './provider.ts';
 import { hasPlainTerms } from './cli-process.ts';
 import { exportDocument, exportEpub, usesAssetImage } from './export.ts';
 import { inferAssetWidthPt } from './image-size.ts';
@@ -711,10 +711,7 @@ export async function createApp(options: { dataDir?: string; provider?: Provider
         })().catch(error => { failure ??= { error }; }).finally(() => { busySlots -= batches; bell.ring(); });
       };
 
-      const glossaryCacheKey = createHash('sha256').update(JSON.stringify([
-        'glossary-v2', jobProvider.cacheNamespace ?? jobProvider.kind, jobProvider.model,
-        input.sourceLanguage ?? 'auto', input.targetLanguage, document.sourceHash,
-      ])).digest('hex');
+      const glossaryCacheKey = glossaryKey(jobProvider, input.sourceLanguage, input.targetLanguage, document.sourceHash);
       /**
        * Makes the glossary every batch shares, once more than one batch has been read. What little
        * is read before that, such as a cover, goes out without it, so the first page shows soon.

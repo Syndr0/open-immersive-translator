@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync, strFromU8 } from 'fflate';
 import { formatTable, type BlockType, type DocumentBlock } from '@oit/core';
+import { ListDepth, listItem } from './list-marker.ts';
+import { STRUCTURE_SCRIPT, applyStructure, type PdfStructure } from './pdf-structure.ts';
 import { imageDimensions, mineruRenderScale, pixelsToPt } from './image-size.ts';
 import type { DocumentAsset } from './store.ts';
 
@@ -18,9 +20,15 @@ import type { DocumentAsset } from './store.ts';
 type Block = Omit<DocumentBlock, 'id'>;
 export type MineruBBox = [number, number, number, number];
 interface MineruCaption { content?: string; bbox?: MineruBBox }
-interface MineruBlock {
+export interface MineruBlock {
   type: string; sub_type?: string; level?: number; content?: string; image_source?: string;
   bbox?: MineruBBox;
+  /** The bullet the PDF shows before the text, which MinerU leaves out, and where it stands across the page. */
+  marker?: string; indent?: number;
+  /** The text before italics, bold and code were marked in it: where it belongs is told from this. */
+  plain?: string;
+  /** The box drawn around the block on its page: neighbours with the same number share it. */
+  box?: number;
   captions?: MineruCaption[]; footnotes?: MineruCaption[];
 }
 export interface MineruResult { pages: Array<{ page_idx: number; blocks: MineruBlock[] }>; metadata?: { document?: { page_count?: number } } }
@@ -39,7 +47,6 @@ const OPENS_BLOCK = /^(?:\*\*|(?:Theorem|Lemma|Proposition|Corollary|Definition|
 const RAISED_MARK = /^\s*<sup>\s*(?:\d{1,2}|(?:\\?[*∗†‡§¶⋆])+)\s*<\/sup>/;
 const ORCID_AUTHOR = /\[[^\]\n]+\]\(https:\/\/orcid\.org\//;
 const THEOREM = /^(?:Theorem|Lemma|Proposition|Corollary|Definition|Algorithm|Assumption|Example|Remark|Claim|Fact|Proof)\b[^\n]{0,160}$/;
-const LIST_ITEM = /^(\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]|[•◦▪‣∙·\-–—*])\s+/;
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 /** Prefixes that legitimately keep their hyphen when split across a column/page break (e.g. `pre-` + `training`). */
 const COMPOUND_HYPHEN_PREFIXES = new Set([
@@ -53,6 +60,9 @@ const COMPOUND_HYPHEN_PREFIXES = new Set([
 
 /** Joins a paragraph fragment split across a column or page break, repairing hyphenated word breaks. */
 function joinContinuation(previous: string, next: string): string {
+  // Italics or bold that go on over the break are one stretch.
+  const mark = /(?<![*\\])(\*{1,2})(-?)$/.exec(previous);
+  if (mark && next.startsWith(mark[1]!) && /[^*\s]/.test(next[mark[1]!.length] ?? ' ')) return joinContinuation(previous.slice(0, mark.index) + mark[2], next.slice(mark[1]!.length));
   const hyphen = /([A-Za-z]{2,})-$/.exec(previous);
   if (hyphen && /^[a-z]/.test(next)) {
     return COMPOUND_HYPHEN_PREFIXES.has(hyphen[1]!.toLowerCase()) ? `${previous}${next}` : `${previous.slice(0, -1)}${next}`;
@@ -139,7 +149,7 @@ function singleColumnRows(table: string): string[] | undefined {
  * column break, when the text before it stops at a word instead of at punctuation.
  */
 function continues(previous: string, next: string, position: { pageBreak: boolean; from?: MineruBBox; to?: MineruBBox }): boolean {
-  if (LIST_ITEM.test(next) || (ENDED.test(previous) && !ABBREVIATION.test(previous))) return false;
+  if (listItem(next) || (ENDED.test(previous) && !ABBREVIATION.test(previous))) return false;
   if (previous.length < 25 && !/[A-Za-z]{2,}-$/.test(previous)) return false;
   if (/^[\p{Ll}(,$&]/u.test(next)) return true;
   const { pageBreak, from, to } = position;
@@ -159,10 +169,15 @@ export type PageSizes = ReadonlyMap<number, readonly [number, number]>;
 export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes) {
   const blocks: Block[] = [];
   let figures = 0, formulas = 0, tables = 0, pageCount = 0;
-  const prose = (text: string, page: number, type: BlockType = 'paragraph') => {
+  // How deep the current list goes, from where its items stand across the page (9 pt on a letter page).
+  const depth = new ListDepth(0.015);
+  const prose = (text: string, page: number, type: BlockType = 'paragraph', raw?: MineruBlock) => {
     if (!text) return;
-    const item = type === 'paragraph' ? LIST_ITEM.exec(text) : null;
-    blocks.push(item ? { type: 'list', marker: item[1], text: text.slice(item[0].length), page } : { type, text, page });
+    const item = type !== 'paragraph' ? undefined : raw?.marker ? { marker: raw.marker, text } : listItem(text);
+    if (!item) { blocks.push({ type, text, page }); return; }
+    const start = raw?.indent ?? raw?.bbox?.[0];
+    const level = start === undefined ? 1 : depth.next(start, raw?.bbox?.[2]);
+    blocks.push({ type: 'list', marker: item.marker, text: item.text, ...(level > 1 ? { level } : {}), page });
   };
   // Prose a box held: a theorem title becomes a small heading, the statement one paragraph.
   const boxed = (lines: string[], page: number) => {
@@ -171,7 +186,7 @@ export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes)
     else prose(lines.join(' '), page);
   };
   // The paragraph or list item the text may still carry on from, and where its last part stands.
-  let lastProse: Block | undefined, lastPage = -1, lastBox: MineruBBox | undefined;
+  let lastProse: Block | undefined, lastPlain = '', lastPage = -1, lastBox: MineruBBox | undefined;
   // Page headers seen so far and the title, which MinerU now and then reads as body text on a later page.
   const runningHeads = new Set<string>();
   let previousPage = 0;
@@ -208,6 +223,7 @@ export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes)
           continue;
         }
         let text = clean(raw.content ?? '');
+        const plain = raw.plain === undefined ? text : clean(raw.plain);
         if (raw.type === 'text' && box && box[3] <= 0.12 && text && runningHeads.has(comparable(text))) continue;
         const besideFloat = afterFloat;
         afterFloat = FLOATS.has(raw.type);
@@ -258,15 +274,16 @@ export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes)
           }
           case 'page_footnote': case 'footnote': prose(text, number, 'footnote'); break;
           case 'list':
-            for (const line of (raw.content ?? '').split('\n').map(clean).filter(Boolean)) prose(line, number);
+            // A line with no marker of its own is still an item: MinerU says this is a list.
+            for (const line of (raw.content ?? '').split('\n').map(clean).filter(Boolean)) prose(line, number, 'paragraph', listItem(line) ? raw : { ...raw, marker: '•' });
             break;
           default: {
-            if (besideFloat && CAPTION_TEXT.test(text)) { afterFloat = true; blocks.push({ type: 'caption', text, page: number }); break; }
-            if (box && box[1] >= 0.5 && RAISED_MARK.test(raw.content ?? '')) { prose(text, number, 'footnote'); break; }
+            if (besideFloat && CAPTION_TEXT.test(plain)) { afterFloat = true; blocks.push({ type: 'caption', text, page: number }); break; }
+            if (box && box[1] >= 0.5 && RAISED_MARK.test(raw.plain ?? raw.content ?? '')) { prose(text, number, 'footnote'); break; }
             // A paragraph cut by a column or page break, or by a figure set at the top of a page, continues
             // mid-word (`compro-` + `mises`) or mid-sentence (`... learns a` + `multi-modal ...`).
-            if (lastProse && continues(lastProse.text, text, { pageBreak: lastPage !== number, from: lastBox, to: box })) {
-              lastProse.text = joinContinuation(lastProse.text, text); lastPage = number; lastBox = box; continue;
+            if (lastProse && !raw.marker && raw.box === lastProse.box && continues(lastPlain, plain, { pageBreak: lastPage !== number, from: lastBox, to: box })) {
+              lastProse.text = joinContinuation(lastProse.text, text); lastPlain = `${lastPlain} ${plain}`; lastPage = number; lastBox = box; continue;
             }
             // Journal title pages give each author a line of name and affiliation; MinerU runs several into one.
             if (number === 1) {
@@ -276,7 +293,7 @@ export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes)
                 prose(text.replace(new RegExp(`\\s+(?=${ORCID_AUTHOR.source})`, 'g'), '\n'), number); lastProse = undefined; continue;
               }
             }
-            prose(text, number);
+            prose(text, number, 'paragraph', raw);
           }
         }
         for (const note of notes) blocks.push({ type: 'footnote', text: note, page: number });
@@ -285,8 +302,10 @@ export function createMineruAccumulator(assetPrefix = '', pageSizes?: PageSizes)
         // Figures, tables, numbered algorithms and footnotes are set into the text, not part of it: what they interrupt goes on after them.
         const inset = FLOATS.has(raw.type) && added.some(block => block.type === 'figure' || block.type === 'table' || block.type === 'caption')
           || raw.type === 'code' && /^Algorithm\s+\d/.test(text) || added.every(block => block.type === 'footnote' || block.type === 'caption');
+        if (raw.box) for (const block of added) block.box = raw.box;
         if (inset) continue;
-        if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPage = number; lastBox = box; }
+        if (tail?.type !== 'list') depth.reset();
+        if (tail && (tail.type === 'paragraph' || tail.type === 'list')) { lastProse = tail; lastPlain = raw.plain === undefined ? tail.text : plain; lastPage = number; lastBox = box; }
         else lastProse = undefined;
       }
     }
@@ -764,6 +783,36 @@ export class MineruService {
     return cropped ? { result: joinPicturePages(output.result, cropped.pictures), files: { ...output.files, ...cropped.images } } : output;
   }
 
+  /** What the PDF itself shows about the lists and headings of some pages (0-based); undefined if pypdfium2 is unavailable. */
+  async structure(input: Buffer, pages: number[], signal?: AbortSignal): Promise<PdfStructure | undefined> {
+    const python = this.pythonExecutable();
+    await mkdir(this.workDirectory, { recursive: true }).catch(() => {});
+    return new Promise(resolveStructure => {
+      const chunks: Buffer[] = [];
+      const child = spawn(python, ['-I', '-c', STRUCTURE_SCRIPT], {
+        cwd: this.workDirectory, stdio: ['pipe', 'pipe', 'ignore'], shell: false,
+        signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]),
+      });
+      child.stdout.on('data', (chunk: Buffer) => { chunks.push(chunk); });
+      child.on('error', () => resolveStructure(undefined));
+      child.on('close', code => {
+        try { resolveStructure(code === 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as PdfStructure : undefined); } catch { resolveStructure(undefined); }
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.write(`${JSON.stringify([pages, input.length])}\n`);
+      child.stdin.end(input);
+    });
+  }
+
+  /** Adds to MinerU's output what it leaves out or cuts off but the PDF still has: bullets, headings and the edges of images. */
+  async complete(input: Buffer, output: MineruOutput, signal?: AbortSignal): Promise<MineruOutput> {
+    const [padded, structure] = await Promise.all([
+      this.padTableImages(input, output, signal),
+      this.structure(input, output.result.pages.map(page => page.page_idx), signal),
+    ]);
+    return structure ? { ...padded, result: applyStructure(padded.result, structure) } : padded;
+  }
+
   /** The picture a page (1-based) consists of, or undefined if it is not one picture. */
   async pagePicture(input: Buffer, page: number, signal?: AbortSignal): Promise<Uint8Array | undefined> {
     const name = 'page.jpg';
@@ -783,7 +832,7 @@ export class MineruService {
 
   async parse(name: string, input: Buffer, signal: AbortSignal = AbortSignal.timeout(1_200_000)) {
     const raw = await this.read(name, input, '', signal);
-    const { result, files } = await this.padTableImages(input, raw, signal);
+    const { result, files } = await this.complete(input, raw, signal);
     return mineruBlocks(result, files);
   }
 
