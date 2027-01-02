@@ -844,25 +844,63 @@ export function inferChapters(
   return [{ id: 'ch-1', title, level: 1, startBlock: 0, endBlock: blocks.length, ...pageRangeOf(blocks, 0, blocks.length) }];
 }
 
-const CHAPTER_LABEL = /^(?:(?:chapter|part|appendix)\s+(?:\d+|[IVXLC]+|[A-Z])\b|第\s*[一二三四五六七八九十百零\d]+\s*[章部篇])[\s.:：—–-]*/i;
+const CHAPTER_LABEL = /^(?:(?:chapter|part|appendix)\s+(\d+|[IVXLC]+|[A-Z])\b|第\s*([一二三四五六七八九十百零\d]+|[IVXLC]+)\s*(?:部分|[章部篇]))[\s.:：—–-]*/i;
+/** A number that stands alone before a name, as bookmarks have it: `I Tabular Solution Methods`, `4. Dynamic Programming`. */
+const CHAPTER_NUMBER = /^(\d+|[IVXLC]+|[A-Z])[.:：]?\s+(?=\S)/;
 const headingKey = (text: string) => plainHeadingText(text).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+/** A chapter's name without its number, and that number. */
+function numbered(text: string): { number?: string; name: string; bare?: true } {
+  const label = CHAPTER_LABEL.exec(text), match = label ?? CHAPTER_NUMBER.exec(text);
+  return match ? { number: (match[1] ?? match[2])!, name: headingKey(text.slice(match[0].length)), ...(label ? {} : { bare: true as const }) } : { name: headingKey(text) };
+}
+
+/**
+ * The headings that spell out a chapter's name at its start (`all`), and those its name in another language is
+ * taken from (`named`). The title may be numbered in another way than the page: `I Tabular Methods` in the
+ * bookmarks is `Part I: Tabular Methods` there, or `Dynamic Programming` stands below a line `Chapter 4`.
+ */
+function matchChapter(
+  blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text'>>,
+  chapter: Pick<DocumentChapter, 'title' | 'startBlock' | 'endBlock'>,
+): { all: number[]; named: number[]; relabelled?: true } {
+  const headings: Array<{ index: number; key: string; number?: string; name: string }> = [];
+  for (let index = chapter.startBlock; index < Math.min(blocks.length, chapter.endBlock, chapter.startBlock + 6); index++) {
+    if (blocks[index]!.type === 'heading') headings.push({ index, key: headingKey(blocks[index]!.text), ...numbered(plainHeadingText(blocks[index]!.text)) });
+  }
+  const full = headingKey(chapter.title), title = numbered(chapter.title);
+  const split = headings.findIndex(({ key }, at) => key && key !== full && key + (headings[at + 1]?.key ?? '') === full);
+  let at = headings.findIndex(({ key }) => key && key === full);
+  if (at < 0 && split >= 0) { const pair = [headings[split]!.index, headings[split + 1]!.index]; return { all: pair, named: pair }; }
+  const same = (number?: string) => !number || !title.number || number.toLowerCase() === title.number.toLowerCase();
+  const relabelled = at < 0;
+  if (relabelled) at = headings.findIndex(({ name, number }) => name && name === title.name && same(number));
+  if (at < 0) return { all: [], named: [] };
+  const named = [headings[at]!.index], above = headings[at - 1];
+  // "Chapter 4" on a line of its own belongs to the name below it.
+  const all = above && !above.name && above.number && same(above.number) ? [above.index, ...named] : named;
+  return { all, named, ...(relabelled ? { relabelled } : {}) };
+}
 
 /** The heading that spells out a chapter's name at its start, or two where "CHAPTER 9" stands on its own line. */
 export function chapterHeadings(
   blocks: ReadonlyArray<Pick<DocumentBlock, 'type' | 'text'>>,
   chapter: Pick<DocumentChapter, 'title' | 'startBlock' | 'endBlock'>,
 ): number[] {
-  const headings: Array<{ index: number; key: string }> = [];
-  for (let index = chapter.startBlock; index < Math.min(blocks.length, chapter.endBlock, chapter.startBlock + 6); index++) {
-    if (blocks[index]!.type === 'heading') headings.push({ index, key: headingKey(blocks[index]!.text) });
-  }
-  const full = headingKey(chapter.title), bare = headingKey(chapter.title.replace(CHAPTER_LABEL, ''));
-  const whole = headings.find(({ key }) => key && key === full);
-  if (whole) return [whole.index];
-  const split = headings.findIndex(({ key }, at) => key && key + (headings[at + 1]?.key ?? '') === full);
-  if (split >= 0) return [headings[split]!.index, headings[split + 1]!.index];
-  const unlabelled = headings.find(({ key }) => key && key === bare);
-  return unlabelled ? [unlabelled.index] : [];
+  return matchChapter(blocks, chapter).all;
+}
+
+/** A chapter's name in the target language, numbered as its title is: `I Tabular Methods` is `I 表格型方法`. */
+function translatedTitle(
+  blocks: ReadonlyArray<Pick<DocumentBlock, 'id' | 'type' | 'text'>>, chapter: DocumentChapter, units: Readonly<Record<string, string>>,
+): string | undefined {
+  const { named, relabelled } = matchChapter(blocks, chapter), names = named.map(index => units[blocks[index]!.id]);
+  if (!names.length || !names.every(name => name?.trim())) return undefined;
+  const text = plainHeadingText(names.join(' ')), title = numbered(chapter.title), heading = numbered(plainHeadingText(blocks[named[0]!]!.text));
+  if (!relabelled || title.number && !title.bare) return text;
+  // The label of the page goes, in whatever language (`第一部分：`, `Parte I:`), if it can be told from the name.
+  const name = heading.number ? text.replace(CHAPTER_LABEL, '').replace(new RegExp(`^\\p{L}+\\s+${heading.number}(?![\\p{L}\\p{N}])[\\s.:：—–-]*`, 'iu'), '').trim() : text;
+  if (!name || heading.number && name === text) return text;
+  return title.number ? `${title.number} ${name}` : name;
 }
 
 /**
@@ -885,8 +923,7 @@ export function chapterProgress(
       total++;
       if (Object.prototype.hasOwnProperty.call(units, block.id)) translated++;
     }
-    const names = total > 0 && translated >= total ? chapterHeadings(blocks, chapter).map(index => units[blocks[index]!.id]) : [];
-    const title = names.length && names.every(name => name?.trim()) ? plainHeadingText(names.join(' ')) : undefined;
+    const title = total > 0 && translated >= total ? translatedTitle(blocks, chapter, units) : undefined;
     progress[chapter.id] = { translated, total, ...(title ? { title } : {}) };
   }
   return progress;

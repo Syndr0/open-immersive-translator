@@ -535,3 +535,22 @@ test('a translated algorithm keeps the indents of its source, line by line', () 
 test('neighbours in one box share a frame', () => {
   assert.deepEqual([{ box: 1 }, { box: 1 }, { box: 2 }, {}].map((_, index, blocks) => frameClasses(blocks, index)), ['boxed box-start', 'boxed box-end', 'boxed box-start box-end', '']);
 });
+
+test('a chapter numbered otherwise in the bookmarks than on its page has one name, numbered as its title', () => {
+  const heading = (id: string, text: string) => ({ id, type: 'heading' as const, text }), prose = (id: string) => ({ id, type: 'paragraph' as const, text: 'Some text.' });
+  const blocks = [heading('a', 'Part I: Tabular Solution Methods'), prose('b'), heading('c', 'Chapter 4'), heading('d', 'Dynamic Programming'), prose('e'), heading('f', '5'), heading('g', 'Part II: Tabular Solution Methods'), prose('h'), heading('i', 'Chapter 7'), heading('j', 'Bootstrapping'), prose('k')];
+  const chapter = (title: string, startBlock: number, endBlock: number) => ({ id: title, title, startBlock, endBlock });
+  const named = (title: string, start: number, end: number, units: Record<string, string>) => chapterProgress(blocks, [chapter(title, start, end)], { b: '文', e: '文', h: '文', k: '文', c: '第 4 章', f: '5', i: '第 7 章', ...units })[title]!.title;
+  assert.deepEqual(chapterHeadings(blocks, chapter('I Tabular Solution Methods', 0, 2)), [0]);
+  assert.deepEqual(chapterHeadings(blocks, chapter('Dynamic Programming', 2, 5)), [2, 3], 'the line "Chapter 4" belongs to the name below it');
+  assert.deepEqual(chapterHeadings(blocks, chapter('4 Dynamic Programming', 2, 5)), [2, 3]);
+  // Another number or another name is another heading.
+  assert.deepEqual(chapterHeadings(blocks, chapter('III Tabular Solution Methods', 0, 2)), []);
+  assert.deepEqual(chapterHeadings(blocks, chapter('I Approximate Solution Methods', 0, 2)), []);
+
+  assert.equal(named('I Tabular Solution Methods', 0, 2, { a: '第一部分：表格型求解方法' }), 'I 表格型求解方法');
+  assert.equal(named('I Tabular Solution Methods', 0, 2, { a: 'Parte I: Métodos tabulares' }), 'I Métodos tabulares');
+  assert.equal(named('I Tabular Solution Methods', 0, 2, { a: '表の解法' }), '表の解法', 'a label that cannot be told is not doubled');
+  assert.equal(named('Dynamic Programming', 2, 5, { d: '动态规划' }), '动态规划');
+  assert.equal(named('4 Dynamic Programming', 2, 5, { d: '动态规划' }), '4 动态规划');
+});
