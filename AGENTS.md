@@ -10,7 +10,7 @@ This app follows a strict monochrome, editorial minimalist aesthetic (pure `#fff
   - Top row (`.sidebar-head`): brand mark on the left, sidebar collapse button on the right — nothing else.
   - Second row (`.library-heading`): two-tab `Segmented` switch (`Library | Contents`) on the left; contextual icon actions (`Search` + `+` on `Library`, fold-all icon on `Contents`) on the right.
 - **Unified Library**: All documents and books (PDF, EPUB, Markdown, DOCX, HTML, TXT) live in the single `Library` list. Do not split `Books` into a separate tab or add a `Documents` nav button.
-- **Unified Contents**: Papers and multi-chapter books share the same `OutlineTree` in the `Contents` tab. For multi-chapter books, opening a book switches the sidebar to `Contents`, shows chapters as top-level nodes, and expands the active chapter's subsections inline.
+- **Unified Contents**: Papers and multi-chapter books share the same `OutlineTree` in the `Contents` tab. Opening a document, a book included, never switches the sidebar tab. For multi-chapter books, `Contents` shows chapters as top-level nodes and expands the active chapter's subsections inline.
 - **Direct actions over modals**: Clicking `+` opens the native file picker directly (no intermediate dropzone modal); batch drag-and-drop works directly on the sidebar.
 
 ### 2. Zero Redundant Small Text, Counters, or Status Microcopy

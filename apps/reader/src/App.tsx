@@ -301,7 +301,7 @@ function ReaderApp() {
     }
   }, []);
 
-  /** Opens a loaded document; a multi-chapter book opens directly to Contents in the sidebar. */
+  /** Opens a loaded document; the sidebar stays on the tab it shows. */
   const showDocument = useCallback((response: DocumentResponse, language: string) => {
     let { document: next } = response;
     const chapters = next.chapters ?? [];
@@ -310,19 +310,9 @@ function ReaderApp() {
     setChapterStats(response.chapterProgress ?? (chapters.length ? chapterProgress(next.blocks, chapters, units) : {}));
     // An import is answered with the whole book.
     if (chapter && !response.chapterId) next = { ...next, blocks: next.blocks.slice(chapter.startBlock, chapter.endBlock) };
-    const previous = openDocumentRef.current;
-    const openedMultiChapter = !!chapter && (previous?.id !== next.id || (previous.chapters?.length ?? 0) < 2);
     setDocument(next);
     setUnits(units);
     setActiveChapterId(chapter?.id ?? '');
-    if (openedMultiChapter) {
-      setSidebarTab('outline');
-      setSearchOpen(false);
-      setSearchQuery('');
-      setSearchResults(null);
-      setSearchActiveId(null);
-      setSearchMounted(false);
-    }
   }, []);
 
   const closeDocument = useCallback(() => {
